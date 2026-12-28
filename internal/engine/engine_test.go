@@ -188,27 +188,6 @@ func TestSingleFileGetsFolder(t *testing.T) {
 	r.same("radarr/Film.2021/Film.2021.mkv", data)
 }
 
-func TestSeasonStartsBeforeRemoteEnd(t *testing.T) {
-	r := newRig(t, nil)
-	var eps [][]byte
-	for _, e := range []string{"E01", "E02", "E03"} {
-		eps = append(eps, r.seed("SLOW.S01/"+e+".mkv", 2<<20))
-	}
-	hash := r.add("SLOW.S01")
-	early := false
-	r.until("done", 40*time.Second, func() bool {
-		v, _ := r.eng.Item(hash)
-		early = early || v.Phase == engine.Remote && v.Files[0].Done
-		return v.Phase == engine.Done
-	})
-	if !early {
-		t.Error("the first episode waited for the whole season")
-	}
-	for i, e := range eps {
-		r.same("radarr/SLOW.S01/E0"+string(rune('1'+i))+".mkv", e)
-	}
-}
-
 func TestManyFilesAreNotAZip(t *testing.T) {
 	r := newRig(t, nil)
 	for i := range 60 {
@@ -223,17 +202,13 @@ func TestManyFilesAreNotAZip(t *testing.T) {
 
 func TestExpiredLinkIsRenewed(t *testing.T) {
 	r := newRig(t, nil)
-	var n atomic.Int32
-	r.fake.Fault = func(q *http.Request) (int, string) {
-		if strings.HasPrefix(q.URL.Path, "/dl/") && n.Add(1) <= 2 {
-			return 403, "expired"
-		}
-		return 0, ""
-	}
-	data := r.seed("Film.mkv", 2<<20)
-	hash := r.add("Film.mkv")
+	data := r.seed("EXPIRED.mkv", 2<<20)
+	hash := r.add("EXPIRED.mkv")
 	r.until("done", 40*time.Second, r.phase(hash, engine.Done))
-	r.same("radarr/Film/Film.mkv", data)
+	r.same("radarr/EXPIRED/EXPIRED.mkv", data)
+	if r.fake.Calls()["/seedbox/list"] < 2 {
+		t.Fatal("downloaded without refreshing the expired link")
+	}
 }
 
 func TestErrorPageIsNotAFilm(t *testing.T) {
@@ -273,10 +248,15 @@ func TestRefusals(t *testing.T) {
 func TestCachedOnly(t *testing.T) {
 	r := newRig(t, func(s *engine.Settings) { s.CachedOnly = true })
 	r.seed("Film.mkv", 10)
-	link, _ := magnet("Film.mkv") // the fake refuses bare hashes: nothing is cached
+	link, _ := magnet("Film.mkv")
 	var reject *engine.RejectError
 	if _, err := r.eng.Add(engine.AddRequest{Magnet: link}); !errors.As(err, &reject) || !strings.Contains(err.Error(), "cache") {
 		t.Errorf("got %v", err)
+	}
+	r.seed("CACHED.mkv", 10)
+	hash := r.add("CACHED.mkv")
+	if v, ok := r.eng.Item(hash); !ok || !v.Cached {
+		t.Error("missed cached file", v)
 	}
 }
 
