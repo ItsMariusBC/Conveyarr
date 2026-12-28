@@ -20,7 +20,7 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ a
 
 ## Essayer sur ton ordinateur
 
-Il faut Go, Node et aria2. Sur macOS :
+Il te faut Go 1.27, Node 24 (les versions utilisées en CI) et aria2. Sur macOS :
 
 ```bash
 brew install go node aria2
@@ -32,7 +32,9 @@ brew install go node aria2
 
 L'interface s'ouvre sur http://localhost:8585. `./run.sh --demo` la lance avec un
 faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
-coller s'affichent dans le terminal.
+coller s'affichent dans le terminal. La démo utilise son propre aria2 et garde
+ses réglages et ses téléchargements dans `demo/`, même si tu as défini d'autres
+chemins dans ton environnement.
 
 ## Installer avec Docker
 

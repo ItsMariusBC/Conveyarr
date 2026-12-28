@@ -28,6 +28,15 @@ jobs:
         working-directory: web
       - run: go vet ./...
       - run: go test ./... -race
+      - name: Vérifie que le faux Debrid-Link répond à l'adresse annoncée
+        run: |
+          go build -o "$RUNNER_TEMP/fakedebrid" ./cmd/fakedebrid
+          exec 3< <(exec "$RUNNER_TEMP/fakedebrid" -addr 127.0.0.1:0 -dir "$(mktemp -d)")
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          read -r addr <&3
+          [[ $addr == 127.0.0.1:* ]]
+          curl -fsS -H 'Authorization: Bearer demo' "http://$addr/api/v2/account/infos"
 
   image:
     needs: tests
