@@ -200,7 +200,7 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
             {problem || (!status ? 'Vérification…' : status.connected ? `Connecté, version ${status.version}` : 'Joignable, pas encore configuré')}
           </p>
         </div>
-        <div className="flex items-center gap-1 max-sm:-ml-1">
+        <div className="flex flex-wrap items-center gap-1 max-sm:-ml-1">
           {problem && <Button onClick={refresh} disabled={busy}>Réessayer</Button>}
           <Button tone={status?.connected || problem ? 'plain' : 'strong'} busy={busy} onClick={connect}>
             {busy ? 'Connexion…' : status?.connected ? 'Reconfigurer' : 'Connecter'}
