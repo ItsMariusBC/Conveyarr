@@ -24,6 +24,9 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link et/ou TorBo
   pendant la durée de ton choix, 72 h au départ, ou jusqu’au ratio de ton choix.
 - **Page « Partage »** : tous les torrents de tes comptes, leur ratio, leur envoi
   et leur fin de partage, avec les actions que chaque débrideur propose.
+- **Statistiques** : ce que ton serveur a reçu et ce que tes débrideurs ont
+  envoyé, sur 24 h comme sur plusieurs années, le trajet des fichiers jusqu’à tes
+  applications, un calendrier de l’année et la vitesse en direct.
 - **Alertes** : partage terminé, torrent bientôt expiré ou compte presque plein,
   dans l’interface et, si tu veux, sur Discord, ntfy ou un webhook.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
@@ -228,6 +231,11 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   | Chercher des pairs, reprendre, démarrer un torrent en file | non | oui |
   | Nom, étiquettes, protection contre l’expiration, export du `.torrent` | non | oui |
 
+- **Statistiques** : elles commencent à l’installation de cette version et ne
+  comptent que ce qui passe quand Conveyarr est allumé. Elles restent sur ton
+  serveur, même après le retrait des transferts. Pour connaître l’envoi, Conveyarr
+  relève les torrents de tes débrideurs toutes les dix minutes : un pic plus court
+  n’apparaît pas.
 - **Alertes** : choisis-les dans les réglages, elles sont toutes allumées au
   départ. Conveyarr prévient quand un partage se termine, trois jours avant que
   TorBox supprime un torrent, à 90 % d’un quota de Debrid-Link et quand un compte
@@ -318,7 +326,7 @@ en te le signalant : rends-le public dans ses réglages, puis relance la tâche.
 
 | Dossier | Contenu |
 | --- | --- |
-| `internal/engine` | File d'attente, suivi, reprise, nettoyage |
+| `internal/engine` | File d'attente, suivi, reprise, nettoyage, statistiques |
 | `internal/debrid` | Ce que le moteur attend d'un débrideur |
 | `internal/debridlink` | Client de l'API Debrid-Link v2 |
 | `internal/torbox` | Client de l'API TorBox v1 |
