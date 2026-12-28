@@ -188,27 +188,6 @@ func TestSingleFileGetsFolder(t *testing.T) {
 	r.same("radarr/Film.2021/Film.2021.mkv", data)
 }
 
-func TestSeasonStartsBeforeRemoteEnd(t *testing.T) {
-	r := newRig(t, nil)
-	var eps [][]byte
-	for _, e := range []string{"E01", "E02", "E03"} {
-		eps = append(eps, r.seed("SLOW.S01/"+e+".mkv", 2<<20))
-	}
-	hash := r.add("SLOW.S01")
-	early := false
-	r.until("done", 40*time.Second, func() bool {
-		v, _ := r.eng.Item(hash)
-		early = early || v.Phase == engine.Remote && v.Files[0].Done
-		return v.Phase == engine.Done
-	})
-	if !early {
-		t.Error("the first episode waited for the whole season")
-	}
-	for i, e := range eps {
-		r.same("radarr/SLOW.S01/E0"+string(rune('1'+i))+".mkv", e)
-	}
-}
-
 func TestManyFilesAreNotAZip(t *testing.T) {
 	r := newRig(t, nil)
 	for i := range 60 {

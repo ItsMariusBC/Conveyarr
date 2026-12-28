@@ -86,8 +86,9 @@ type Item struct {
 	Account       string        `json:"account,omitempty"`
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
-	Owned         bool          `json:"owned,omitempty"`  // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"` // Debrid-Link already had it
+	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"`     // Debrid-Link already had it
+	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`
@@ -122,6 +123,7 @@ type Item struct {
 	remoteSpeed  int64
 	peers        int
 	maint        bool
+	confirming   bool      // previous detailed list of a finished torrent
 	advancedAt   time.Time // last remote progress
 	missing      int
 	observedAt   time.Time
@@ -180,11 +182,11 @@ func (it *Item) size() (total, have int64) {
 
 func (it *Item) remoteReady() bool {
 	for _, f := range it.Files {
-		if !f.Skip && f.Percent < 100 {
+		if !f.Skip && !f.Done && f.Percent < 100 {
 			return false
 		}
 	}
-	return len(it.Files) > 0
+	return !it.Incomplete && len(it.Files) > 0
 }
 
 func (it *Item) needsURL() bool {

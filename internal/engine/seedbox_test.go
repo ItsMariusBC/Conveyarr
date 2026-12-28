@@ -886,3 +886,87 @@ func TestSimultaneousAddsAreBothAnswered(t *testing.T) {
 		t.Errorf("refusals not reported to the application: %v, %v", err, second)
 	}
 }
+
+func TestSeasonStartsBeforeRemoteEnd(t *testing.T) {
+	const first = `{"id":"a","i":0,"name":"E01.mkv","size":4,"downloadPercent":100,"downloadUrl":"a"}`
+	const last = `{"id":"b","i":1,"name":"E02.mkv","size":4,"downloadPercent":100,"downloadUrl":"b"}`
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			fmt.Fprintf(w, `{"success":true,"value":{"id":"s","totalSize":8,"status":4,"downloadPercent":50,"files":[%s]}}`, first)
+			return
+		}
+		fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","totalSize":8,"status":8,"downloadPercent":100,"files":[%s,%s]}]}`, first, last)
+	})
+	h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.item(h)
+	starts := e.nextFiles(2, 0)
+	if len(starts) != 1 || starts[0].f.Path != "E01.mkv" {
+		t.Fatal("first episode did not start")
+	}
+	f := starts[0].f
+	writeFile(t, e.partPath(it, f), "data")
+	e.fileComplete(it, f)
+	if !f.Done || it.Phase != Remote {
+		t.Fatal("published an incomplete season", it.Phase)
+	}
+	e.RetryAll()
+	e.remoteTick()
+	if starts := e.nextFiles(2, 0); it.Phase != Local || len(starts) != 1 || starts[0].f.Path != "E02.mkv" || !it.Files[0].Done {
+		t.Fatal("did not finish the season from the second episode", it)
+	}
+}
+
+func TestConfirmInventory(t *testing.T) {
+	for _, name := range []string{"E01.mkv", "note.txt"} {
+		t.Run(name, func(t *testing.T) {
+			row := fmt.Sprintf(`{"id":"s","totalSize":8,"status":100,"downloadPercent":100,"files":[{"id":"a","name":%q,"size":4,"downloadPercent":100,"downloadUrl":"a"}]}`, name)
+			e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					fmt.Fprintf(w, `{"success":true,"value":%s}`, row)
+				} else {
+					fmt.Fprintf(w, `{"success":true,"value":[%s]}`, row)
+				}
+			})
+			e.Config.s.IgnoreExt = []string{"txt"}
+			h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := e.item(h)
+			for range 2 {
+				if it.Phase != Remote {
+					t.Fatalf("premature decision: %s", it.Phase)
+				}
+				e.RetryAll()
+				e.remoteTick()
+			}
+			if name == "E01.mkv" && it.Phase != Local || name == "note.txt" && it.Phase != Failed {
+				t.Fatal("stable inventory ignored", it.Phase)
+			}
+		})
+	}
+}
+
+func TestRemoteFileRechecked(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.Completed, f.url = 40, ""
+	for _, status := range []int{2, 8, 100} {
+		var tor debridlink.Torrent
+		body := fmt.Appendf(nil, `{"id":"torrent","totalSize":100,"status":%d,"downloadPercent":100,"files":[{"id":"f","name":"film.mkv","size":100,"downloadPercent":56,"downloadUrl":"early"}]}`, status)
+		if err := json.Unmarshal(body, &tor); err != nil {
+			t.Fatal(err)
+		}
+		e.applyTorrent(it, tor, Settings{})
+		if it.Phase != Remote || f.Percent != 56 || f.Completed != 40 || len(e.nextFiles(1, 0)) > 0 {
+			t.Errorf("status %d: %s %+v", status, it.Phase, f)
+		}
+	}
+	e.applyTorrent(it, details(t, 100, "ready"), Settings{})
+	if it.Phase != Local || len(e.nextFiles(1, 0)) != 1 || f.Completed != 40 {
+		t.Fatal("did not resume", it.Phase, f)
+	}
+}

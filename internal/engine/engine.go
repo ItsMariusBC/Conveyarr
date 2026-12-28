@@ -680,7 +680,9 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		it.Phase, it.notice, it.attempts, it.missing = Remote, "", 0, 0
 		it.advancedAt = time.Now()
 		it.Idle, it.observedAt = 0, time.Time{}
+		it.confirming = false
 		e.applyTorrent(it, t, set)
+		it.confirming = false // /add can return preliminary metadata
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur Debrid-Link", "nom", it.Name, "en cache", it.Cached)
 		if e.save(it) == nil {
@@ -794,9 +796,17 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 	if t.TotalSize > 0 {
 		it.TotalSize = t.TotalSize
 	}
-	if fs := t.Files(); len(fs) > 0 && !t.IsZip {
+	fs := t.Files()
+	if len(fs) == 0 || t.IsZip {
+		it.Incomplete, it.confirming = true, false
+	} else {
+		var sum int64
+		for _, f := range fs {
+			sum += f.Size
+		}
 		same := slices.EqualFunc(it.Files, fs, func(f *File, r debridlink.File) bool { return f.ID == r.ID })
-		if !same {
+		stable := it.confirming && len(it.Files) == len(fs)
+		if !same || it.Incomplete {
 			if t.Name != "" {
 				it.Name = t.Name
 			}
@@ -807,7 +817,9 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			}
 			it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
 			for i, n := range it.Files {
-				if f := old[n.Path]; f != nil {
+				f := old[n.Path]
+				stable = stable && f != nil && f.Size == n.Size
+				if f != nil {
 					it.Files[i] = f
 					delete(old, n.Path)
 				}
@@ -815,21 +827,25 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			for _, f := range old {
 				it.stopFile(f)
 			}
-			if !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
-				it.setFailed(FailNoFiles, "aucun fichier utile dans ce torrent")
-				kick(e.kickArr)
-				return
-			}
 		}
-		var sum int64
-		for _, f := range fs {
-			sum += f.Size
+		// Totals sometimes disagree even after the last file has arrived.
+		finished := remoteComplete(t.Status, t.Percent)
+		known := same && !it.Incomplete && it.TotalSize == 0
+		it.Incomplete = !known && sum != it.TotalSize && !(finished && stable)
+		it.confirming = it.Incomplete && finished
+		if !it.Incomplete && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
+			it.setFailed(FailNoFiles, "aucun fichier utile dans ce torrent")
+			kick(e.kickArr)
+			return
 		}
 		// A size check can fail the item and stop every other file.
 		for i, f := range it.Files {
-			f.empty = fs[i].Size == 0 && sum > 0 && sum == t.TotalSize
+			f.empty = fs[i].Size == 0 && sum > 0 && !it.Incomplete
 			e.refreshFile(it, f, fs[i])
 		}
+	}
+	if it.Phase == Local && !it.remoteReady() {
+		it.Phase, it.Cached = Remote, false
 	}
 	e.applyProgress(it, t.Status, t.Percent, t.Speed, t.Peers)
 }
@@ -863,11 +879,6 @@ func (e *Engine) applyProgress(it *Item, status int, percent float64, speed int6
 		it.observedAt = now
 	}
 	it.remoteStatus, it.RemotePercent, it.remoteSpeed, it.peers = status, percent, speed, peers
-	if remoteComplete(status, percent) {
-		for _, f := range it.Files {
-			f.Percent = 100
-		}
-	}
 	if it.remoteReady() {
 		it.Phase, it.remoteSpeed = Local, 0
 		slog.Info("prêt sur Debrid-Link", "nom", it.Name)
@@ -946,7 +957,7 @@ func (e *Engine) remoteTick() {
 			default:
 				it.notice = "Debrid-Link ne donne pas encore le lien de téléchargement"
 			}
-		} else if it.noURLSince = (time.Time{}); it.Phase == Remote && len(it.Files) == 0 {
+		} else if it.noURLSince = (time.Time{}); it.Phase == Remote && (len(it.Files) == 0 || it.Incomplete) {
 			details = append(details, it.RemoteID)
 		} else if it.Phase == Remote {
 			active = append(active, it.RemoteID)
