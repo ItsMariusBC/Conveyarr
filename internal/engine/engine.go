@@ -848,10 +848,12 @@ func removalFor(it *Item, set Settings) removal {
 func (e *Engine) runRemovals() {
 	e.mu.Lock()
 	var ids []string
+	sent := map[string]removal{}
 	if now := time.Now(); now.After(e.nextRemoval) {
 		for _, r := range e.removals {
 			if now.After(r.After) {
 				ids = append(ids, r.ID)
+				sent[r.ID] = r
 			}
 		}
 	}
@@ -861,21 +863,31 @@ func (e *Engine) runRemovals() {
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	defer cancel()
-	err := e.Debrid.Remove(ctx, ids...)
-	if err != nil && debridlink.Code(err) != "badId" {
-		slog.Warn("suppression sur Debrid-Link reportée", "raison", err)
-		e.mu.Lock()
-		e.nextRemoval = time.Now().Add(time.Minute)
-		e.mu.Unlock()
-		return
+	confirmed, err := e.Debrid.Remove(ctx, ids...)
+	if debridlink.Code(err) == "badId" {
+		var present map[string]string
+		if present, err = e.Debrid.Seedbox(ctx); err == nil {
+			for _, id := range ids {
+				if _, ok := present[id]; !ok {
+					confirmed = append(confirmed, id)
+				}
+			}
+		}
 	}
-	e.seedboxMu.Lock()
-	for _, id := range ids {
-		delete(e.seedbox, id)
-	}
-	e.seedboxMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.removals = slices.DeleteFunc(e.removals, func(r removal) bool { return slices.Contains(ids, r.ID) })
-	e.db.PutMeta("removalQueue", e.removals)
+	e.removals = slices.DeleteFunc(e.removals, func(r removal) bool {
+		if sent[r.ID] != r || !slices.Contains(confirmed, r.ID) {
+			return false
+		}
+		delete(sent, r.ID)
+		return true
+	})
+	if len(sent) > 0 {
+		slog.Warn("retraits sur Debrid-Link non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
+		e.nextRemoval = time.Now().Add(time.Minute)
+	}
+	if err := e.db.PutMeta("removalQueue", e.removals); err != nil {
+		slog.Error("sauvegarde des retraits impossible", "err", err)
+	}
 }

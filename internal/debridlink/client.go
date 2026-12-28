@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,9 @@ func (c *Client) blockedUntil(endpoint string) time.Time {
 }
 
 type envelope struct {
+	Pagination *struct {
+		Next int `json:"next"`
+	} `json:"pagination"`
 	Success bool            `json:"success"`
 	Value   json.RawMessage `json:"value"`
 	Error   string          `json:"error"`
@@ -144,12 +148,16 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		return fmt.Errorf("Debrid-Link injoignable : %w", stripURL(err))
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	const maxBody = 64 << 20
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
+	if len(raw) > maxBody {
+		return &Error{Code: "tooLarge", Message: "réponse trop volumineuse"}
+	}
 	if err != nil {
 		return fmt.Errorf("réponse Debrid-Link interrompue : %w", stripURL(err))
 	}
 	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
+	if err := json.Unmarshal(raw, &env); err != nil || env.Success && (res.StatusCode/100 != 2 || env.Error != "" || len(env.Value) == 0 || string(env.Value) == "null") {
 		return &Error{Code: "internalError", Message: fmt.Sprintf("réponse inattendue (HTTP %d)", res.StatusCode), Status: res.StatusCode}
 	}
 	if !env.Success {
@@ -168,11 +176,18 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		}
 		return e
 	}
-	if out == nil {
+	if page, ok := out.(*envelope); ok {
+		*page = env
 		return nil
 	}
 	if err := json.Unmarshal(env.Value, out); err != nil {
 		return fmt.Errorf("réponse Debrid-Link illisible : %w", err)
+	}
+	if t, ok := out.(*Torrent); ok {
+		if !validID(t.ID) {
+			return errors.New("ajout Debrid-Link sans identifiant valide")
+		}
+		t.New = res.StatusCode == http.StatusCreated
 	}
 	return nil
 }
@@ -233,6 +248,7 @@ type node struct {
 
 // Torrent is a torrent of the remote seedbox.
 type Torrent struct {
+	New         bool    `json:"-"` // only an explicit HTTP 201 proves creation
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Created     int64   `json:"created"`
@@ -310,40 +326,105 @@ func (c *Client) AddFile(ctx context.Context, name string, data []byte) (Torrent
 // MaxIDs is the API's limit on the ids parameter.
 const MaxIDs = 500
 
+func validID(id string) bool {
+	return strings.TrimSpace(id) != "" && !strings.ContainsAny(id, ",/[]")
+}
+
+// Bound the encoded request target as well as the number of IDs. A gateway
+// can have a lower limit, and a single list can contain millions of files.
+func batches(ids []string, send func([]string) error) error {
+	for len(ids) > 0 {
+		n, size := 0, 0
+		for _, id := range ids[:min(len(ids), MaxIDs)] {
+			if !validID(id) {
+				return errors.New("identifiant Debrid-Link invalide")
+			}
+			size += len(url.QueryEscape(id)) + 3
+			if size > 7500 && n > 0 {
+				break
+			}
+			n++
+		}
+		for {
+			err := send(ids[:n])
+			if err == nil {
+				break
+			}
+			var de *Error
+			if n == 1 || !errors.As(err, &de) || (de.Status != 414 && de.Status != 413 && de.Code != "tooLarge") {
+				return err
+			}
+			n /= 2
+		}
+		ids = ids[n:]
+	}
+	return nil
+}
+
+func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read func(json.RawMessage) (int, error)) error {
+	q := url.Values{"perPage": {strconv.Itoa(MaxIDs)}}
+	if len(ids) > 0 {
+		q.Set("ids", strings.Join(ids, ","))
+		if endpoint == "list" {
+			q.Set("structureType", "tree")
+		}
+	}
+	for page := 0; ; {
+		q.Set("page", strconv.Itoa(page))
+		var env envelope
+		if err := c.do(ctx, "GET", endpoint, "/seedbox/"+endpoint+"?"+q.Encode(), nil, "", &env); err != nil {
+			return err
+		}
+		n, err := read(env.Value)
+		if err != nil {
+			return fmt.Errorf("réponse Debrid-Link illisible : %w", err)
+		}
+		if env.Pagination == nil {
+			if len(ids) > 0 || n < MaxIDs {
+				return nil
+			}
+			page++
+		} else if next := env.Pagination.Next; next == -1 {
+			return nil
+		} else if next <= page {
+			return errors.New("pagination Debrid-Link incohérente")
+		} else {
+			page = next
+		}
+	}
+}
+
+func (c *Client) list(ctx context.Context, ids []string, keep func(Torrent)) error {
+	return c.pages(ctx, "list", ids, func(raw json.RawMessage) (int, error) {
+		var ts []Torrent
+		if err := json.Unmarshal(raw, &ts); err != nil {
+			return 0, err
+		}
+		for _, t := range ts {
+			if !validID(t.ID) {
+				return 0, errors.New("torrent sans identifiant valide")
+			}
+			keep(t)
+		}
+		return len(ts), nil
+	})
+}
+
 // List returns full details of the given torrents, by ID. Passing explicit IDs
 // is what makes the API list every file instead of a single ZIP.
 func (c *Client) List(ctx context.Context, ids []string) (map[string]Torrent, error) {
 	out := map[string]Torrent{}
-	for len(ids) > 0 {
-		n := min(len(ids), MaxIDs)
-		q := url.Values{"ids": {strings.Join(ids[:n], ",")}, "structureType": {"tree"}, "perPage": {"500"}}
-		var ts []Torrent
-		if err := c.do(ctx, "GET", "list", "/seedbox/list?"+q.Encode(), nil, "", &ts); err != nil {
-			return nil, err
-		}
-		for _, t := range ts {
-			out[t.ID] = t
-		}
-		ids = ids[n:]
-	}
-	return out, nil
+	err := batches(ids, func(batch []string) error {
+		return c.list(ctx, batch, func(t Torrent) { out[t.ID] = t })
+	})
+	return out, err
 }
 
 // Seedbox returns the info hash of every torrent of the account, by torrent ID.
 func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
-	for page := 0; ; page++ {
-		var ts []Torrent
-		if err := c.do(ctx, "GET", "list", fmt.Sprintf("/seedbox/list?perPage=%d&page=%d", MaxIDs, page), nil, "", &ts); err != nil {
-			return nil, err
-		}
-		for _, t := range ts {
-			out[t.ID] = strings.ToLower(t.Hash)
-		}
-		if len(ts) < MaxIDs {
-			return out, nil
-		}
-	}
+	err := c.list(ctx, nil, func(t Torrent) { out[t.ID] = strings.ToLower(t.Hash) })
+	return out, err
 }
 
 // Activity is the light state returned by /seedbox/activity.
@@ -359,32 +440,42 @@ type Activity struct {
 // Activity returns the state of the given torrents, by ID.
 func (c *Client) Activity(ctx context.Context, ids []string) (map[string]Activity, error) {
 	out := map[string]Activity{}
-	for len(ids) > 0 {
-		n := min(len(ids), MaxIDs)
-		q := url.Values{"ids": {strings.Join(ids[:n], ",")}, "perPage": {"500"}}
-		var raw json.RawMessage
-		if err := c.do(ctx, "GET", "activity", "/seedbox/activity?"+q.Encode(), nil, "", &raw); err != nil {
-			return nil, err
-		}
-		// An empty result is encoded as [] instead of {}.
-		if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
-			var m map[string]Activity
-			if err := json.Unmarshal(raw, &m); err != nil {
-				return nil, fmt.Errorf("réponse Debrid-Link illisible : %w", err)
+	err := batches(ids, func(batch []string) error {
+		return c.pages(ctx, "activity", batch, func(raw json.RawMessage) (int, error) {
+			// Only the empty object may be encoded as an array.
+			if raw[0] == '[' && len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
+				return 0, nil
 			}
-			for id, a := range m {
-				out[id] = a
+			var acts map[string]struct {
+				Activity
+				Percent *float64 `json:"downloadPercent"`
 			}
-		}
-		ids = ids[n:]
-	}
-	return out, nil
+			if err := json.Unmarshal(raw, &acts); err != nil {
+				return 0, err
+			}
+			for id, a := range acts {
+				if !validID(id) || a.Percent == nil {
+					return 0, errors.New("activité incomplète")
+				}
+				a.Activity.Percent = *a.Percent
+				out[id] = a.Activity
+			}
+			return len(acts), nil
+		})
+	})
+	return out, err
 }
 
-// Remove deletes torrents from the seedbox.
-func (c *Client) Remove(ctx context.Context, ids ...string) error {
-	if len(ids) == 0 {
+// Remove returns only the IDs explicitly confirmed by the service.
+func (c *Client) Remove(ctx context.Context, ids ...string) ([]string, error) {
+	var confirmed []string
+	err := batches(ids, func(batch []string) error {
+		var done []string
+		if err := c.do(ctx, "DELETE", "remove", "/seedbox/"+url.PathEscape(strings.Join(batch, ","))+"/remove", nil, "", &done); err != nil {
+			return err
+		}
+		confirmed = append(confirmed, done...)
 		return nil
-	}
-	return c.do(ctx, "DELETE", "remove", "/seedbox/"+url.PathEscape(strings.Join(ids, ","))+"/remove", nil, "", nil)
+	})
+	return confirmed, err
 }
