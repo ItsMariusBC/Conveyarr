@@ -436,14 +436,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	if inst.Category == "" {
 		inst.Category = strings.ToLower(engine.CleanName(strings.ReplaceAll(inst.Name, " ", "-")))
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	version, err := inst.Test(ctx)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	err = s.Engine.Config.Update(func(set *engine.Settings) error {
+	check := func(set engine.Settings) error {
 		for _, o := range set.Arrs {
 			if o.ID != inst.ID && appURL(o.URL) == inst.URL {
 				return errors.New("cette adresse est déjà celle de " + o.Name)
@@ -451,6 +444,27 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 			if o.ID != inst.ID && o.Category == inst.Category {
 				return errors.New("la catégorie « " + o.Category + " » est déjà celle de " + o.Name)
 			}
+		}
+		return nil
+	}
+	if err := check(s.Engine.Config.Get()); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	version, err := inst.Test(ctx)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := s.Engine.AppFolder(inst.Category); err != nil {
+		fail(w, http.StatusBadRequest, "création du dossier impossible. "+err.Error())
+		return
+	}
+	err = s.Engine.Config.Update(func(set *engine.Settings) error {
+		if err := check(*set); err != nil {
+			return err
 		}
 		for i, o := range set.Arrs {
 			if o.ID == inst.ID && inst.ID != "" {
@@ -468,9 +482,6 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		set.Arrs = append(set.Arrs, inst)
 		return nil
 	})
-	if err == nil {
-		s.Engine.AddCategory(inst.Category)
-	}
 	s.reply(w, err, map[string]string{"id": inst.ID, "version": version})
 }
 
@@ -541,24 +552,33 @@ func (s *Server) apiArrConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"ok": true, "others": result.Others, "warning": result.Warning}
 	if inst.Imports() {
-		sees, err := s.sharedFolder(ctx, inst)
-		out["sharedFolder"] = sees
+		dir, sees, err := s.sharedFolder(ctx, inst)
+		out["folder"] = dir
 		if err != nil {
 			out["folderError"] = err.Error()
+		} else {
+			out["sharedFolder"] = sees
 		}
 	}
 	slog.Info("client de téléchargement configuré", "app", inst.Name)
 	writeJSON(w, 200, out)
 }
 
-func (s *Server) sharedFolder(ctx context.Context, inst arr.Instance) (bool, error) {
-	f, err := os.CreateTemp(s.Engine.Root(), "conveyarr-test-*.txt")
+func (s *Server) sharedFolder(ctx context.Context, inst arr.Instance) (string, bool, error) {
+	dir, err := s.Engine.AppFolder(inst.Category)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	f.Close()
+	f, err := os.CreateTemp(dir, "conveyarr-test-*.txt")
+	if err != nil {
+		return dir, false, err
+	}
 	defer os.Remove(f.Name())
-	return inst.SeesFile(ctx, s.Engine.Root(), filepath.Base(f.Name()))
+	if err := f.Close(); err != nil {
+		return dir, false, err
+	}
+	sees, err := inst.SeesFile(ctx, dir, filepath.Base(f.Name()))
+	return dir, sees, err
 }
 
 type searchResult struct {

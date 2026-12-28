@@ -186,8 +186,7 @@ func (i Instance) Test(ctx context.Context) (string, error) {
 	return s.Version, nil
 }
 
-// SeesFile reports whether the application finds the file name in dir. This
-// proves that both containers mount the same folder at the same path.
+// SeesFile reports whether the application finds the file name in dir.
 func (i Instance) SeesFile(ctx context.Context, dir, name string) (bool, error) {
 	q := url.Values{"path": {strings.TrimRight(dir, "/") + "/"}, "includeFiles": {"true"}}
 	var r struct {
@@ -197,6 +196,9 @@ func (i Instance) SeesFile(ctx context.Context, dir, name string) (bool, error) 
 	}
 	if err := i.do(ctx, "GET", "/filesystem", q, nil, &r); err != nil {
 		return false, err
+	}
+	if r.Files == nil {
+		return false, errors.New("liste des fichiers illisible")
 	}
 	for _, f := range r.Files {
 		if f.Name == name {

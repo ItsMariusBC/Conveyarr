@@ -364,3 +364,10 @@ func TestClientStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestSeesFileRequiresListing(t *testing.T) {
+	i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/filesystem": body(`{}`)})
+	if found, err := i.SeesFile(t.Context(), "/movies", "file"); found || err == nil {
+		t.Errorf("invalid listing: %v, %v", found, err)
+	}
+}

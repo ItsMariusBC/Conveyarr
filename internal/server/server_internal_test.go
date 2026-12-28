@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -171,7 +172,27 @@ func TestApplicationSettings(t *testing.T) {
 			client, _ = json.Marshal(c)
 			w.Write(client)
 		case "GET /radarr/api/v3/filesystem":
-			fmt.Fprint(w, `{"files":[]}`)
+			path := r.URL.Query().Get("path")
+			if path == s.Engine.Root()+"/" {
+				t.Error("tested root instead of category")
+			}
+			if filepath.Base(path) == "new" {
+				w.WriteHeader(503)
+				return
+			}
+			if filepath.Base(path) == "absent" {
+				fmt.Fprint(w, `{"files":[]}`)
+				return
+			}
+			files, err := os.ReadDir(path)
+			if err != nil {
+				t.Error(err)
+			}
+			var names []map[string]string
+			for _, f := range files {
+				names = append(names, map[string]string{"name": f.Name()})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"files": names})
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			w.WriteHeader(404)
@@ -193,6 +214,10 @@ func TestApplicationSettings(t *testing.T) {
 		t.Helper()
 		call(s.apiSaveArr, id, fmt.Sprintf(`{"id":%q,"kind":"radarr","name":"Radarr","url":%q,"apiKey":"test","category":%q}`, id, app.URL+base, category), want)
 	}
+	occupied := filepath.Join(s.Engine.Root(), "movies")
+	if err := os.WriteFile(occupied, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	save("", "movies", "/radarr/", 200)
 	id := s.Engine.Config.Get().Arrs[0].ID
 	save("", "movies2", "/radarr", 400)
@@ -204,12 +229,34 @@ func TestApplicationSettings(t *testing.T) {
 		}
 	}
 	conn := `{"publicURL":"https://[2001:db8::1]:9443/base"}`
-	call(s.apiArrConnect, id, conn, 200)
+	got := call(s.apiArrConnect, id, conn, 200)
+	folder := s.Engine.CategoryPath("movies")
+	if folder == occupied || !strings.Contains(got, `"sharedFolder":true`) || !strings.Contains(got, folder) {
+		t.Errorf("category %q: %s", folder, got)
+	}
 	status(true)
 	save(id, "new", "/radarr", 200)
 	status(false)
-	call(s.apiArrConnect, id, conn, 200)
+	got = call(s.apiArrConnect, id, conn, 200)
+	if strings.Contains(got, "sharedFolder") || !strings.Contains(got, "folderError") {
+		t.Errorf("unavailable: %s", got)
+	}
 	status(true)
+	save(id, "absent", "/radarr", 200)
+	got = call(s.apiArrConnect, id, conn, 200)
+	if !strings.Contains(got, `"sharedFolder":false`) || strings.Contains(got, "folderError") {
+		t.Errorf("absent: %s", got)
+	}
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(folder, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	save(id, "movies", "/radarr", 400)
+	if s.Engine.Config.Get().Arrs[0].Category != "absent" {
+		t.Error("saved unusable category")
+	}
 	if !strings.Contains(string(client), "[2001:db8::1]") || s.Engine.Config.Get().Arrs[0].ClientID != 8 {
 		t.Errorf("client: %s", client)
 	}

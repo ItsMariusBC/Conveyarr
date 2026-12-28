@@ -420,6 +420,16 @@ func (e *Engine) Status() Status {
 	return Status{DebridError: e.debridErr, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
 }
 
+// AppFolder prepares the actual destination, including any disambiguating suffix.
+func (e *Engine) AppFolder(category string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.addCategory(category); err != nil {
+		return "", err
+	}
+	return e.categoryPath(category), nil
+}
+
 // The application may change the category just before removing the download.
 func (it *Item) importer(set Settings) (arr.Instance, bool) {
 	if it.AppID == "" {
