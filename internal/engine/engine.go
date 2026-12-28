@@ -514,6 +514,7 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		it.Account, it.Owned = account, owned
 		it.Phase, it.notice, it.attempts, it.missing = Remote, "", 0, 0
 		it.advancedAt = time.Now()
+		it.Idle, it.observedAt = 0, time.Time{}
 		e.applyTorrent(it, t, set)
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur Debrid-Link", "nom", it.Name, "en cache", it.Cached)
@@ -602,7 +603,7 @@ func (e *Engine) noteDebrid(err error) {
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 	it.RemoteID = t.ID
-	it.maint = t.SrvMaint
+	it.maint = t.SrvMaint || t.ErrorCode != 0
 	if t.TotalSize > 0 {
 		it.TotalSize = t.TotalSize
 	}
@@ -645,8 +646,22 @@ func (e *Engine) applyProgress(it *Item, status int, percent float64, speed int6
 	if it.Phase != Remote {
 		return
 	}
-	if percent > it.RemotePercent || speed > 0 || it.advancedAt.IsZero() {
-		it.advancedAt = time.Now()
+	now := time.Now()
+	progress := percent > it.RemotePercent || speed > 0
+	if progress || !it.observedAt.IsZero() && it.advancedAt.After(it.observedAt) {
+		it.Idle = 0
+	}
+	if progress || it.advancedAt.IsZero() {
+		it.advancedAt = now
+	}
+	// Count only consecutive observations of an actual download.
+	if status != debridlink.StatusDownloading || it.maint || percent >= 100 {
+		it.observedAt = time.Time{}
+	} else {
+		if gap := now.Sub(it.observedAt); !progress && !it.advancedAt.After(it.observedAt) && gap <= 3*time.Minute {
+			it.Idle += gap
+		}
+		it.observedAt = now
 	}
 	it.remoteStatus, it.RemotePercent, it.remoteSpeed, it.peers = status, percent, speed, peers
 	if percent >= 100 && (status == debridlink.StatusSeeding || status == debridlink.StatusFinished) {
@@ -844,7 +859,7 @@ func (e *Engine) remoteTick() {
 		e.pollFails = 0
 	}
 	e.nextPoll = time.Now().Add(pace)
-	e.checkStalled(set)
+	e.checkStalled(set, byID, now)
 }
 
 // dropLost looks for the torrents that are no longer in the seedbox. The API
@@ -884,7 +899,7 @@ func (e *Engine) markMissing(it *Item) {
 // lost adds a torrent that vanished from the seedbox again.
 func (e *Engine) lost(it *Item) {
 	it.missing, it.RemoteID, it.Owned = 0, "", false
-	if it.resubmits++; it.resubmits > 2 {
+	if it.Resubmits++; it.Resubmits > 2 {
 		it.setFailed(FailGone, "le torrent a disparu de la seedbox Debrid-Link")
 	} else {
 		it.Phase, it.nextTry = Pending, time.Time{}
@@ -894,20 +909,17 @@ func (e *Engine) lost(it *Item) {
 	e.save(it)
 }
 
-func (e *Engine) checkStalled(set Settings) {
-	if set.StallMinutes == 0 {
-		return
-	}
-	for _, it := range e.items {
-		if it.Phase != Remote || it.Paused || it.advancedAt.IsZero() {
+func (e *Engine) checkStalled(set Settings, polled map[string]*Item, start time.Time) {
+	for id, it := range polled {
+		if e.items[it.Hash] != it || it.RemoteID != id || it.Phase != Remote {
 			continue
 		}
-		limit := time.Duration(set.StallMinutes) * time.Minute
-		if it.maint || it.remoteStatus == debridlink.StatusQueued || it.remoteStatus == debridlink.StatusVerifying {
-			limit = max(limit, 24*time.Hour) // not the release's fault
+		if it.Paused || it.observedAt.Before(start) || it.missing > 0 {
+			it.observedAt = time.Time{}
+			continue
 		}
-		if idle := time.Since(it.advancedAt); idle > limit {
-			it.setFailed(FailStalled, fmt.Sprintf("aucune progression sur Debrid-Link depuis %d min", int(idle.Minutes())))
+		if set.StallMinutes > 0 && it.Idle >= time.Duration(set.StallMinutes)*time.Minute {
+			it.setFailed(FailStalled, fmt.Sprintf("aucune progression sur Debrid-Link pendant %d min de suivi", int(it.Idle.Minutes())))
 			e.save(it)
 			slog.Warn("torrent abandonné", "nom", it.Name, "raison", it.Error)
 			kick(e.kickArr)

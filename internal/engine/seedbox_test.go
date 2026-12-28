@@ -337,3 +337,72 @@ func TestPrioritiesDuringSubmit(t *testing.T) {
 		t.Fatal("priority collision")
 	}
 }
+
+func TestOnlySuccessfulPollsCountAsIdle(t *testing.T) {
+	reply := `{"success":false,"error":"badToken"}`
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, reply) })
+	e.Config.s.StallMinutes = 1
+	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
+	it := e.item(h)
+	it.Paused, it.Phase, it.RemoteID = false, Remote, "s"
+	it.Files = []*File{{ID: "f", Path: "film"}}
+	it.advancedAt = time.Now().Add(-65 * time.Minute)
+	poll := func() { e.nextPoll = time.Time{}; e.remoteTick() }
+	for _, body := range []string{reply, `{"success":false,"error":"maxTransfer"}`, `{"success":true,"value":[]}`, `{"success":true,"value":{"s":{"status":4,"downloadPercent":0,"files":[0]}}}`} {
+		reply = body
+		poll()
+		if it.Phase != Remote || e.view(it).Stalled {
+			t.Fatalf("abandoned after %s", body)
+		}
+	}
+	it.observedAt = time.Now().Add(-61 * time.Second)
+	poll()
+	if it.ErrorKind != FailStalled {
+		t.Fatal("did not count confirmed inactivity", it)
+	}
+}
+
+func TestIdleClockSkipsServiceInterruptions(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Phase: Remote, Hash: strings.Repeat("a", 40), RemoteID: "s"}
+	e.items[it.Hash] = it
+	for _, status := range []int{debridlink.StatusQueued, debridlink.StatusVerifying, debridlink.StatusPaused, debridlink.StatusDownloading} {
+		it.maint = status == debridlink.StatusDownloading
+		e.applyProgress(it, status, 0, 0, 0)
+		it.observedAt = time.Now().Add(-time.Minute)
+		e.applyProgress(it, status, 0, 0, 0)
+		if it.Idle != 0 {
+			t.Fatal("provider wait counted as missing sources", status)
+		}
+	}
+	it.maint = false
+	e.applyProgress(it, 4, 0, 0, 0)
+	it.advancedAt = time.Now().Add(-time.Hour)
+	it.observedAt = time.Now().Add(-45 * time.Second)
+	e.applyProgress(it, 4, 0, 0, 0)
+	if it.Idle < 45*time.Second {
+		t.Fatal(it.Idle)
+	}
+	e.applyProgress(it, 4, 1, 0, 0)
+	if it.Idle != 0 {
+		t.Fatal("progress did not restart clock")
+	}
+}
+
+func TestRestartKeepsIdleButNotOfflineTime(t *testing.T) {
+	e := fileEngine(t)
+	h := strings.Repeat("a", 40)
+	it := &Item{Phase: Remote, Hash: h, RemoteID: "s", Resubmits: 2, Idle: 30 * time.Second, observedAt: time.Now().Add(-time.Hour)}
+	if err := e.db.PutItem(h, it); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := restart.item(h)
+	restart.applyProgress(got, 4, 0, 0, 0)
+	if got.Idle != 30*time.Second || got.Resubmits != 2 {
+		t.Fatal(got)
+	}
+}

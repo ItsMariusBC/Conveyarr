@@ -101,8 +101,9 @@ func (it *Item) resetAccount() {
 	}
 	it.busy, it.Cached, it.maint = false, false, false
 	it.RemotePercent, it.remoteSpeed, it.peers, it.remoteStatus = 0, 0, 0, 0
+	it.Idle, it.observedAt = 0, time.Time{}
 	it.RemoteDoneAt, it.advancedAt, it.noURLSince = time.Time{}, time.Time{}, time.Time{}
-	it.missing, it.resubmits, it.attempts, it.notice = 0, 0, 0, ""
+	it.missing, it.Resubmits, it.attempts, it.notice = 0, 0, 0, ""
 	for _, f := range it.Files {
 		f.url, f.ID, f.Percent, f.speed, f.conns = "", "", 0, 0, 0
 		f.next, f.retries = time.Time{}, 0

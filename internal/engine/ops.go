@@ -101,7 +101,7 @@ func (e *Engine) Retry(hash string) error {
 }
 
 func retry(it *Item) {
-	it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
+	it.nextTry, it.attempts, it.Resubmits, it.missing = time.Time{}, 0, 0, 0
 	for _, f := range it.Files {
 		f.retries, f.next = 0, time.Time{}
 	}
