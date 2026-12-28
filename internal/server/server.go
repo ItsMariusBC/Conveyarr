@@ -489,15 +489,26 @@ func (s *Server) accountStatus() *accountInfo {
 	}
 	if !s.accBusy && time.Since(s.accAt) >= ttl {
 		s.accBusy = true
-		key := s.Engine.Config.Get().DebridKey
+		dl := s.Engine.DebridClient()
 		go func() {
-			info, _ := readAccount(context.Background(), s.Engine.DebridClient())
+			info, _ := readAccount(context.Background(), dl)
 			s.accountMu.Lock()
 			defer s.accountMu.Unlock()
 			s.accBusy = false
 			// A key saved meanwhile comes with its own, newer account.
-			if s.Engine.Config.Get().DebridKey == key {
+			if s.Engine.DebridClient() == dl {
 				s.account, s.accAt = &info, time.Now()
+				// Remember an environment key's account before the key expires.
+				if info.OK && s.Engine.Config.Get().DebridAccount == "" {
+					if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+						if set.DebridKey == dl.Key() {
+							set.DebridAccount = info.identity
+						}
+						return nil
+					}); err != nil {
+						slog.Warn("compte Debrid-Link non enregistré", "err", err)
+					}
+				}
 			}
 		}()
 	}

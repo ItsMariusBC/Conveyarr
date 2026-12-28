@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 )
@@ -157,4 +159,55 @@ func TestSeedingTimeLimitOnAdd(t *testing.T) {
 	if err != nil || saved.SeedMinutes != 7220 {
 		t.Fatal(saved, err, w.Body)
 	}
+}
+
+type accountTransport func(*http.Request) string
+
+func (f accountTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(f(r)))}, nil
+}
+
+func TestOldAccountRefreshCannotReplaceValidation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		db, err := store.Open(filepath.Join(dir, "test.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		cfg, err := engine.LoadConfig(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Update(func(s *engine.Settings) error { s.DebridKey = "test"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		dl := debridlink.New("", func() string { return "test" })
+		resume := make(chan struct{})
+		var calls atomic.Int32
+		dl.HTTP.Transport = accountTransport(func(r *http.Request) string {
+			if r.URL.Path == "/api/v2/account/infos" {
+				if calls.Add(1) == 1 {
+					<-resume
+					return `{"success":true,"value":{"username":"demo","premiumLeft":86400}}`
+				}
+				return `{"success":true,"value":{"username":"demo","premiumLeft":172800}}`
+			}
+			return `{"success":true,"value":{}}`
+		})
+		eng, err := engine.New(db, cfg, dl, nil, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{Engine: eng}
+		s.accountStatus()
+		synctest.Wait()
+		w := httptest.NewRecorder()
+		s.saveKey(w, httptest.NewRequest("PUT", "/api/settings", nil), "test")
+		close(resume)
+		synctest.Wait()
+		if info := s.accountStatus(); w.Code != 200 || info == nil || info.Premium != 2 {
+			t.Fatal(w.Code, info)
+		}
+	})
 }

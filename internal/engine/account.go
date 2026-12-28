@@ -29,7 +29,7 @@ func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
 			previous = a.Identity()
 		}
 	}
-	changed := old.DebridKey != key && (previous == "" || previous != identity)
+	changed := previous != "" && previous != identity || previous == "" && old.DebridKey != key
 	e.mu.Lock()
 	err := e.Config.Update(func(s *Settings) error {
 		s.DebridKey, s.DebridAccount = key, identity
@@ -97,7 +97,7 @@ func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
 
 func (it *Item) resetAccount() {
 	it.Account, it.RemoteID, it.Owned, it.Submitting = "", "", false, false
-	if it.Phase == Done || it.Removing != nil {
+	if it.Phase == Done || it.Removing != nil || it.Phase == Local && it.busy {
 		return
 	}
 	if it.Phase != Failed {

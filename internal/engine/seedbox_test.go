@@ -694,3 +694,39 @@ func TestFailedInventoryDoesNotRepeatInterruptedAdd(t *testing.T) {
 		t.Fatal("forgot interrupted POST")
 	}
 }
+
+func TestSwitchDuringPublication(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected API call") })
+	e.Config.s.DebridAccount = "one"
+	it := readyItem(t, e)
+	it.Account, it.RemoteID, it.Owned = e.account, "s", true
+	if err := e.SetDebridKey(t.Context(), "replacement", "two"); err != nil {
+		t.Fatal(err)
+	}
+	e.finalize(it)
+	if it.Phase != Done || it.RemoteID != "" || it.Owned {
+		t.Fatal(it.Phase, it.RemoteID, it.Owned)
+	}
+}
+
+func TestQuotaRecoveryStartsOneAtATime(t *testing.T) {
+	posts := 0
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		fmt.Fprintf(w, `{"success":true,"value":{"id":"s%d","status":4}}`, posts)
+	})
+	e.quota.Until = time.Now().Add(-time.Minute)
+	for _, c := range []string{"a", "b", "c"} {
+		h, err := e.Add(AddRequest{Magnet: seedMagnet(c), Paused: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.SetPaused(h, false)
+	}
+	for i := 1; i <= 3; i++ {
+		e.submitTick()
+		if posts != i {
+			t.Error("burst of submissions", posts)
+		}
+	}
+}
