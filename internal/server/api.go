@@ -356,7 +356,7 @@ func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
 	info, err := readAccount(r.Context(), candidate)
 	if err != nil {
 		code := http.StatusBadGateway
-		if debridlink.Code(err) == "badToken" || debridlink.Code(err) == "access_denied" {
+		if keyRejected(err) {
 			code = http.StatusBadRequest
 		}
 		fail(w, code, "clé non enregistrée. "+err.Error())

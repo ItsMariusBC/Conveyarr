@@ -309,6 +309,9 @@ func TestEmptyLists(t *testing.T) {
 
 func TestDebridKey(t *testing.T) {
 	fake := &fakedebrid.Server{Dir: t.TempDir(), Fault: func(req *http.Request) (int, string) {
+		if req.Header.Get("Authorization") == "Bearer restricted" && strings.HasSuffix(req.URL.Path, "/seedbox/limits") {
+			return 403, "access_denied"
+		}
 		if req.Header.Get("Authorization") == "Bearer unavailable" {
 			return 503, "server_error"
 		}
@@ -317,7 +320,7 @@ func TestDebridKey(t *testing.T) {
 	r := newRigWithDebrid(t, fake)
 	c := client()
 	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
-	for _, key := range []string{"bad", "bad", "unavailable"} {
+	for _, key := range []string{"bad", "bad", "unavailable", "restricted"} {
 		code, body := r.api(c, "PUT", "/settings", map[string]string{"debridKey": key})
 		want := 400
 		if key == "unavailable" {
@@ -332,7 +335,7 @@ func TestDebridKey(t *testing.T) {
 		code, body := r.api(c, "PUT", "/settings", map[string]any{"debridKey": " new ", "maxConcurrent": 1})
 		r.want("validated key", code, body, 200, `"account":{"ok":true`)
 	}
-	if fake.Calls()["/account/infos"] != 5 {
+	if fake.Calls()["/account/infos"] != 6 {
 		t.Errorf("expected a check for each key, got %v", fake.Calls())
 	}
 	if set := r.eng.Config.Get(); set.DebridKey != "new" || set.MaxConcurrent != 4 {

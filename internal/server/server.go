@@ -442,20 +442,27 @@ type accountInfo struct {
 	LimitsAt int64                       `json:"limitsAt,omitempty"`
 }
 
-// Do not let a failed key check replace the current account or its limits.
+func keyRejected(err error) bool {
+	code := debridlink.Code(err)
+	return code == "badToken" || code == "access_denied"
+}
+
 func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	a, err := dl.Account(ctx)
-	if err != nil {
-		return accountInfo{Error: err.Error()}, err
-	}
-	if a.Username == "" {
+	if err == nil && a.Username == "" {
 		err = errors.New("réponse Debrid-Link incomplète")
+	}
+	if err != nil {
 		return accountInfo{Error: err.Error()}, err
 	}
 	info := accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
 	if info.Limits, err = dl.Limits(ctx); err != nil {
+		// The key may allow account access but not the seedbox.
+		if keyRejected(err) {
+			return accountInfo{Error: err.Error()}, err
+		}
 		slog.Debug("limites Debrid-Link indisponibles", "err", err)
 	} else if len(info.Limits) > 0 {
 		info.LimitsAt = time.Now().Unix()
