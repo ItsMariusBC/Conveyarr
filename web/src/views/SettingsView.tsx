@@ -125,7 +125,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
         {settings.arrs.length > 0 && (
           <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
             {settings.arrs.map((a) => (
-              <AppRow key={a.id} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing(a)} reload={reload} />
+              <AppRow key={a.id} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing({ ...a })} reload={reload} />
             ))}
           </ul>
         )}
@@ -137,7 +137,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
           ))}
         </div>
       </div>
-      {editing && <AppDialog app={editing} onClose={() => setEditing(undefined)} reload={reload} />}
+      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={reload} />}
     </Section>
   )
 }
@@ -270,9 +270,10 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
         {app.kind !== 'prowlarr' && (
           <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint="Sous-dossier où cette application vient chercher ses fichiers." />
         )}
+        {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
         {error && <Note tone="bad">{error}</Note>}
         <div className="flex justify-end gap-2 pt-1">
-          <Button onClick={onClose}>Annuler</Button>
+          <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
           <Button type="submit" tone="strong" busy={busy}>
             {busy ? 'Vérification…' : 'Enregistrer'}
           </Button>

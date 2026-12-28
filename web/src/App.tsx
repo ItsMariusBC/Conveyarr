@@ -1,7 +1,7 @@
 import { ArrowDownUp, History, LogOut, Moon, Plus, ScrollText, Search, Settings, Sun } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, LOGGED_OUT, message, useApi, type State } from './api'
-import { AddDialog, type Prefill } from './AddDialog'
+import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { speed } from './format'
 import { isDark, toggleTheme } from './theme'
 import { Button, cx, IconButton, Note, useToast } from './ui'
@@ -92,33 +92,16 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     document.title = rate > 0 ? `${speed(rate)} · Conveyarr` : 'Conveyarr'
   }, [rate])
 
-  // A magnet can be pasted and a .torrent dropped anywhere.
+  useTorrentDrop(adding && state ? undefined : (files) => setAdding({ files }), (error) => toast(error, 'bad'))
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, dialog')) return
+      if (adding || (e.target instanceof HTMLElement && e.target.closest('input, textarea, dialog'))) return
       const text = e.clipboardData?.getData('text') ?? ''
       if (/^\s*magnet:/i.test(text)) setAdding({ links: text.trim() })
     }
-    const onDrag = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
-    }
-    const onDrop = (e: DragEvent) => {
-      const files = [...(e.dataTransfer?.files ?? [])]
-      if (!files.length) return
-      e.preventDefault()
-      const torrents = files.filter((f) => f.name.toLowerCase().endsWith('.torrent'))
-      if (torrents.length) setAdding({ files: torrents })
-      else toast('Seuls les fichiers .torrent peuvent être ajoutés.', 'bad')
-    }
     window.addEventListener('paste', onPaste)
-    window.addEventListener('dragover', onDrag)
-    window.addEventListener('drop', onDrop)
-    return () => {
-      window.removeEventListener('paste', onPaste)
-      window.removeEventListener('dragover', onDrag)
-      window.removeEventListener('drop', onDrop)
-    }
-  }, [toast])
+    return () => window.removeEventListener('paste', onPaste)
+  }, [adding])
 
   const logout = async () => {
     await api('POST', '/logout').catch(() => {})
@@ -183,7 +166,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
       </main>
 
       <footer className="mx-auto w-full max-w-6xl px-4 pb-6 text-sm text-muted sm:px-6">Conveyarr {version}</footer>
-      {adding && state && <AddDialog prefill={adding} state={state} onClose={() => setAdding(undefined)} refresh={refresh} />}
+      {adding && state && <AddDialog prefill={adding} state={state} onClose={() => setAdding((current) => current === adding ? undefined : current)} refresh={refresh} />}
     </div>
   )
 }
