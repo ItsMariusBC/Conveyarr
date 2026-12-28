@@ -8,10 +8,16 @@
 //	DEAD    not cached: never progresses
 //	BANNED  refused with infringingFile
 //	META    its files are unknown for the first three seconds
+//	PARTIAL only the first file is known at addition
+//	PREPARE queued, verifying, then seeding after Delay
+//	MAINT   the server is under maintenance
+//	CACHED  accepts the bare hash printed by the demo
+//	EXPIRED the link returned at addition is already expired
 package fakedebrid
 
 import (
 	"cmp"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -234,7 +240,7 @@ func (s *Server) activity(entries []*entry) any {
 			files = []float64{}
 		}
 		out[e.id] = map[string]any{"uploadRatio": 1, "peersConnected": 3, "downloadSpeed": speed, "uploadSpeed": 0,
-			"status": status(pct), "wait": false, "act_progress": false, "size": total(e), "files": files, "downloadPercent": pct, "zip": map[string]any{}}
+			"status": s.status(e, pct), "wait": false, "act_progress": false, "size": total(e), "files": files, "downloadPercent": pct, "zip": map[string]any{}}
 	}
 	if len(out) == 0 {
 		return []any{}
@@ -267,7 +273,16 @@ func total(e *entry) (n int64) {
 	return n
 }
 
-func status(pct float64) int {
+func (s *Server) status(e *entry, pct float64) int {
+	if strings.Contains(e.name, "PREPARE") {
+		if pct >= 100 {
+			return 8
+		}
+		if time.Since(e.added) < s.Delay/2 {
+			return 1
+		}
+		return 2
+	}
 	if pct >= 100 {
 		return 100
 	}
@@ -278,13 +293,21 @@ func (s *Server) progress(e *entry) (float64, []float64) {
 	files := make([]float64, len(e.files))
 	pct := 100.0
 	switch {
-	case !e.known(), strings.Contains(e.name, "DEAD"):
+	case !e.known(), strings.Contains(e.name, "DEAD"), strings.Contains(e.name, "MAINT"):
+		pct = 0
+	case strings.Contains(e.name, "PREPARE") && time.Since(e.added) < s.Delay:
 		pct = 0
 	case strings.Contains(e.name, "SLOW") && s.Delay > 0:
 		pct = min(100, 100*float64(time.Since(e.added))/float64(s.Delay))
 	}
-	for i := range files {
-		files[i] = min(100, max(0, pct*float64(len(files))-100*float64(i)))
+	left := float64(total(e)) * pct / 100
+	for i, f := range e.files {
+		if pct == 100 || f.size == 0 {
+			files[i] = 100
+		} else {
+			files[i] = min(100, max(0, left*100/float64(f.size)))
+		}
+		left -= float64(f.size)
 	}
 	return pct, files
 }
@@ -296,9 +319,17 @@ func (s *Server) describe(e *entry, r *http.Request, all bool) map[string]any {
 	var root []map[string]any
 	folders := map[string]map[string]any{}
 	for i, f := range e.files {
+		if i == 1 && r.Method == "POST" && strings.Contains(e.name, "PARTIAL") {
+			pct = 100 * float64(e.files[0].size) / float64(max(total(e), 1))
+			break
+		}
 		item := map[string]any{"type": "file", "id": f.id, "name": filepath.Base(f.rel), "size": f.size, "downloaded": false, "downloadPercent": percents[i], "i": i, "downloadUrl": ""}
 		if percents[i] >= 100 {
-			item["downloadUrl"] = fmt.Sprintf("http://%s/dl/%s/%s", r.Host, f.id, url.PathEscape(filepath.Base(f.rel)))
+			link := fmt.Sprintf("http://%s/dl/%s/%s", r.Host, f.id, url.PathEscape(filepath.Base(f.rel)))
+			if r.Method == "POST" && strings.Contains(e.name, "EXPIRED") {
+				link += "?expired=1"
+			}
+			item["downloadUrl"] = link
 		}
 		parent := ""
 		for _, p := range strings.Split(filepath.ToSlash(filepath.Dir(f.rel)), "/") {
@@ -337,7 +368,7 @@ func (s *Server) describe(e *entry, r *http.Request, all bool) map[string]any {
 	return map[string]any{
 		"id": e.id, "name": name, "created": e.created.Unix(), "error": 0, "errorString": "", "hashString": e.hash, "uploadRatio": 1, "serverId": "",
 		"wait": false, "downloaded": false, "downloadPercent": pct, "zip": map[string]any{}, "peersConnected": 3, "downloadSpeed": 0, "uploadSpeed": 0,
-		"status": status(pct), "act_progress": false, "totalSize": size, "files": root, "trackers": []any{}, "isZip": zip, "srvMaint": false,
+		"status": s.status(e, pct), "act_progress": false, "totalSize": size, "files": root, "trackers": []any{}, "isZip": zip, "srvMaint": strings.Contains(e.name, "MAINT"),
 	}
 }
 
@@ -382,13 +413,26 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if bare {
+		entries, err := os.ReadDir(s.Dir)
+		if err != nil {
+			refuse(w, 500, "internalError")
+			return
+		}
+		for _, d := range entries {
+			if strings.Contains(d.Name(), "CACHED") && fmt.Sprintf("%x", sha1.Sum([]byte(d.Name()))) == meta.Hash {
+				meta.Name = d.Name()
+				break
+			}
+		}
+	}
 	if strings.Contains(meta.Name, "BANNED") {
 		refuse(w, 422, "infringingFile")
 		return
 	}
 	name := filepath.Base(filepath.Clean("/" + meta.Name))
 	root := filepath.Join(s.Dir, name)
-	if st, serr := os.Stat(root); bare || meta.Name == "" || serr != nil {
+	if st, serr := os.Stat(root); meta.Name == "" || serr != nil {
 		refuse(w, 422, "notAddTorrent")
 		return
 	} else {
@@ -427,6 +471,10 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
+	if r.URL.Query().Has("expired") {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	id, _, _ := strings.Cut(rest, "/")
 	s.mu.Lock()
 	var path string

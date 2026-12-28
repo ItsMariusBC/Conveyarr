@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
@@ -888,16 +890,11 @@ func TestSimultaneousAddsAreBothAnswered(t *testing.T) {
 }
 
 func TestSeasonStartsBeforeRemoteEnd(t *testing.T) {
-	const first = `{"id":"a","i":0,"name":"E01.mkv","size":4,"downloadPercent":100,"downloadUrl":"a"}`
-	const last = `{"id":"b","i":1,"name":"E02.mkv","size":4,"downloadPercent":100,"downloadUrl":"b"}`
-	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" {
-			fmt.Fprintf(w, `{"success":true,"value":{"id":"s","totalSize":8,"status":4,"downloadPercent":50,"files":[%s]}}`, first)
-			return
-		}
-		fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","totalSize":8,"status":8,"downloadPercent":100,"files":[%s,%s]}]}`, first, last)
-	})
-	h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
+	s := &fakedebrid.Server{Dir: t.TempDir()}
+	writeFile(t, filepath.Join(s.Dir, "PARTIAL", "E01.mkv"), "data")
+	writeFile(t, filepath.Join(s.Dir, "PARTIAL", "E02.mkv"), "more")
+	e := accountEngine(t, s.ServeHTTP)
+	h, err := e.Add(AddRequest{Magnet: seedMagnet("a") + "&dn=PARTIAL"})
 	if err != nil {
 		t.Fatal(err)
 	}

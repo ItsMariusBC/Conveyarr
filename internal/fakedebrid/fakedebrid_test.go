@@ -3,11 +3,16 @@ package fakedebrid
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 )
 
 func request(s *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -83,4 +88,72 @@ func TestAdditionReadErrors(t *testing.T) {
 	if w := request(s, "POST", "/seedbox/add", body); w.Code < 400 || len(s.Names()) != 0 {
 		t.Error("published an unreadable directory")
 	}
+}
+
+func TestExpiredLinkStaysInvalid(t *testing.T) {
+	s := &Server{Dir: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(s.Dir, "EXPIRED"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	c := debridlink.New(srv.URL, func() string { return "test" })
+	tor, err := c.AddURL(t.Context(), "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=EXPIRED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := tor.Files()
+	next, err := c.List(t.Context(), []string{tor.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := next[tor.ID].Files()
+	for _, tc := range []struct {
+		url  string
+		want int
+	}{{first[0].URL, 403}, {second[0].URL, 200}, {first[0].URL, 403}} {
+		res, err := http.Get(tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Errorf("%s returned %d, want %d", tc.url, res.StatusCode, tc.want)
+		}
+	}
+}
+
+func TestProgressBySize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{Delay: 10 * time.Second}
+		e := &entry{name: "SLOW", added: time.Now(), files: []file{{size: 1}, {size: 9}, {size: 0}}}
+		time.Sleep(time.Second)
+		pct, files := s.progress(e)
+		if pct != 10 || files[0] != 100 || files[1] != 0 {
+			t.Fatal(pct, files)
+		}
+		time.Sleep(9 * time.Second)
+		_, files = s.progress(e)
+		if files[2] != 100 {
+			t.Error("empty file not ready")
+		}
+	})
+}
+
+func TestPreparation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{Delay: 10 * time.Second}
+		e := &entry{id: "t", name: "PREPARE", added: time.Now(), files: []file{{size: 4}}}
+		r := httptest.NewRequest("GET", "/seedbox/list", nil)
+		for _, want := range []int{1, 2, 8} {
+			if got := s.describe(e, r, false)["status"]; got != want {
+				t.Errorf("status %v, want %d", got, want)
+			}
+			time.Sleep(5 * time.Second)
+		}
+		e.name = "MAINT"
+		if got := s.describe(e, r, false)["srvMaint"]; got != true {
+			t.Error("missing maintenance")
+		}
+	})
 }
