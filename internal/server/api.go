@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -103,7 +104,12 @@ func (s *Server) reply(w http.ResponseWriter, err error, v any) {
 
 func decode[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
 	var v T
-	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		fail(w, http.StatusRequestEntityTooLarge, "requête trop volumineuse")
+		return v, false
+	}
+	if err != nil || json.Unmarshal(body, &v) != nil {
 		fail(w, http.StatusBadRequest, "requête illisible")
 		return v, false
 	}
@@ -202,7 +208,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"items": s.Engine.List(), "status": s.Engine.Status(), "apps": apps,
-		"categories": s.Engine.Categories(), "hasKey": set.DebridKey != "",
+		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
 	}
 	if set.DebridKey != "" {
 		out["account"] = s.accountStatus(r.Context(), false)

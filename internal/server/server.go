@@ -41,6 +41,7 @@ const (
 	sessionCookie = "conveyarr_session"
 	qbitCookie    = "SID"
 	sessionLife   = 30 * 24 * time.Hour
+	maxRequest    = 16 << 10
 	maxUpload     = 64 << 20
 	maxTorrent    = 20 << 20
 )
@@ -98,7 +99,15 @@ func (s *Server) Handler() http.Handler {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
-		r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
+		limit := int64(maxRequest)
+		if r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
+			limit = maxUpload
+		}
+		if r.ContentLength > limit {
+			fail(w, http.StatusRequestEntityTooLarge, "requête trop volumineuse")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		mux.ServeHTTP(w, r)
 	})
 }

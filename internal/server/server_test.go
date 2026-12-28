@@ -225,6 +225,7 @@ func TestUploadAndSecrets(t *testing.T) {
 	f, _ := w.CreateFormFile("torrents", "x.torrent")
 	io.WriteString(f, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee")
 	w.WriteField("urls", "n'importe quoi")
+	w.WriteField("padding", strings.Repeat("x", 32<<10))
 	w.Close()
 	req, _ := http.NewRequest("POST", r.url+"/api/add", &buf)
 	req.Header.Set("Content-Type", w.FormDataContentType())
@@ -252,5 +253,42 @@ func TestUploadAndSecrets(t *testing.T) {
 				t.Errorf("%s shows a secret", p)
 			}
 		}
+	}
+}
+
+func TestRequestLimits(t *testing.T) {
+	r := newRig(t)
+	large := strings.Repeat("x", 32<<10)
+	for _, path := range []string{"/setup", "/login"} {
+		code, body := r.api(client(), "POST", path, map[string]string{"password": large})
+		r.want(path, code, body, 413, "")
+	}
+	code, body := r.form(client(), "auth/login", url.Values{"password": {large}})
+	r.want("client login", code, body, 413, "")
+	for _, path := range []string{"/api/login", "/api/v2/auth/login"} {
+		req, _ := http.NewRequest("POST", r.url+path, strings.NewReader("password="+large))
+		req.ContentLength = -1
+		req.Header.Set("X-Conveyarr", "1")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		code, body := r.do(client(), req)
+		r.want("chunked "+path, code, body, 413, "")
+	}
+}
+
+func TestEmptyLists(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	for _, path := range []string{"/logs", "/history"} {
+		code, body := r.api(c, "GET", path, nil)
+		r.want(path, code, body, 200, "[]")
+	}
+	for range 2 {
+		code, body := r.api(c, "GET", "/state", nil)
+		for _, field := range []string{"items", "apps", "categories"} {
+			r.want(field, code, body, 200, `"`+field+`":[]`)
+		}
+		r.eng.AddCategory("films")
+		r.eng.RemoveCategories([]string{"films"})
 	}
 }

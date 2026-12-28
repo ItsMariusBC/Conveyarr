@@ -154,6 +154,18 @@ func (s *Server) qbitAllowed(r *http.Request) bool {
 }
 
 func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
+	err := r.ParseForm()
+	if err == nil && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		err = r.ParseMultipartForm(maxRequest)
+	}
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+		}
+		return
+	}
 	ip := clientIP(r)
 	if s.banned(ip) {
 		http.Error(w, "User's IP is banned for too many failed login attempts", http.StatusForbidden)
