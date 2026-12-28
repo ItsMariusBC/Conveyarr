@@ -1,8 +1,9 @@
 import { ArrowUpDoubleIcon, Delete02Icon, PauseIcon, PlayIcon, ReloadIcon } from '@hugeicons/core-free-icons'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { api, message, type RefreshState, type Transfer } from '../api'
 import { count } from '../format'
-import { Button, Dialog, Icon, Name, Note, useToast } from '../ui'
+import { Button, Dialog, Name, Note, useToast } from '../ui'
+import type { MenuItem } from './Menu'
 
 export type Action = 'top' | 'resume' | 'pause' | 'retry' | 'delete'
 
@@ -24,59 +25,9 @@ export function allows(t: Transfer, action: Action) {
 }
 
 /** What can be done with these transfers. Only one can go to the top. */
-const available = (targets: Transfer[]) => actions.filter((a) => (a.id !== 'top' || targets.length === 1) && targets.some((t) => allows(t, a.id)))
-
-interface Props {
-  targets: Transfer[]
-  busy: boolean
-  act: (targets: Transfer[], action: Action) => void
-}
-
-export function ActionButtons({ targets, busy, act }: Props) {
-  return available(targets).map((a) => (
-    <Button key={a.id} title={a.label} aria-label={a.label} disabled={busy} onClick={() => act(targets, a.id)} className="btn-ghost border-transparent px-2 md:btn-sm">
-      <Icon icon={a.icon} size={17} />
-      <span className="md:max-xl:sr-only">{a.label}</span>
-    </Button>
-  ))
-}
-
-export function ContextMenu({ at, targets, busy, act, onClose }: Props & { at: { x: number; y: number }; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const menu = ref.current!
-    menu.showPopover()
-    const { width, height } = menu.getBoundingClientRect()
-    // The pointer stays over the menu, its release would close it otherwise.
-    menu.style.left = `${Math.max(8, Math.min(at.x - 8, innerWidth - width - 8))}px`
-    menu.style.top = `${Math.max(8, Math.min(at.y - 8, innerHeight - height - 8))}px`
-    menu.querySelector('button')?.focus()
-    return () => menu.hidePopover()
-  }, [at])
-  return (
-    <div ref={ref} popover="auto" onToggle={(e) => e.newState === 'closed' && onClose()} className="fixed inset-auto m-0 rounded-box border border-base-300 bg-base-100 text-base-content shadow-lg">
-      {targets.length > 1 && <p className="px-5 pt-3 text-xs text-muted">{count(targets.length, 'transfert')}</p>}
-      <ul className="menu w-56">
-        {available(targets).map((a) => (
-          <li key={a.id}>
-            <button
-              type="button"
-              disabled={busy}
-              className={a.id === 'delete' ? 'text-error' : undefined}
-              onClick={() => {
-                onClose()
-                act(targets, a.id)
-              }}
-            >
-              <Icon icon={a.icon} size={17} />
-              {a.label}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
+export const actionsFor = (targets: Transfer[], act: (targets: Transfer[], action: Action) => void): MenuItem[] => actions
+  .filter((a) => (a.id !== 'top' || targets.length === 1) && targets.some((t) => allows(t, a.id)))
+  .map((a) => ({ ...a, danger: a.id === 'delete', run: () => act(targets, a.id) }))
 
 const same = (a: Transfer, b: Transfer) => a.hash === b.hash && a.addedAt === b.addedAt
 

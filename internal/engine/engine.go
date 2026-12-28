@@ -72,6 +72,9 @@ type removal struct {
 	Hash        string    `json:"hash,omitempty"`
 	ID          string    `json:"id"`
 	After       time.Time `json:"after,omitzero"`
+	Plan        Plan      `json:"plan,omitzero"`
+	Foreign     bool      `json:"foreign,omitempty"` // the user's own torrent, with a plan
+	Wait        bool      `json:"wait,omitempty"`    // stays at least until it is complete
 }
 
 func (e *RejectError) Error() string { return e.Msg }
@@ -349,6 +352,9 @@ type AddRequest struct {
 	Category    string
 	Tags        []string
 	Paused      bool
+	Plan        Plan
+	Provider    string // the only service to use, if any
+	Choose      bool   // wait for ChooseFiles
 	// Automatic requests come from Radarr and Sonarr, which may offer the same
 	// refused release at every search.
 	Automatic bool
@@ -370,6 +376,9 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 	if err != nil {
 		return "", &RejectError{Msg: err.Error()}
+	}
+	if err := r.Plan.Check(); err != nil {
+		return "", err
 	}
 	if e.Config.Get().DebridKey == "" {
 		return "", errors.New("clé API du débrideur non configurée")
@@ -441,6 +450,7 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
 		Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
+		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose,
 	}
 	if err := e.reservePart(it); err != nil {
 		e.mu.Unlock()
@@ -591,7 +601,9 @@ func (e *Engine) submit(it *Item, initial bool) error {
 func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool) (again bool, _ error) {
 	dl, account := b.dl, b.account
 	hash, magnet, name := it.Hash, it.Magnet, it.Name
-	seed := it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0
+	seed := it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != ""
+	never := it.Plan.Mode == PlanHours && it.Plan.Hours == 0
+	wait := it.Choosing
 	check := it.Submitting
 	it.sending, b.mutating = b, true
 	e.mu.Unlock()
@@ -640,11 +652,12 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Seed: seed, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
 	b.mutating = false
+	b.stale()
 	if it.sending != b {
 		slog.Warn("ajout à vérifier sur l’ancien compte "+dl.Name(), "nom", name)
 		return false, nil
@@ -689,8 +702,11 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 			it.Private = it.Private || r.Private
 			it.SeedMinutes = max(it.SeedMinutes, r.SeedMinutes)
 			it.KeepUntil = later(it.KeepUntil, r.After)
+			if it.Plan.Mode == "" {
+				it.Plan = r.Plan
+			}
 			if r.ID == t.ID {
-				owned = true
+				owned = owned || !r.Foreign
 				it.RemoteDoneAt = later(it.RemoteDoneAt, r.DoneAt)
 			}
 		}
@@ -752,7 +768,7 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		it.Submitting = false
 	}
 	var free rejection
-	if !set.CachedOnly {
+	if !set.CachedOnly && it.Want == "" {
 		free = e.nextFree(b)
 	}
 	if !free.Until.IsZero() && (code == "notAddTorrent" || code == "torrentTooBig") {
@@ -833,6 +849,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 		it.notice = ""
 	}
 	it.maint = t.SrvMaint || t.ErrorCode != 0 || t.ErrorString != ""
+	it.Waiting = t.Waiting
 	if t.TotalSize > 0 {
 		it.TotalSize = t.TotalSize
 	}
@@ -868,7 +885,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			}
 			it.replan(fs, set)
 		}
-		if !it.Incomplete && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
+		if !it.Incomplete && !it.Choosing && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
 			var excluded []string
 			video := false
 			for _, f := range it.Files {
@@ -906,6 +923,11 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 		old[f.Path] = f
 	}
 	it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
+	if it.Wanted != nil {
+		for _, f := range it.Files {
+			f.Skip = !slices.Contains(it.Wanted, f.Path)
+		}
+	}
 	for i, n := range it.Files {
 		if f := old[n.Path]; f != nil {
 			f.Skip = n.Skip && !f.Done
@@ -940,7 +962,7 @@ func (e *Engine) applyProgress(it *Item, status int, percent float64, speed int6
 		return
 	}
 	pause := "Torrent en pause sur " + e.service(it)
-	if !it.maint && status == debrid.StatusPaused {
+	if !it.maint && status == debrid.StatusPaused && !it.Choosing {
 		it.notice = pause
 	} else if it.notice == pause {
 		it.notice = ""
@@ -1079,7 +1101,7 @@ func (e *Engine) remoteTick(b *seedbox) {
 		if id == "" || it.Account != b.account || it.Paused || it.busy || it.Removing != nil {
 			continue
 		}
-		retention := (it.Phase == Local || it.Phase == Done) && it.Owned && it.RemoteDoneAt.IsZero() && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0)
+		retention := (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
 		if it.Phase != Remote && it.Phase != Local && !retention {
 			continue
 		}

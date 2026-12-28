@@ -38,6 +38,8 @@ export interface Transfer {
   errorKind: string
   notice: string
   imported: boolean
+  /** Waits for its files to be chosen. */
+  choosing?: boolean
   appId?: string
   arrState: string
   arrReasons: string[] | null
@@ -102,16 +104,68 @@ export const serviceOf = (t: Transfer, { debrids: used }: State) => {
   return id ? debrids[id].name : 'Débrideur'
 }
 
-/** A torrent kept on its service after the download. */
-export interface Seed {
+/** What the user wants for the end of the sharing, before the settings. */
+export interface Plan {
+  mode?: 'keep' | 'ratio' | 'hours'
+  ratio?: number
+  hours?: number
+}
+
+/** A torrent of an account in use. */
+export interface Shared {
+  provider: Provider
+  id: string
   hash: string
   name: string
   size: number
-  provider: Provider
-  /** Absent while the transfer is in the queue. */
+  state: 'waiting' | 'paused' | 'queued' | 'verifying' | 'downloading' | 'sharing' | 'kept' | 'failed'
+  percent: number
+  speed: number
+  upSpeed: number
+  ratio: number
+  uploaded: number
+  peers: number
+  seeds?: number
+  addedAt?: number
+  expires?: number
+  cached: boolean
+  private: boolean
+  protected: boolean
+  tags: string[]
+  magnet: string
+  tracker?: string
+  trackerMessage?: string
+  /** It is in the transfers, which still need it if it is busy. */
+  transfer: boolean
+  busy: boolean
+  /** Conveyarr removes it at the end of its sharing. */
+  managed: boolean
+  plan: Plan
   until?: number
-  /** Absent when the service did not answer. */
-  state?: 'sharing' | 'stopped'
+  goal?: number
+  /** The tracker or the application asks to share until then. */
+  required?: number
+}
+
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'edit' | 'choose' | 'export'
+
+export interface Seedbox {
+  torrents: Shared[]
+  services: {
+    id: Provider
+    /** What the service offers. */
+    actions: ServiceAction[]
+    error?: string
+    at: number
+    stats?: { torrents: number; downloaded: number; uploaded?: number; ratio?: number; privateDownloaded?: number; privateUploaded?: number }
+  }[]
+}
+
+export interface SharedFile {
+  id: string
+  path: string
+  size: number
+  percent: number
 }
 
 export type RefreshState = () => Promise<State | undefined>
@@ -150,6 +204,8 @@ export interface Settings {
   removeRemote: boolean
   seedHours: number
   seedPrivateHours: number
+  /** 0 to look only at the hours. */
+  seedRatio: number
   autoBlocklist: boolean
   stallMinutes: number
   maxConcurrent: number
@@ -216,12 +272,12 @@ function validResponse(method: string, path: string, data: Record<string, unknow
       && (data.categories === null || Array.isArray(data.categories))
       && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
   }
+  if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
-  if (path === '/seeds') return data.every((s) => typeof s?.name === 'string' && String(s.provider) in debrids)
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')
 }
@@ -229,7 +285,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
 export async function api<T = unknown>(method: string, path: string, body?: unknown, cancel?: AbortSignal): Promise<T> {
   const form = body instanceof FormData
   // Prowlarr may wait 100 seconds for its indexers. Writes can also fetch torrents.
-  const slow = method !== 'GET' || path.startsWith('/search?')
+  const slow = method !== 'GET' || path.startsWith('/search?') || path.startsWith('/seedbox')
   const timeout = AbortSignal.timeout(slow ? 120000 : 15000)
   const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout
   let res: Response

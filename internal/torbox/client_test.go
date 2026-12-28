@@ -3,6 +3,7 @@ package torbox
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -220,6 +221,9 @@ func TestAdd(t *testing.T) {
 	if got["file"] != "é.torrent" || got["magnet"] != "" || got["add_only_if_cached"] != "false" || got["seed"] != "2" {
 		t.Error("wrong form", got)
 	}
+	if c.Add(t.Context(), debrid.Request{Hash: "aaaa", Magnet: "magnet:?x", Seed: true, NoSeed: true}); got["seed"] != "3" {
+		t.Error("wrong form", got)
+	}
 }
 
 func TestRemove(t *testing.T) {
@@ -262,5 +266,115 @@ func TestAccount(t *testing.T) {
 	}
 	if limits, err := c.Limits(t.Context()); err != nil || limits != nil {
 		t.Error("an account without torrents is valid", limits, err)
+	}
+}
+
+// The API replaces every field at once, so an edit sends back what it keeps.
+func TestEdit(t *testing.T) {
+	var got string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/api/torrents/myitem" {
+			fmt.Fprint(w, `{"success":true,"data":{"id":5,"hash":"aaaa","name":"Old","tags":["one"],"alternative_hashes":["bbbb"],"airlocked":true}}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + string(raw)
+		fmt.Fprint(w, `{"success":true,"data":null}`)
+	})
+	name, free := "New", false
+	for _, tc := range []struct {
+		edit debrid.Edit
+		want string
+	}{
+		{debrid.Edit{Name: &name}, `{"airlocked":true,"alternative_hashes":["bbbb"],"name":"New","tags":["one"],"torrent_id":5}`},
+		{debrid.Edit{Tags: &[]string{}, Protected: &free}, `{"airlocked":false,"alternative_hashes":["bbbb"],"name":"Old","tags":[],"torrent_id":5}`},
+	} {
+		if err := c.Edit(t.Context(), "5", tc.edit); err != nil || got != "PUT /v1/api/torrents/edittorrent "+tc.want {
+			t.Error(got, err)
+		}
+	}
+	got = ""
+	if err := c.Edit(t.Context(), "q5:aaaa", debrid.Edit{Name: &name}); err == nil || got != "" {
+		t.Error("edited a queued torrent", got, err)
+	}
+}
+
+func TestDo(t *testing.T) {
+	var got string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + string(raw)
+		fmt.Fprint(w, `{"success":true,"data":null}`)
+	})
+	for _, tc := range []struct{ id, action, want string }{
+		{"5", debrid.Reannounce, `POST /v1/api/torrents/controltorrent {"operation":"reannounce","torrent_id":5}`},
+		{"5", debrid.Resume, `POST /v1/api/torrents/controltorrent {"operation":"resume","torrent_id":5}`},
+		{"q5:aaaa", debrid.Start, `POST /v1/api/queued/controlqueued {"operation":"start","queued_id":5}`},
+		{"5", debrid.Start, ""}, {"q5:aaaa", debrid.Resume, ""}, {"5", "delete", ""}, {"x", debrid.Resume, ""},
+	} {
+		got = ""
+		if err := c.Do(t.Context(), tc.id, tc.action); got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%s %s: got %q, %v", tc.action, tc.id, got, err)
+		}
+	}
+}
+
+func TestExportZipAndStats(t *testing.T) {
+	link := "https://cdn/a.zip"
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/v1/api/torrents/exportdata":
+			if q.Get("torrent_id") == "6" {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"success":false,"error":"ITEM_NOT_FOUND"}`)
+				return
+			}
+			fmt.Fprint(w, "d4:infode")
+		case "/v1/api/torrents/requestdl":
+			if q.Get("zip_link") != "true" || q.Get("torrent_id") != "5" || q.Has("file_id") {
+				t.Error("wrong query", r.URL.Path)
+			}
+			fmt.Fprintf(w, `{"success":true,"data":%q}`, link)
+		case "/v1/api/user/stats":
+			fmt.Fprint(w, `{"success":true,"data":{"general":{"total_downloaded":10,"total_uploaded":25,"ratio":2.5,"total_items_downloaded":3}}}`)
+		}
+	})
+	if file, err := c.Export(t.Context(), "5"); err != nil || string(file) != "d4:infode" {
+		t.Errorf("%q, %v", file, err)
+	}
+	if file, err := c.Export(t.Context(), "6"); err == nil || file != nil {
+		t.Errorf("%q, %v", file, err)
+	}
+	if got, err := c.Zip(t.Context(), "5"); err != nil || got != link {
+		t.Error(got, err)
+	}
+	if s, err := c.Stats(t.Context()); err != nil || s != (debrid.Stats{Torrents: 3, Downloaded: 10, Uploaded: 25, Ratio: 2.5}) {
+		t.Error(s, err)
+	}
+}
+
+func TestTorrents(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/api/queued/getqueued" {
+			fmt.Fprint(w, `{"success":true,"data":[{"id":8,"hash":"BBBB","name":"Queued"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"data":[
+			{"id":1,"hash":"aaaa","name":"A","size":100,"download_state":"uploading","progress":1,"download_present":true,"download_finished":true,"ratio":1.5,"upload_speed":7,"total_uploaded":150,
+			 "seeds":2,"peers":3,"created_at":"2026-01-02T03:04:05Z","expires_at":null,"private":true,"airlocked":true,"tags":["x"],"tracker":"udp://t","tracker_message":"ok","magnet":"magnet:?m"},
+			{"id":2,"hash":"cccc","name":"C","download_state":"failed (Aborted)"}]}`)
+	})
+	ts, err := c.Torrents(t.Context())
+	if err != nil || len(ts) != 3 {
+		t.Fatal(ts, err)
+	}
+	a := ts[slices.IndexFunc(ts, func(t debrid.Torrent) bool { return t.ID == "1" })]
+	if a.Ratio != 1.5 || a.UpSpeed != 7 || a.Uploaded != 150 || a.Seeds != 2 || a.Peers != 5 || a.Created != 1767323045 || a.Expires != 0 || !a.Private || !a.Protected || a.Failed ||
+		!slices.Equal(a.Tags, []string{"x"}) || a.Tracker != "udp://t" || a.TrackerMessage != "ok" || a.Magnet != "magnet:?m" || a.Status != debrid.StatusSeeding {
+		t.Errorf("%+v", a)
+	}
+	if !slices.ContainsFunc(ts, func(t debrid.Torrent) bool { return t.ID == "2" && t.Failed }) || !slices.ContainsFunc(ts, func(t debrid.Torrent) bool { return t.ID == "q8:bbbb" }) {
+		t.Error(ts)
 	}
 }

@@ -194,12 +194,12 @@ func TestSharingAfterDownload(t *testing.T) {
 		return !slices.Contains(append(r.fake.Names(), r.fake.BoxNames()...), "DEAD.mkv")
 	})
 	time.Sleep(4 * time.Second)
-	seeds := r.eng.Seeds(t.Context())
+	seeds, _ := r.eng.Shared(t.Context())
 	if len(seeds) != 2 || seeds[0].Provider == seeds[1].Provider {
 		t.Fatal(seeds)
 	}
 	for _, s := range seeds {
-		if left := time.Until(time.Unix(s.Until, 0)); left < 47*time.Hour || left > 48*time.Hour || s.Name == "" || s.Size == 0 || s.State != "sharing" {
+		if left := time.Until(time.Unix(s.Until, 0)); left < 47*time.Hour || left > 48*time.Hour || s.Name == "" || s.Size == 0 || s.State != "sharing" || !s.Managed || s.Transfer {
 			t.Errorf("wrong seed %+v", s)
 		}
 	}

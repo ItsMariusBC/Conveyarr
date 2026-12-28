@@ -6,9 +6,11 @@ import { statusOf } from '../Belt'
 import { bytes, count } from '../format'
 import { Segment } from '../Segment'
 import { Button, cx, Dialog, Empty, Icon, IconButton, Name, Note, Page, useMedia, useToast } from '../ui'
-import { ActionButtons, allows, ContextMenu, DeleteDialog, type Action } from './TransferActions'
+import { DataTable, sortRows, type Sort } from './DataTable'
+import { ContextMenu, MenuButtons } from './Menu'
+import { actionsFor, allows, DeleteDialog, type Action } from './TransferActions'
 import { Files, General } from './TransferDetails'
-import { sortRows, TransferCards, TransferTable, type Row, type Sort } from './TransferTable'
+import { columns, TransferCards, type Row } from './TransferTable'
 
 function importer(t: Transfer, apps: AppRef[]) {
   return apps.find((a) => a.id === t.appId) ?? apps.find((a) => t.category && a.category === t.category)
@@ -41,12 +43,12 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   const ready = state.debrids.length > 0 && importers.some((a) => a.connected)
   const all = useMemo(() => items.map((t): Row => {
     const app = importer(t, importers)
-    return { t, app, name: t.name || t.hash, status: statusOf(t, app, serviceOf(t, state)) }
+    return { id: t.hash, t, app, name: t.name || t.hash, status: statusOf(t, app, serviceOf(t, state)) }
   }), [state])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = sortRows(all.filter((r) => filters.find((f) => f.id === filter)!.match(r)
     && (!appId || r.app?.id === appId)
-    && words.every((w) => r.name.toLowerCase().includes(w))), sort)
+    && words.every((w) => r.name.toLowerCase().includes(w))), columns, sort)
 
   // Only what is on screen can be changed, whatever was selected before.
   const targets = shown.filter((r) => selected.has(r.t.hash)).map((r) => r.t)
@@ -84,7 +86,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5">
-        {tab === 'general' ? <General transfer={current.t} app={current.app} service={serviceOf(current.t, state)} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={serviceOf(current.t, state)} /> : <p className="text-sm text-muted">La liste des fichiers n’est pas encore connue.</p>}
+        {tab === 'general' ? <General transfer={current.t} app={current.app} service={serviceOf(current.t, state)} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={serviceOf(current.t, state)} refresh={refresh} /> : <p className="text-sm text-muted">La liste des fichiers n’est pas encore connue.</p>}
       </div>
     </>
   )
@@ -102,7 +104,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
-              <ActionButtons targets={targets} busy={busy} act={act} />
+              <MenuButtons items={actionsFor(targets, act)} busy={busy} />
               <IconButton label="Vider la sélection" icon={Cancel01Icon} onClick={() => setSelected(new Set())} className="btn-sm" />
             </div>
           )}
@@ -145,8 +147,9 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
             {!ready && <FirstSteps state={state} />}
             {shown.length > 0 ? (
               wide ? (
-                <TransferTable
+                <DataTable
                   rows={shown}
+                  columns={columns}
                   opened={opened}
                   open={(hash) => setOpened(hash === opened ? undefined : hash)}
                   sort={sort}
@@ -177,7 +180,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
             <section aria-label={`Détail de ${current.name}`} className="flex h-[44%] min-h-64 shrink-0 flex-col border-t border-base-300">
               <div className="flex items-center gap-2 px-5 pt-2 pb-1">
                 <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
-                <ActionButtons targets={[current.t]} busy={busy} act={act} />
+                <MenuButtons items={actionsFor([current.t], act)} busy={busy} />
                 <IconButton label="Fermer le détail" icon={Cancel01Icon} onClick={() => setOpened(undefined)} className="btn-sm" />
               </div>
               {details}
@@ -188,18 +191,18 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
       {!wide && current && !doomed?.length && (
         <Dialog title={<Name>{current.name}</Name>} onClose={() => setOpened(undefined)}>
           <div className="-mx-4 flex flex-col">
-            <div className="flex flex-wrap px-2 pb-3"><ActionButtons targets={[current.t]} busy={busy} act={act} /></div>
+            <div className="flex flex-wrap px-2 pb-3"><MenuButtons items={actionsFor([current.t], act)} busy={busy} /></div>
             {details}
           </div>
         </Dialog>
       )}
-      {menu && <ContextMenu at={menu.at} targets={items.filter((t) => menu.hashes.includes(t.hash))} busy={busy} act={act} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {menu && <ContextMenu at={menu.at} title={menu.hashes.length > 1 ? count(menu.hashes.length, 'transfert') : undefined} items={actionsFor(items.filter((t) => menu.hashes.includes(t.hash)), act)} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
       {!!doomed?.length && <DeleteDialog targets={doomed} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
     </Page>
   )
 }
 
-function FilterList<T extends string>({ title, items, value, onChange }: { title: string; items: { id: T; label: string; count: number; icon: IconSvgElement }[]; value?: T; onChange: (id: T) => void }) {
+export function FilterList<T extends string>({ title, items, value, onChange }: { title: string; items: { id: T; label: string; count: number; icon: IconSvgElement }[]; value?: T; onChange: (id: T) => void }) {
   return (
     <section>
       <h2 className="mb-1.5 px-2 text-xs font-semibold text-muted">{title}</h2>

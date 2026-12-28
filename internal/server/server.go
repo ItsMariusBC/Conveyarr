@@ -61,9 +61,6 @@ type Server struct {
 	releases      map[string]cachedRelease
 	accountMu     sync.Mutex
 	accounts      map[string]*accountCheck // by service
-	seedsMu       sync.Mutex
-	seeds         []engine.Seed
-	seedsAt       time.Time
 	tuningMu      sync.Mutex
 	tuningPending bool
 	lastReady     time.Time
@@ -398,7 +395,7 @@ func fetchTorrent(ctx context.Context, link string) (magnet string, file []byte,
 // addAll adds links (one per line) and uploaded .torrent files from a form. It
 // returns the number of torrents accepted and the first error.
 func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest) (added int, first error) {
-	s.eachTorrent(r, filesKey, base, func(_ string, err error) {
+	s.eachTorrent(r, filesKey, base, s.Engine.Add, func(_ string, err error) {
 		if err == nil {
 			added++
 		} else if first == nil {
@@ -412,7 +409,7 @@ func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest
 }
 
 // eachTorrent reports one result per non-empty line, then per uploaded file.
-func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRequest, note func(string, error)) {
+func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRequest, add func(engine.AddRequest) (string, error), note func(string, error)) {
 	for _, link := range strings.FieldsFunc(r.FormValue("urls"), func(c rune) bool { return c == '\n' || c == '\r' }) {
 		if link = strings.TrimSpace(link); link == "" {
 			continue
@@ -420,7 +417,7 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 		req := base
 		var err error
 		if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
-			note(s.Engine.Add(req))
+			note(add(req))
 		} else {
 			note("", err)
 		}
@@ -440,7 +437,7 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 			if err == nil {
 				req := base
 				req.File = data
-				note(s.Engine.Add(req))
+				note(add(req))
 			} else {
 				note("", err)
 			}

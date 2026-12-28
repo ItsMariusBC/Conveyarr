@@ -88,7 +88,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	private("DELETE /api/items/{hash}", hash(func(r *http.Request, h string) error {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
-	private("GET /api/seeds", s.apiSeeds)
+	s.sharingRoutes(private)
 	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
 	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
 
@@ -267,29 +267,28 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// apiSeeds spares the services: several open pages share one answer.
-func (s *Server) apiSeeds(w http.ResponseWriter, r *http.Request) {
-	s.seedsMu.Lock()
-	defer s.seedsMu.Unlock()
-	if time.Since(s.seedsAt) > 20*time.Second || len(s.seeds) != s.Engine.SeedCount() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		defer cancel()
-		s.seeds, s.seedsAt = s.Engine.Seeds(ctx), time.Now()
-	}
-	writeJSON(w, 200, s.seeds)
-}
-
 func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(maxTorrent); err != nil {
 		fail(w, http.StatusBadRequest, "formulaire illisible")
 		return
 	}
 	req := engine.AddRequest{Category: r.FormValue("category"), Paused: r.FormValue("paused") == "1"}
-	known := s.knownTorrents()
+	if err := addOptions(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	known, add := s.knownTorrents(), s.Engine.Add
+	only := r.FormValue("mode") == "share" // nothing is downloaded here
+	if only {
+		add = func(req engine.AddRequest) (string, error) { return s.Engine.Share(r.Context(), req) }
+	}
 	var results []addResult
 	added := 0
-	s.eachTorrent(r, "torrents", req, func(hash string, err error) {
+	s.eachTorrent(r, "torrents", req, add, func(hash string, err error) {
 		result := s.addResult(known, hash, err)
+		if only && err == nil {
+			result = addResult{Status: "added", Hash: hash}
+		}
 		results = append(results, result)
 		if result.Status == "added" || result.Status == "queued" {
 			added++
@@ -348,6 +347,7 @@ type publicSettings struct {
 	AutoBlocklist bool     `json:"autoBlocklist"`
 	SeedHours     int      `json:"seedHours"`
 	SeedPrivate   int      `json:"seedPrivateHours"`
+	SeedRatio     float64  `json:"seedRatio"`
 	StallMinutes  int      `json:"stallMinutes"`
 	MaxConcurrent int      `json:"maxConcurrent"`
 	Connections   int      `json:"connections"`
@@ -380,7 +380,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 	}
 	return publicSettings{
 		Provider: set.Provider, SavedKeys: saved, Together: set.Together,
-		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
+		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
@@ -417,7 +417,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
-		set.SeedHours, set.SeedPrivateHours = in.SeedHours, in.SeedPrivate
+		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
 		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
 		return nil

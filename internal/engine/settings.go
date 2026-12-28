@@ -34,6 +34,8 @@ type Settings struct {
 	// SeedPrivateHours does so for the torrents of private trackers, which ban
 	// those who stop sharing too early.
 	SeedPrivateHours int `json:"seedPrivateHours"`
+	// SeedRatio ends the sharing sooner, once it is reached. 0 for never.
+	SeedRatio float64 `json:"seedRatio,omitempty"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
 	AutoBlocklist bool `json:"autoBlocklist"`
@@ -117,6 +119,7 @@ func (s *Settings) normalize() {
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
 	s.SeedHours = clamp(s.SeedHours, 0, 60*24)
 	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
+	s.SeedRatio = round(max(0, min(s.SeedRatio, 1000)))
 	var ext []string
 	for _, e := range s.IgnoreExt {
 		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {

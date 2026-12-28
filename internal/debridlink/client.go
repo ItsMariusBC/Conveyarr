@@ -158,24 +158,32 @@ func (c *Client) Limits(ctx context.Context) (map[string]debrid.Limit, error) {
 // Add adds a magnet or a .torrent file.
 func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, error) {
 	if r.CachedOnly {
-		return c.AddURL(ctx, r.Hash)
+		return c.addURL(ctx, r.Hash, r.Wait)
 	}
 	if len(r.File) > 0 {
-		return c.AddFile(ctx, r.Name+".torrent", r.File)
+		return c.addFile(ctx, r.Name+".torrent", r.File, r.Wait)
 	}
-	return c.AddURL(ctx, r.Magnet)
+	return c.addURL(ctx, r.Magnet, r.Wait)
 }
 
 // AddURL adds a magnet, or a bare hash. A bare hash is only accepted when the
 // torrent is already in Debrid-Link's cache.
 func (c *Client) AddURL(ctx context.Context, link string) (debrid.Torrent, error) {
-	body, _ := json.Marshal(map[string]any{"url": link, "structureType": "tree"})
+	return c.addURL(ctx, link, false)
+}
+
+func (c *Client) addURL(ctx context.Context, link string, wait bool) (debrid.Torrent, error) {
+	body, _ := json.Marshal(map[string]any{"url": link, "structureType": "tree", "wait": wait})
 	var t debrid.Torrent
 	return t, c.do(ctx, "POST", "add", "/seedbox/add", bytes.NewReader(body), "application/json", &t)
 }
 
 // AddFile uploads a .torrent file.
 func (c *Client) AddFile(ctx context.Context, name string, data []byte) (debrid.Torrent, error) {
+	return c.addFile(ctx, name, data, false)
+}
+
+func (c *Client) addFile(ctx context.Context, name string, data []byte, wait bool) (debrid.Torrent, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	part, err := w.CreateFormFile("file", name)
@@ -184,6 +192,7 @@ func (c *Client) AddFile(ctx context.Context, name string, data []byte) (debrid.
 	}
 	part.Write(data)
 	w.WriteField("structureType", "tree")
+	w.WriteField("wait", strconv.FormatBool(wait))
 	w.Close()
 	var t debrid.Torrent
 	return t, c.do(ctx, "POST", "add", "/seedbox/add", &buf, w.FormDataContentType(), &t)
@@ -299,26 +308,96 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torr
 // Seedbox returns the info hash of every torrent of the account, by torrent ID.
 func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
+	rows, err := c.Torrents(ctx)
+	for _, t := range rows {
+		out[t.ID] = strings.ToLower(t.Hash)
+	}
+	return out, err
+}
+
+// Torrents implements debrid.Client.
+func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
+	var out []debrid.Torrent
+	seen := map[string]bool{}
 	err := c.pages(ctx, "list", nil, func(page int, raw json.RawMessage) (int, error) {
-		var rows []struct {
-			ID   string `json:"id"`
-			Hash string `json:"hashString"`
-		}
+		var rows []debrid.Torrent
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return 0, err
 		}
-		if page == 0 {
-			clear(out) // restarted with smaller pages
+		if page == 0 { // restarted with smaller pages
+			out = nil
+			clear(seen)
 		}
 		for _, t := range rows {
-			if _, seen := out[t.ID]; seen || !validID(t.ID) {
+			if seen[t.ID] || !validID(t.ID) {
 				return 0, errors.New("identifiant absent ou répété dans la liste du compte")
 			}
-			out[t.ID] = strings.ToLower(t.Hash)
+			seen[t.ID] = true
 		}
+		out = append(out, rows...)
 		return len(rows), nil
 	})
 	return out, err
+}
+
+// Actions implements debrid.Client.
+func (c *Client) Actions() []string { return []string{debrid.ActionChoose} }
+
+// Do implements debrid.Client.
+func (c *Client) Do(context.Context, string, string) error { return debrid.ErrUnsupported }
+
+// Edit implements debrid.Client.
+func (c *Client) Edit(context.Context, string, debrid.Edit) error { return debrid.ErrUnsupported }
+
+// Export implements debrid.Client.
+func (c *Client) Export(context.Context, string) ([]byte, error) { return nil, debrid.ErrUnsupported }
+
+func (c *Client) post(ctx context.Context, endpoint, id string, body, out any) error {
+	if !validID(id) {
+		return errors.New("identifiant Debrid-Link invalide")
+	}
+	raw, _ := json.Marshal(body)
+	return c.do(ctx, "POST", endpoint, "/seedbox/"+url.PathEscape(id)+"/"+endpoint, bytes.NewReader(raw), "application/json", out)
+}
+
+// Choose implements debrid.Client.
+func (c *Client) Choose(ctx context.Context, id string, unwanted []string) error {
+	list, _ := json.Marshal(append([]string{}, unwanted...))
+	var done json.RawMessage
+	return c.post(ctx, "config", id, map[string]string{"files-unwanted": string(list)}, &done)
+}
+
+// Zip implements debrid.Client.
+func (c *Client) Zip(ctx context.Context, id string) (string, error) {
+	ts, err := c.List(ctx, []string{id})
+	if err != nil {
+		return "", err
+	}
+	files, _ := ts[id].Files()
+	if len(files) == 0 {
+		return "", errors.New("aucun fichier à télécharger")
+	}
+	ids := make([]string, len(files))
+	for i, f := range files {
+		ids[i] = f.ID
+	}
+	var zip struct {
+		URL string `json:"downloadUrl"`
+	}
+	err = c.post(ctx, "zip", id, map[string]string{"ids": strings.Join(ids, ",")}, &zip)
+	return zip.URL, err
+}
+
+// Stats implements debrid.Client.
+func (c *Client) Stats(ctx context.Context) (debrid.Stats, error) {
+	var s struct {
+		Size        float64 `json:"size"`
+		Count       int64   `json:"count"`
+		PrivateUp   float64 `json:"privateUploadSize"`
+		PrivateDown float64 `json:"privateDownloadSize"`
+	}
+	err := c.do(ctx, "GET", "stats", "/seedbox/stats", nil, "", &s)
+	return debrid.Stats{Torrents: s.Count, Downloaded: int64(s.Size), PrivateUploaded: int64(s.PrivateUp), PrivateDownloaded: int64(s.PrivateDown)}, err
 }
 
 // Activity returns the state of the given torrents, by ID.

@@ -1,12 +1,15 @@
 import { Cancel01Icon, FileAddIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
-import { api, message, type AddResult, type AppKind, type State } from './api'
+import { api, debrids, message, type AddResult, type AppKind, type State } from './api'
 import { count } from './format'
+import { PlanFields, planOf, settingsPlan } from './PlanFields'
 import { Button, Dialog, Field, Icon, IconButton, Note, useToast } from './ui'
 
 export interface Prefill {
   links?: string
   files?: File[]
+  /** Opens on the options, to share without downloading. */
+  share?: boolean
 }
 
 export function useTorrentDrop(accept: ((files: File[]) => void) | undefined, reject: (error: string) => void) {
@@ -78,6 +81,10 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const [links, setLinks] = useState(prefill.links ?? '')
   const [files, setFiles] = useState(prefill.files ?? [])
   const destination = useDestination(state)
+  const [plan, setPlan] = useState(settingsPlan)
+  const [provider, setProvider] = useState('')
+  const [share, setShare] = useState(!!prefill.share)
+  const [choose, setChoose] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [report, setReport] = useState<{ summary: string; errors: string[] }>()
@@ -92,14 +99,18 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   useTorrentDrop(append, setError)
 
   const submit = async () => {
-    if (!destination.value) return
+    if (!share && !destination.value) return
     setBusy(true)
     setError(undefined)
     setReport(undefined)
     const form = new FormData()
     const lines = links.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean)
     form.set('urls', lines.join('\n'))
-    form.set('category', destination.value.category)
+    if (share) form.set('mode', 'share')
+    else form.set('category', destination.value!.category)
+    if (plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
+    if (provider) form.set('provider', provider)
+    if (choose && !share) form.set('choose', '1')
     for (const f of files) form.append('torrents', f)
     try {
       const { results } = await api<{ results: AddResult[] }>('POST', '/add', form)
@@ -170,10 +181,28 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
               </ul>
             )}
           </div>
-          <Field label="Envoyer vers">{(id) => <CategorySelect id={id} {...destination} />}</Field>
+          {!share && <Field label="Envoyer vers">{(id) => <CategorySelect id={id} {...destination} />}</Field>}
+          <details open={prefill.share} className="rounded-field border border-base-300">
+            <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
+            <div className="space-y-4 px-4 pt-1 pb-4">
+              <Check checked={share} onChange={(v) => { setShare(v); if (plan.choice === 'none') setPlan(settingsPlan) }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />
+              {!share && <Check checked={choose} onChange={setChoose} label="Choisir les fichiers" hint="Le transfert attend ton choix dans son détail." />}
+              <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />
+              {state.debrids.length > 1 && (
+                <Field label="Débrideur">
+                  {(id) => (
+                    <select id={id} value={provider} onChange={(e) => setProvider(e.target.value)} className="select w-full">
+                      <option value="">Le moins chargé</option>
+                      {state.debrids.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
+                    </select>
+                  )}
+                </Field>
+              )}
+            </div>
+          </details>
         </fieldset>
         {busy && <Note>L’ajout continue si tu fermes cette fenêtre.</Note>}
-        {!destination.value && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
+        {!share && !destination.value && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
         {report?.summary && <p role="status">{report.summary}</p>}
         {report && (
           <Note tone="bad">
@@ -184,11 +213,23 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         {error && <Note tone="bad">{error}</Note>}
         <div className="modal-action">
           <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
-          <Button type="submit" tone="strong" busy={busy} disabled={!destination.value || (!links.trim() && !files.length)}>
+          <Button type="submit" tone="strong" busy={busy} disabled={!share && !destination.value || (!links.trim() && !files.length)}>
             {busy ? 'Ajout…' : 'Ajouter'}
           </Button>
         </div>
       </form>
     </Dialog>
+  )
+}
+
+function Check({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint: string }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-3 text-sm">
+      <input type="checkbox" className="checkbox checkbox-sm checkbox-neutral" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        <span className="block font-medium">{label}</span>
+        <span className="text-muted">{hint}</span>
+      </span>
+    </label>
   )
 }
