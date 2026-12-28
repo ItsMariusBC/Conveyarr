@@ -11,6 +11,7 @@
 package fakedebrid
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,7 +90,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	endpoint := path
 	if strings.HasPrefix(path, "/dl/") {
 		endpoint = "/dl"
-	} else if strings.HasSuffix(path, "/remove") {
+	} else if strings.HasPrefix(path, "/seedbox/") && strings.HasSuffix(path, "/remove") {
 		endpoint = "/remove"
 	}
 	s.mu.Lock()
@@ -103,6 +105,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse(w, status, code)
 			return
 		}
+	}
+	method := "GET"
+	switch endpoint {
+	case "/seedbox/add":
+		method = "POST"
+	case "/remove":
+		method = "DELETE"
+	case "/dl":
+		if r.Method == "HEAD" {
+			method = "HEAD"
+		}
+	}
+	if r.Method != method {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
 	}
 	if endpoint == "/dl" {
 		s.download(w, r, strings.TrimPrefix(path, "/dl/"))
@@ -124,29 +141,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/seedbox/add":
 		s.add(w, r)
 	case "/seedbox/list", "/seedbox/activity":
-		// One unknown ID makes the real API refuse the whole request.
-		if ids := r.URL.Query().Get("ids"); ids != "" {
-			for _, id := range strings.Split(ids, ",") {
-				if s.torrents[id] == nil {
-					refuse(w, 404, "badId")
-					return
-				}
-			}
-		}
-		if endpoint == "/seedbox/activity" {
-			s.activity(w, r)
+		s.page(w, r, endpoint)
+	case "/remove":
+		ids := splitIDs(strings.TrimSuffix(strings.TrimPrefix(path, "/seedbox/"), "/remove"))
+		if !s.knownIDs(ids) {
+			refuse(w, 404, "badId")
 			return
 		}
-		list := []any{}
-		all := r.URL.Query().Get("ids") == ""
-		if r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "0" {
-			for _, e := range s.pick(r) {
-				list = append(list, s.describe(e, r, all))
-			}
-		}
-		send(w, 200, ok(list))
-	case "/remove":
-		ids := strings.Split(strings.TrimSuffix(strings.TrimPrefix(path, "/seedbox/"), "/remove"), ",")
 		for _, id := range ids {
 			delete(s.torrents, id)
 		}
@@ -156,9 +157,74 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
+func splitIDs(raw string) []string {
+	if strings.HasPrefix(raw, "[") {
+		var ids []string
+		if json.Unmarshal([]byte(raw), &ids) != nil {
+			return nil
+		}
+		return ids
+	}
+	return strings.Split(raw, ",")
+}
+
+// Simulate badId for the whole request, including a mixed removal.
+func (s *Server) knownIDs(ids []string) bool {
+	for _, id := range ids {
+		if s.torrents[id] == nil {
+			return false
+		}
+	}
+	return len(ids) != 0
+}
+
+func (s *Server) page(w http.ResponseWriter, r *http.Request, endpoint string) {
+	q := r.URL.Query()
+	page, err := strconv.Atoi(cmp.Or(q.Get("page"), "0"))
+	size, sizeErr := strconv.Atoi(cmp.Or(q.Get("perPage"), "100"))
+	ids := splitIDs(q.Get("ids"))
+	if err != nil || page < 0 || sizeErr != nil || size < 20 || size > 500 || len(ids) > 500 {
+		refuse(w, 400, "badArguments")
+		return
+	}
+	var entries []*entry
+	all := q.Get("ids") == ""
+	if all {
+		entries = slices.SortedFunc(maps.Values(s.torrents), func(a, b *entry) int { return strings.Compare(a.id, b.id) })
+	} else {
+		if !s.knownIDs(ids) {
+			refuse(w, 404, "badId")
+			return
+		}
+		for _, id := range ids {
+			entries = append(entries, s.torrents[id])
+		}
+	}
+	pages := (len(entries) + size - 1) / size
+	next := -1
+	if page < pages-1 {
+		next = page + 1
+	}
+	start := min(min(page, pages)*size, len(entries))
+	entries = entries[start:min(start+size, len(entries))]
+	var value any
+	if endpoint == "/seedbox/activity" {
+		value = s.activity(entries)
+	} else {
+		list := []any{}
+		for _, e := range entries {
+			list = append(list, s.describe(e, r, all))
+		}
+		value = list
+	}
+	res := ok(value)
+	res["pagination"] = map[string]int{"page": page, "pages": pages, "next": next, "previous": page - 1}
+	send(w, 200, res)
+}
+
+func (s *Server) activity(entries []*entry) any {
 	out := map[string]any{}
-	for _, e := range s.pick(r) {
+	for _, e := range entries {
 		pct, files := s.progress(e)
 		speed := 0
 		if pct > 0 && pct < 100 {
@@ -171,10 +237,9 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 			"status": status(pct), "wait": false, "act_progress": false, "size": total(e), "files": files, "downloadPercent": pct, "zip": map[string]any{}}
 	}
 	if len(out) == 0 {
-		send(w, 200, ok([]any{}))
-		return
+		return []any{}
 	}
-	send(w, 200, ok(out))
+	return out
 }
 
 // Delete removes a torrent by name, as its owner could do on the website.
@@ -222,20 +287,6 @@ func (s *Server) progress(e *entry) (float64, []float64) {
 		files[i] = min(100, max(0, pct*float64(len(files))-100*float64(i)))
 	}
 	return pct, files
-}
-
-func (s *Server) pick(r *http.Request) []*entry {
-	ids := r.URL.Query().Get("ids")
-	if ids == "" {
-		return slices.SortedFunc(maps.Values(s.torrents), func(a, b *entry) int { return strings.Compare(a.id, b.id) })
-	}
-	var out []*entry
-	for _, id := range strings.Split(ids, ",") {
-		if e := s.torrents[id]; e != nil {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // describe builds a torrent object. Without explicit ids, the real API
@@ -300,13 +351,20 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 			refuse(w, 400, "badArguments")
 			return
 		}
-		data, _ := io.ReadAll(f)
+		data, readErr := io.ReadAll(f)
+		if closeErr := f.Close(); readErr != nil || closeErr != nil {
+			refuse(w, 400, "badArguments")
+			return
+		}
 		meta, err = torrent.ParseFile(data)
 	} else {
 		var body struct {
 			URL string `json:"url"`
 		}
-		json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			refuse(w, 400, "badArguments")
+			return
+		}
 		if h, herr := torrent.NormalizeHash(body.URL); herr == nil {
 			bare, meta.Hash = true, h
 		} else {
@@ -343,14 +401,25 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 		if !st.IsDir() {
 			addFile(name, root, st.Size())
 		} else {
-			filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-				if err == nil && !d.IsDir() {
-					info, _ := d.Info()
-					rel, _ := filepath.Rel(s.Dir, p)
-					addFile(rel, p, info.Size())
+			err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
 				}
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				rel, err := filepath.Rel(s.Dir, p)
+				if err != nil {
+					return err
+				}
+				addFile(rel, p, info.Size())
 				return nil
 			})
+			if err != nil {
+				refuse(w, 500, "internalError")
+				return
+			}
 		}
 		s.torrents[id] = e
 		send(w, 200, ok(s.describe(e, r, true)))
