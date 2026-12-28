@@ -68,7 +68,7 @@ docker compose up -d --no-deps --wait --wait-timeout 90 conveyarr
 ```
 
 Compose attend que l'interface réponde sur `/health`. Cette sonde ne vérifie
-ni aria2 ni Debrid-Link. En cas d'échec, consulte `docker compose ps` et
+pas Debrid-Link. En cas d'échec, consulte `docker compose ps` et
 `docker compose logs conveyarr`.
 
 Ouvre http://localhost:8585 ou utilise l’adresse IP privée du serveur,
@@ -161,6 +161,10 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
+  Pour le servir sous `/conveyarr/`, redirige `/conveyarr` vers `/conveyarr/`
+  et retire le préfixe avant de transmettre chaque requête à Conveyarr.
+  Si tes applications passent par ce proxy, indique aussi le préfixe dans
+  l’adresse de Conveyarr dans les réglages.
   Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
   `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
   proxy partagent la même limite de dix essais en cinq minutes.
