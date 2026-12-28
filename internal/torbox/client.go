@@ -538,16 +538,19 @@ func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
 
 // Actions implements debrid.Client.
 func (c *Client) Actions() []string {
-	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.ActionEdit, debrid.ActionExport}
+	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport}
 }
 
 // Do implements debrid.Client.
 func (c *Client) Do(ctx context.Context, id, action string) error {
-	if !slices.Contains([]string{debrid.Reannounce, debrid.Resume, debrid.Start}, action) {
+	if !slices.Contains([]string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop}, action) {
 		return debrid.ErrUnsupported
 	}
 	if strings.HasPrefix(id, "q") != (action == debrid.Start) {
 		return errors.New("l'état du torrent ne permet pas cette action")
+	}
+	if action == debrid.Stop {
+		action = "stop_seeding" // missing from the overview of the API, but in the list its errors give
 	}
 	return c.control(ctx, "control", id, action)
 }

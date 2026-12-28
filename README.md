@@ -24,6 +24,8 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link et/ou TorBo
   pendant la durée de ton choix, 72 h au départ, ou jusqu’au ratio de ton choix.
 - **Page « Partage »** : tous les torrents de tes comptes, leur ratio, leur envoi
   et leur fin de partage, avec les actions que chaque débrideur propose.
+- **Alertes** : partage terminé, torrent bientôt expiré ou compte presque plein,
+  dans l’interface et, si tu veux, sur Discord, ntfy ou un webhook.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -198,23 +200,41 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   ou mets 0 pour retirer les torrents publics juste après l’import. Tu peux
   aussi fixer un ratio qui met fin au partage plus tôt. La page « Partage »
   indique si le débrideur envoie vraiment chaque torrent : c’est lui qui décide,
-  et il peut garder sans l’envoyer un torrent qu’il avait déjà en cache. Un
-  torrent gardé occupe ton compte : si une place manque, baisse la durée.
+  et il peut garder sans l’envoyer un torrent qu’il avait déjà en cache.
+- **Faire de la place** : cette option de « Téléchargement », éteinte au départ,
+  arrête le partage au meilleur ratio quand un transfert attend une place depuis
+  15 secondes. Sur TorBox, l’envoi s’arrête et le torrent reste sur ton compte.
+  Debrid-Link ne sait que supprimer : Conveyarr n’y retire que des torrents déjà
+  importés, et seulement si le compteur de Debrid-Link montre que les partages
+  occupent des places. Conveyarr ne touche ni aux torrents que tu as ajoutés
+  toi-même, ni à ceux dont tu as choisi la fin, ni à ceux qui doivent encore
+  rester pour un tracker privé, Radarr ou Sonarr. Si une place libérée n’a rien
+  débloqué, il attend six heures avant d’en libérer une autre. Un quota du jour
+  ou du mois ne se libère pas ainsi.
 - **Fin du partage d’un torrent** : dans « Partage » ou dans les options d’ajout,
   choisis une durée, un ratio ou « Jamais ». Ce choix remplace les réglages pour
   ce torrent, y compris la durée minimale des trackers privés. Le ratio est
   vérifié toutes les dix minutes environ.
 - **Actions sur le partage** : « Arrêter et retirer » supprime le torrent du
-  compte, tes fichiers déjà téléchargés restent.
+  compte, tes fichiers déjà téléchargés restent. Seul TorBox peut aussi arrêter
+  l’envoi en gardant le torrent. Conveyarr ne peut pas relancer cet envoi.
 
   | Action | Debrid-Link | TorBox |
   |---|---|---|
   | Choisir la fin du partage, retirer | oui | oui |
   | Télécharger sur ton serveur, lien direct, ZIP | oui | oui |
+  | Arrêter l’envoi sans retirer le torrent | non | oui |
   | Choisir les fichiers avant que le débrideur les télécharge | oui | non |
   | Chercher des pairs, reprendre, démarrer un torrent en file | non | oui |
   | Nom, étiquettes, protection contre l’expiration, export du `.torrent` | non | oui |
 
+- **Alertes** : choisis-les dans les réglages, elles sont toutes allumées au
+  départ. Conveyarr prévient quand un partage se termine, trois jours avant que
+  TorBox supprime un torrent, à 90 % d’un quota de Debrid-Link et quand un compte
+  n’accepte plus de torrent. Les 200 dernières restent dans « Journal ». Pour les
+  recevoir ailleurs, donne l’adresse d’un webhook Discord, d’un sujet ntfy ou
+  d’un webhook qui accepte du JSON. Cette adresse est un secret : Conveyarr ne la
+  montre plus une fois enregistrée. Un envoi raté est retenté deux fois.
 - **Torrents ajoutés ailleurs** : la page « Partage » les affiche aussi. Conveyarr
   ne les retire que si tu le demandes ou si tu leur choisis une fin.
 - **Partager seulement** : cette option d’ajout envoie le torrent sur ton

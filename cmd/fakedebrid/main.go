@@ -59,6 +59,7 @@ func main() {
 	dir := flag.String("dir", ".", "folder whose entries are the torrents")
 	addr := flag.String("addr", "127.0.0.1:8586", "listen address")
 	delay := flag.Duration("delay", 40*time.Second, "remote download time of the SLOW torrents")
+	slots := flag.Int("slots", 0, "torrents that download or seed at once, 0 for no limit")
 	fill := flag.Bool("demo", false, "create demonstration files in the folder")
 	flag.Parse()
 	if *fill {
@@ -80,5 +81,5 @@ func main() {
 		sum := sha1.Sum([]byte(e.Name()))
 		fmt.Fprintf(os.Stderr, "  magnet:?xt=urn:btih:%s&dn=%s\n", hex.EncodeToString(sum[:]), url.QueryEscape(e.Name()))
 	}
-	log.Fatal(http.Serve(listener, &fakedebrid.Server{Dir: *dir, Delay: *delay}))
+	log.Fatal(http.Serve(listener, &fakedebrid.Server{Dir: *dir, Delay: *delay, Slots: *slots}))
 }

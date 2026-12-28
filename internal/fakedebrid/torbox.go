@@ -144,7 +144,7 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			Queued    int    `json:"queued_id"`
 		}
 		queued := path == "/queued/controlqueued"
-		known := []string{"delete", "reannounce", "resume"}
+		known := []string{"delete", "reannounce", "resume", "stop_seeding"}
 		if queued {
 			known = []string{"delete", "start"}
 		}
@@ -163,6 +163,8 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			delete(s.box, id)
 		case "start":
 			s.start(e)
+		case "stop_seeding":
+			e.stopped = true
 		case "resume":
 			if s.paused(e) {
 				e.started, e.added = true, time.Now()
@@ -188,6 +190,14 @@ func (s *Server) BoxNames() []string {
 
 // A torrent that leaves the queue gets another ID.
 func (s *Server) queued(e *entry) bool {
+	if e.waits {
+		if active(s.box) >= s.Slots {
+			return true
+		}
+		e.waits, e.added = false, time.Now()
+		s.start(e)
+		return false
+	}
 	if !strings.Contains(e.name, "QUEUED") || e.started {
 		return false
 	}
@@ -230,7 +240,7 @@ func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
 		state = "metaDL"
 	case !present:
 		state = "downloading"
-	case !inCache(e):
+	case !inCache(e) && !e.stopped:
 		state = "uploading"
 	}
 	speed := 0
@@ -238,10 +248,17 @@ func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
 		speed = 12_000_000
 	}
 	ratio, up := s.shared(e, pct)
+	if e.stopped {
+		up = 0
+	}
+	keep := 30 * 24 * time.Hour
+	if strings.Contains(e.name, "EXPIRING") {
+		keep = 2 * 24 * time.Hour
+	}
 	row := map[string]any{
 		"ratio": ratio, "upload_speed": up, "total_uploaded": int64(ratio * float64(total(e))), "tracker": "udp://tracker.example.org:1337", "tracker_message": "",
 		"private": strings.Contains(e.name, "PRIVATE"), "cached": inCache(e), "tags": append([]string{}, e.tags...), "alternative_hashes": append([]string{}, e.hashes...), "airlocked": e.airlock,
-		"magnet": nil, "expires_at": e.created.Add(30 * 24 * time.Hour).Format(time.RFC3339),
+		"magnet": nil, "expires_at": e.created.Add(keep).Format(time.RFC3339),
 		"id": boxID(e), "hash": e.hash, "name": cmp.Or(e.label, e.name), "size": total(e), "created_at": e.created.Format(time.RFC3339), "download_state": state,
 		"seeds": 3, "peers": 1, "progress": pct / 100, "download_speed": speed, "download_present": present, "download_finished": pct >= 100, "files": nil,
 	}
@@ -296,6 +313,7 @@ func (s *Server) boxAdd(w http.ResponseWriter, r *http.Request) {
 		unboxed(w, 404, "DOWNLOAD_NOT_CACHED")
 		return
 	}
+	e.waits = s.Slots > 0 && !cached && active(s.box) >= s.Slots
 	s.box[e.id] = e
 	if s.queued(e) {
 		boxed(w, map[string]any{"hash": e.hash, "name": e.name, "queued_id": boxID(e)})

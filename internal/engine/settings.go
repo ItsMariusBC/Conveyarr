@@ -36,6 +36,9 @@ type Settings struct {
 	SeedPrivateHours int `json:"seedPrivateHours"`
 	// SeedRatio ends the sharing sooner, once it is reached. 0 for never.
 	SeedRatio float64 `json:"seedRatio,omitempty"`
+	// MakeRoom ends the sharing of the best ratio when a transfer waits for a
+	// place on a full account.
+	MakeRoom bool `json:"makeRoom,omitempty"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
 	AutoBlocklist bool `json:"autoBlocklist"`
@@ -48,6 +51,14 @@ type Settings struct {
 
 	IgnoreExt   []string `json:"ignoreExt"`
 	SkipSamples bool     `json:"skipSamples"`
+
+	AlertShared bool `json:"alertShared"`
+	AlertExpiry bool `json:"alertExpiry"`
+	AlertFull   bool `json:"alertFull"`
+	// AlertTo is the kind of service that also receives them, if any. AlertURL
+	// is a secret: it lets anyone write there.
+	AlertTo  string `json:"alertTo,omitempty"`
+	AlertURL string `json:"alertURL,omitempty"`
 
 	Arrs      []arr.Instance `json:"arrs"`
 	PublicURL string         `json:"publicURL"`
@@ -91,6 +102,9 @@ func defaults() Settings {
 		MinSplitMB:    4,
 		IgnoreExt:     []string{"exe", "lnk", "url", "bat", "cmd", "scr", "msi", "ps1", "vbs", "txt", "html", "htm"},
 		SkipSamples:   true,
+		AlertShared:   true,
+		AlertExpiry:   true,
+		AlertFull:     true,
 		ClientUser:    "conveyarr",
 	}
 }

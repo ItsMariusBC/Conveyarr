@@ -45,6 +45,7 @@ type Engine struct {
 	removals   []removal       // remote torrents left to delete
 	arrDown    map[string]bool // only used by arrTick
 
+	alerts      alertBook
 	ariaSession string
 	publishing  bool
 
@@ -59,6 +60,7 @@ type RejectError struct {
 type rejection struct {
 	Message string
 	Until   time.Time
+	Place   bool // only a free place is missing
 }
 
 // removal is a torrent to delete from the seedbox, not before After.
@@ -109,6 +111,9 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 		}
 	}
 	if _, err := db.GetMeta("removalQueue", &e.removals); err != nil {
+		return nil, err
+	}
+	if _, err := db.GetMeta("alerts", &e.alerts); err != nil {
 		return nil, err
 	}
 	var old []string // the format of the first versions
@@ -814,7 +819,7 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 	}
 	slog.Warn("torrent refusé", "nom", it.Name, "raison", msg)
 	maps.DeleteFunc(b.rejected, func(_ string, r rejection) bool { return time.Now().After(r.Until) })
-	b.rejected[it.Hash] = rejection{msg, time.Now().Add(keep)}
+	b.rejected[it.Hash] = rejection{Message: msg, Until: time.Now().Add(keep)}
 	if err := e.saveRejected(b); err != nil {
 		it.setFailed(kind, msg)
 		e.save(it)
@@ -957,6 +962,9 @@ func remoteComplete(status int, percent float64) bool {
 func (e *Engine) applyProgress(it *Item, status int, percent float64, speed int64, peers int) {
 	if remoteComplete(status, percent) && it.RemoteDoneAt.IsZero() {
 		it.RemoteDoneAt = time.Now()
+		if b := e.seedbox(it.Account); b != nil {
+			b.stale()
+		}
 	}
 	if it.Phase != Remote {
 		return
@@ -1088,6 +1096,8 @@ func (e *Engine) pollAccounts() {
 // Both endpoints batch their requests and have independent rate limits.
 func (e *Engine) remoteTick(b *seedbox) {
 	e.runRemovals(b)
+	e.makeRoom(b)
+	e.watch(b)
 
 	set := e.Config.Get()
 	e.mu.Lock()
@@ -1179,6 +1189,7 @@ func (e *Engine) remoteTick(b *seedbox) {
 			if it.Phase != Remote {
 				if remoteComplete(a.Status, a.Percent) && it.RemoteDoneAt.IsZero() {
 					it.RemoteDoneAt = time.Now()
+					b.stale()
 					e.save(it)
 				}
 				continue

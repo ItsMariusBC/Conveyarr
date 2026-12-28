@@ -767,6 +767,52 @@ func TestTransferSettings(t *testing.T) {
 	}
 }
 
+func TestAlertSettings(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	got := make(chan string, 1)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		got <- req.URL.Path + " " + string(body)
+	}))
+	defer hook.Close()
+	const secret = "/api/webhooks/1/secret-alert-token"
+	do := func(what, method, path string, in any, code int, want string) {
+		t.Helper()
+		status, body := r.api(c, method, path, in)
+		r.want(what, status, body, code, want)
+		if strings.Contains(body, "secret-alert-token") {
+			t.Errorf("%s shows the address: %s", what, body)
+		}
+	}
+	do("defaults", "GET", "/settings", nil, 200, `"makeRoom":false,"alertShared":true,"alertExpiry":true,"alertFull":true,"alertTo":"","hasAlertURL":false`)
+	do("nowhere", "POST", "/alerts/test", map[string]any{}, 400, "choisis où")
+	do("no address", "PUT", "/settings", map[string]any{"alertTo": "discord"}, 400, "manque l’adresse")
+	do("test before saving", "POST", "/alerts/test", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret}, 200, "ok")
+	if sent := <-got; !strings.HasPrefix(sent, secret) || !strings.Contains(sent, "Essai réussi") {
+		t.Error("wrong test:", sent)
+	}
+	do("save", "PUT", "/settings", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret, "alertFull": false, "makeRoom": true}, 200, "ok")
+	do("saved", "GET", "/settings", nil, 200, `"makeRoom":true,"alertShared":true,"alertExpiry":true,"alertFull":false,"alertTo":"discord","hasAlertURL":true`)
+	do("other settings", "PUT", "/settings", map[string]any{"limitKB": 20}, 200, "ok")
+	do("test after saving", "POST", "/alerts/test", map[string]any{"alertTo": "discord"}, 200, "ok")
+	<-got
+	do("another service needs its own", "PUT", "/settings", map[string]any{"alertTo": "ntfy"}, 400, "manque l’adresse")
+	hook.Close()
+	do("unreachable", "POST", "/alerts/test", map[string]any{"alertTo": "discord"}, 400, "injoignable")
+	if set := r.eng.Config.Get(); set.AlertURL != hook.URL+secret || set.LimitKB != 20 {
+		t.Error("the address changed")
+	}
+	do("off", "PUT", "/settings", map[string]any{"alertTo": ""}, 200, "ok")
+	if set := r.eng.Config.Get(); set.AlertURL != "" {
+		t.Error("the address stays")
+	}
+	do("no alert", "GET", "/alerts", nil, 200, "[]")
+	do("seen", "POST", "/alerts/seen", map[string]any{"id": 4}, 200, "ok")
+	do("state", "GET", "/state", nil, 200, `"alerts":0`)
+}
+
 func TestSetupOrigin(t *testing.T) {
 	r := newRig(t)
 	h := (&server.Server{Engine: r.eng}).Handler()

@@ -82,9 +82,10 @@ func TestSharedTorrents(t *testing.T) {
 	}
 	both := []engine.Target{link, box}
 	do("no target", "remove", nil, 400, "aucun torrent")
-	do("unknown action", "stop", map[string]any{"targets": both}, 404, "inconnue")
+	do("unknown action", "freeze", map[string]any{"targets": both}, 404, "inconnue")
 	do("only one can", "reannounce", map[string]any{"targets": both}, 200, `"done":1,"error":"ce service ne propose pas cette action","failed":1`)
 	do("none can", "resume", map[string]any{"targets": both[:1]}, 400, "ne propose pas")
+	do("only one stops", "stop", map[string]any{"targets": both}, 200, `"done":1,"error":"ce service ne propose pas cette action","failed":1`)
 	do("plan", "plan", map[string]any{"targets": both, "plan": map[string]any{"mode": "hours", "hours": 5}}, 200, `"done":2`)
 	do("bad plan", "plan", map[string]any{"targets": both, "plan": map[string]any{"mode": "hours", "hours": -5}}, 400, "durée")
 	do("no change", "edit", map[string]any{"targets": both[1:]}, 400, "aucun changement")

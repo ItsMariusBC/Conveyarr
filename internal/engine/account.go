@@ -26,6 +26,12 @@ type seedbox struct {
 	nextLink       time.Time // after the service failed to give a link
 	seen           inventoried
 
+	waitingSince time.Time // a transfer needs a place
+	nextRoom     time.Time // after a place that did not help
+	roomFor      []string  // the transfers that waited for it
+	nextExpiry   time.Time
+	nextQuota    time.Time
+
 	mutating bool // only one change at a time, readers never wait on HTTP
 	polling  bool
 }
@@ -277,16 +283,24 @@ func (e *Engine) nextFree(but *seedbox) rejection {
 // limited remembers that an account takes no other torrent for a while.
 func (e *Engine) limited(b *seedbox, err error) time.Duration {
 	wait := 30 * time.Minute
-	if debrid.Code(err) == "maxTransfer" {
+	place := debrid.Code(err) == "maxTransfer"
+	if place {
 		wait = 2 * time.Minute
 	}
 	if until := time.Now().Add(wait); until.After(b.quota.Until) {
-		b.quota = rejection{err.Error(), until}
-		if err := e.db.PutMeta("quota:"+b.account, b.quota); err != nil {
-			slog.Error("sauvegarde du quota impossible", "err", err)
-		}
+		b.quota = rejection{Message: err.Error(), Until: until, Place: place}
+		e.saveQuota(b)
+	}
+	if !place {
+		e.tellOnce("limit:"+b.account, 20*time.Hour, AlertFull, b.dl.Name()+" n’accepte plus de torrent pour l’instant, "+err.Error())
 	}
 	return wait
+}
+
+func (e *Engine) saveQuota(b *seedbox) {
+	if err := e.db.PutMeta("quota:"+b.account, b.quota); err != nil {
+		slog.Error("sauvegarde du quota impossible", "err", err)
+	}
 }
 
 // anotherMayAccept tells a problem of the account from one of the torrent. None

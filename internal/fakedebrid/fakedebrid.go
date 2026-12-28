@@ -17,6 +17,7 @@
 //	QUEUED  waits in the queue during Delay (TorBox only)
 //	PAUSED  not cached: paused until it is resumed (TorBox only)
 //	PRIVATE comes from a private tracker (TorBox only)
+//	EXPIRING is deleted by the service in two days (TorBox only)
 package fakedebrid
 
 import (
@@ -47,6 +48,9 @@ type Server struct {
 	Delay time.Duration
 	// Ratio, when set, is that of every finished torrent instead of growing.
 	Ratio float64
+	// Slots, when set, is how many torrents may download or seed at once. Those
+	// already cached do not count.
+	Slots int
 	// Fault, when set, may refuse a request: it returns an HTTP status and an
 	// API error code, or 0.
 	Fault func(r *http.Request) (int, string)
@@ -65,6 +69,8 @@ type entry struct {
 	files          []file
 	links          int  // asked for, TorBox only
 	started        bool // out of TorBox's queue
+	waits          bool // for a slot, TorBox only
+	stopped        bool // no longer seeds, TorBox only
 
 	wait     bool            // for its files to be chosen
 	unwanted map[string]bool // by file ID
@@ -164,9 +170,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/account/infos":
 		send(w, 200, ok(map[string]any{"username": "demo", "accountType": 1, "premiumLeft": 180 * 86400}))
 	case "/seedbox/limits":
-		send(w, 200, ok(map[string]any{
+		limits := map[string]any{
 			"usagePercent": lim(4.3, 100), "dayCount": lim(2, 50), "daySize": lim(12e9, 429496729600), "monthCount": lim(6, 600), "monthSize": lim(118e9, 2748779069440),
-		}))
+		}
+		if s.Slots > 0 {
+			limits["activeTransferCount"] = lim(float64(active(s.torrents)), float64(s.Slots))
+		}
+		send(w, 200, ok(limits))
 	case "/seedbox/stats":
 		send(w, 200, ok(map[string]any{"size": 4617948836659.2, "count": 1963, "files": 5889, "privateUploadSize": 21e9, "privateDownloadSize": 14e9}))
 	case "/zip", "/config":
@@ -327,6 +337,16 @@ func lim(cur, max float64) map[string]float64 {
 func total(e *entry) (n int64) {
 	for _, f := range e.files {
 		n += f.size
+	}
+	return n
+}
+
+// active counts the torrents that take a slot.
+func active(torrents map[string]*entry) (n int) {
+	for _, e := range torrents {
+		if !inCache(e) && !e.waits && !e.stopped {
+			n++
+		}
 	}
 	return n
 }
@@ -511,6 +531,10 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.Contains(meta.Name, "BANNED") {
 		refuse(w, 422, "infringingFile")
+		return
+	}
+	if s.Slots > 0 && active(s.torrents) >= s.Slots && !inCache(&entry{name: meta.Name}) {
+		refuse(w, 422, "maxTransfer")
 		return
 	}
 	s.added++ // a torrent added again gets a new ID

@@ -1,5 +1,5 @@
 import { useId, type ComponentProps, type ReactNode } from 'react'
-import { cx } from '../ui'
+import { Button, cx, Note } from '../ui'
 
 export function SectionTitle({ title, intro }: { title: string; intro?: ReactNode }) {
   return (
@@ -32,6 +32,32 @@ export function Setting({ label, hint, long, children }: { label: string; hint?:
         {hint && <p id={hintId} className="mt-0.5 text-sm text-pretty text-muted">{hint}</p>}
       </div>
       <div className={long ? '@xl:w-80' : 'shrink-0'}>{children(id, hintId)}</div>
+    </div>
+  )
+}
+
+export function Toggle({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <Setting label={label} hint={hint}>
+      {(id, hintId) => <input id={id} type="checkbox" aria-describedby={hintId} checked={checked} onChange={(e) => onChange(e.target.checked)} className="toggle checked:border-neutral checked:bg-neutral checked:text-neutral-content" />}
+    </Setting>
+  )
+}
+
+/** The bottom of a form, only there once something has changed. */
+export function SaveBar({ changed, busy, conflict, error, onCancel }: { changed: boolean; busy: boolean; conflict?: boolean; error?: string; onCancel: () => void }) {
+  if (!changed && !busy && !error) return null
+  return (
+    <div className="space-y-3 border-t border-base-300 bg-base-200 px-4 py-3 md:px-6">
+      {conflict && <Note tone="bad">Un réglage que tu modifies a changé ailleurs. Si tu enregistres, ta saisie le remplacera.</Note>}
+      {error && <Note tone="bad">{error}</Note>}
+      {(changed || busy) && (
+        <div className="flex max-w-180 items-center justify-end gap-2">
+          <p role="status" className="mr-auto text-sm text-muted max-[24rem]:sr-only">Modifications non enregistrées</p>
+          <Button disabled={busy} onClick={onCancel}>Annuler</Button>
+          <Button type="submit" tone="strong" busy={busy}>Enregistrer</Button>
+        </div>
+      )}
     </div>
   )
 }

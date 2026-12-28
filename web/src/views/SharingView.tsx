@@ -7,7 +7,7 @@ import { Segment } from '../Segment'
 import { Button, Dialog, Empty, Icon, IconButton, Loading, Name, Note, Page, useMedia, useToast } from '../ui'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
-import { EditDialog, exportTorrent, FetchDialog, LinkDialog, PlanDialog, send, sharingActions, StopDialog, type SharingAction } from './SharingActions'
+import { EditDialog, exportTorrent, FetchDialog, LinkDialog, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
 import { columns, ratio, SharingCards, SharingFiles, SharingGeneral, type Row } from './SharingDetails'
 import { FilterList } from './TransfersView'
 
@@ -208,7 +208,8 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       )}
       {menu && <ContextMenu at={menu.at} title={menu.ids.length > 1 ? count(menu.ids.length, 'torrent') : undefined} items={items(all.filter((r) => menu.ids.includes(r.id)).map((r) => r.s))} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
       {props && dialog.action === 'plan' && <PlanDialog {...props} />}
-      {props && dialog.action === 'remove' && <StopDialog {...props} />}
+      {props && dialog.action === 'stop' && <StopDialog {...props} />}
+      {props && dialog.action === 'remove' && <RemoveDialog {...props} />}
       {props && dialog.action === 'edit' && <EditDialog {...props} />}
       {props && dialog.action === 'fetch' && <FetchDialog {...props} state={state} />}
       {props && dialog.action === 'zip' && <LinkDialog target={dialog.targets[0]} onClose={props.onClose} />}

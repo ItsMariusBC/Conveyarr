@@ -46,7 +46,7 @@ type Client interface {
 	Torrents(ctx context.Context) ([]Torrent, error)
 	// Actions lists what the service offers among the methods below.
 	Actions() []string
-	// Do runs Reannounce, Resume or Start.
+	// Do runs Reannounce, Resume, Start or Stop.
 	Do(ctx context.Context, id, action string) error
 	Edit(ctx context.Context, id string, e Edit) error
 	// Choose starts a torrent added with Wait, without the unwanted files.
@@ -63,6 +63,7 @@ const (
 	Reannounce   = "reannounce" // asks the trackers for peers
 	Resume       = "resume"     // a paused torrent
 	Start        = "start"      // a queued torrent
+	Stop         = "stop"       // the sharing, the torrent stays
 	ActionEdit   = "edit"
 	ActionChoose = "choose"
 	ActionExport = "export"
