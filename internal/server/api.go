@@ -134,7 +134,7 @@ func (c credentials) apply(set *engine.Settings) error {
 		return errors.New("il faut un identifiant et un mot de passe d'au moins 8 caractères")
 	}
 	if len(c.Password) > 72 {
-		return errors.New("mot de passe trop long (72 octets UTF-8 au maximum)")
+		return errors.New("mot de passe trop long (72 caractères au maximum, moins avec des accents ou des emojis)")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(c.Password), bcrypt.DefaultCost)
 	if err != nil {
@@ -241,7 +241,9 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
 	}
 	if set.DebridKey != "" {
-		out["account"] = s.accountStatus(r.Context())
+		if account := s.accountStatus(); account != nil {
+			out["account"] = account
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -368,7 +370,7 @@ func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
 		return nil
 	})
 	if err == nil {
-		s.account, s.accAt = info, time.Now()
+		s.account, s.accAt = &info, time.Now()
 		dl.ResetBlocks()
 		s.Engine.RetryAll()
 	}

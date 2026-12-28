@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 )
@@ -100,17 +98,26 @@ func TestLoginDeadlines(t *testing.T) {
 	}
 }
 
-func TestCanceledAccountCheck(t *testing.T) {
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"success":false,"error":"server_error"}`)
-	}))
-	defer fake.Close()
-	s := &Server{Engine: &engine.Engine{Debrid: debridlink.New(fake.URL, func() string { return "test" })}}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	s.accountStatus(ctx)
-	if !s.accAt.IsZero() {
-		t.Error("canceled request cached")
+// A provider gives each IPv6 subscriber at least a whole /64.
+func TestLoginAttemptsIPv6(t *testing.T) {
+	s := &Server{}
+	s.Handler()
+	limited := func(ip string) bool {
+		r := httptest.NewRequest("POST", "/api/login", nil)
+		r.RemoteAddr = "[" + ip + "]:1234"
+		_, limited := s.login(r, engine.Settings{}, "me", "nope", false)
+		return limited
+	}
+	for i := range maxFails {
+		if limited(fmt.Sprintf("2001:db8::%x", i+1)) {
+			t.Fatalf("attempt %d refused", i+1)
+		}
+	}
+	if !limited("2001:db8::ffff") {
+		t.Error("another address of the same network got more attempts")
+	}
+	if limited("2001:db8:0:1::1") {
+		t.Error("another network refused")
 	}
 }
 

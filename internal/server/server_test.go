@@ -134,7 +134,7 @@ func TestAccount(t *testing.T) {
 	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "éééé"})
 	r.want("short Unicode password", code, body, 400, "8 caractères")
 	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": strings.Repeat("é", 37)})
-	r.want("long Unicode password", code, body, 400, "72 octets")
+	r.want("long Unicode password", code, body, 400, "trop long")
 	code, body = r.api(c, "POST", "/setup", map[string]string{"username": " me ", "password": "long enough"})
 	r.want("setup", code, body, 200, "")
 	code, body = r.api(other, "POST", "/setup", map[string]string{"username": "evil", "password": "long enough"})
@@ -343,6 +343,36 @@ func TestDebridKey(t *testing.T) {
 	}
 	code, body := r.api(c, "GET", "/state", nil)
 	r.want("limits timestamp", code, body, 200, `"limitsAt":`)
+}
+
+func TestSlowAccount(t *testing.T) {
+	release := make(chan struct{})
+	r := newRigWithDebrid(t, &fakedebrid.Server{Dir: t.TempDir(), Fault: func(req *http.Request) (int, string) {
+		if strings.HasSuffix(req.URL.Path, "/account/infos") {
+			<-release
+		}
+		return 0, ""
+	}})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	c.Timeout = 2 * time.Second
+	for range 2 {
+		code, body := r.api(c, "GET", "/state", nil)
+		r.want("state during the check", code, body, 200, `"hasKey":true`)
+		if strings.Contains(body, `"account"`) {
+			t.Error("unknown account reported")
+		}
+	}
+	free()
+	for range 100 {
+		if _, body := r.api(c, "GET", "/state", nil); strings.Contains(body, `"account":{"ok":true`) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Error("account never reported")
 }
 
 func TestTransferSettings(t *testing.T) {

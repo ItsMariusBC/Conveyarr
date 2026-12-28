@@ -423,7 +423,7 @@ function AccountSection({ username }: { username: string }) {
       >
         <TextField label="Identifiant" autoComplete="username" required value={name} onChange={(e) => setName(e.target.value)} />
         <TextField label="Mot de passe actuel" type="password" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
-        <TextField label="Nouveau mot de passe" type="password" autoComplete="new-password" minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} hint="8 caractères au minimum, 72 octets UTF-8 au maximum." />
+        <TextField label="Nouveau mot de passe" type="password" autoComplete="new-password" minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} hint="8 caractères au minimum." />
         {error && <Note tone="bad">{error}</Note>}
         <Button type="submit" busy={busy}>
           Changer le mot de passe

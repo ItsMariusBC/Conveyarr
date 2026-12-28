@@ -59,8 +59,9 @@ type Server struct {
 	checks        chan struct{}
 	releases      map[string]cachedRelease
 	accountMu     sync.Mutex
-	account       accountInfo
+	account       *accountInfo // nil until the first check ends
 	accAt         time.Time
+	accBusy       bool
 	tuningMu      sync.Mutex
 	tuningPending bool
 	lastReady     time.Time
@@ -283,7 +284,13 @@ func (s *Server) reserve(client loginClient) *loginFails {
 }
 
 func (s *Server) login(r *http.Request, set engine.Settings, user, pass string, qbit bool) (ok, limited bool) {
-	f := s.reserve(loginClient{s.clientIP(r), qbit})
+	ip := s.clientIP(r)
+	if ip.Is6() {
+		// A subscriber owns a whole /64: one address isn't one visitor.
+		network, _ := ip.Prefix(64)
+		ip = network.Addr()
+	}
+	f := s.reserve(loginClient{ip, qbit})
 	if f == nil {
 		return false, true
 	}
@@ -470,20 +477,28 @@ func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error
 	return info, nil
 }
 
-func (s *Server) accountStatus(ctx context.Context) accountInfo {
+// accountStatus returns the last known account and refreshes it in the
+// background, so that a slow Debrid-Link never holds the page.
+func (s *Server) accountStatus() *accountInfo {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
 	ttl := 10 * time.Minute
-	if s.account.LimitsAt == 0 {
+	if s.account == nil || s.account.LimitsAt == 0 {
 		ttl = time.Minute
 	}
-	if time.Since(s.accAt) < ttl {
-		return s.account
+	if !s.accBusy && time.Since(s.accAt) >= ttl {
+		s.accBusy = true
+		key := s.Engine.Config.Get().DebridKey
+		go func() {
+			info, _ := readAccount(context.Background(), s.Engine.Debrid)
+			s.accountMu.Lock()
+			defer s.accountMu.Unlock()
+			s.accBusy = false
+			// A key saved meanwhile comes with its own, newer account.
+			if s.Engine.Config.Get().DebridKey == key {
+				s.account, s.accAt = &info, time.Now()
+			}
+		}()
 	}
-	info, _ := readAccount(ctx, s.Engine.Debrid)
-	// A closed browser tab must not leave an error for the next visitor.
-	if ctx.Err() == nil {
-		s.account, s.accAt = info, time.Now()
-	}
-	return info
+	return s.account
 }
