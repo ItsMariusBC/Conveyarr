@@ -255,6 +255,12 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return "aria2 : " + e.Message }
 
+// Rejected distinguishes a refused request from a lost reply.
+func Rejected(err error) bool {
+	var e *rpcError
+	return errors.As(err, &e) && e.Code == 1 && e.Message != "Unauthorized"
+}
+
 // IsNotFound reports whether err says that aria2 does not know a GID.
 func IsNotFound(err error) bool {
 	var e *rpcError

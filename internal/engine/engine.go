@@ -533,8 +533,8 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			}
 			it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
 			for i, n := range it.Files {
-				if f := old[n.Path]; f != nil && f.Size == n.Size {
-					f.ID, f.Percent, f.url = n.ID, n.Percent, n.url
+				if f := old[n.Path]; f != nil {
+					e.refreshFile(it, f, fs[i])
 					it.Files[i] = f
 				}
 			}
@@ -545,10 +545,7 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			}
 		} else {
 			for i, f := range it.Files {
-				f.Percent, f.url = fs[i].Percent, fs[i].URL
-				if !f.Done && fs[i].Size > 0 {
-					f.Size = fs[i].Size
-				}
+				e.refreshFile(it, f, fs[i])
 			}
 		}
 	}
@@ -724,6 +721,11 @@ func (e *Engine) remoteTick() {
 				if t, ok := ts[id]; ok {
 					it.missing = 0
 					e.applyTorrent(it, t, set)
+					if !it.needsURL() {
+						it.noURLSince = time.Time{}
+					} else if !it.Paused && !it.noURLSince.IsZero() && time.Since(it.noURLSince) >= 10*time.Minute {
+						it.setFailed(FailLocal, "Debrid-Link ne fournit pas de lien de téléchargement depuis 10 minutes")
+					}
 					e.save(it)
 				} else {
 					e.markMissing(it)

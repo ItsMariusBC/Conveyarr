@@ -49,12 +49,14 @@ type File struct {
 	SourceID string `json:"sourceId,omitempty"` // in the incomplete folder
 	FinalID  string `json:"finalId,omitempty"`  // in the final one
 
-	url     string
-	gid     string
-	speed   int64
-	conns   int
-	retries int
-	next    time.Time
+	received    string // stamp pending a fresh size from Debrid-Link
+	sizeRetried bool
+	url         string
+	gid         string
+	speed       int64
+	conns       int
+	retries     int
+	next        time.Time
 }
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
@@ -150,7 +152,7 @@ func (it *Item) remoteReady() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.Size > 0 {
+		if f.ready() && f.url == "" && f.gid == "" {
 			return true
 		}
 	}

@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 )
 
 const (
@@ -124,7 +127,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			if len(out) >= slots {
 				return out
 			}
-			if !f.ready() || f.gid != "" || (f.url == "" && f.Size > 0) || now.Before(f.next) {
+			if !f.ready() || f.gid != "" || f.url == "" || now.Before(f.next) {
 				continue
 			}
 			left := e.missingSpace(it, f)
@@ -165,7 +168,7 @@ func (e *Engine) start(r ref, set Settings) {
 		}
 	}
 	dir, rel, ours := e.partDir(r.it), r.f.Path, r.f.SourceID == partial
-	path, url, size := e.partPath(r.it, r.f), r.f.url, r.f.Size
+	path, url := e.partPath(r.it, r.f), r.f.url
 	e.mu.Unlock()
 
 	if err == nil {
@@ -181,15 +184,13 @@ func (e *Engine) start(r ref, set Settings) {
 	}
 	e.mu.Lock()
 	r.f.SourceID = partial
-	if size == 0 {
-		e.fileComplete(r.it, r.f)
-		e.mu.Unlock()
-		return
-	}
 	e.mu.Unlock()
 	gid, err := e.Aria.Add(e.ctx, url, filepath.Dir(path), filepath.Base(path), set.Tuning())
 	e.mu.Lock()
 	switch {
+	case aria2.Rejected(err):
+		e.fileFailed(r.it, r.f, "", "lien de téléchargement refusé par aria2")
+		e.mu.Unlock()
 	case err != nil:
 		r.f.next = time.Now().Add(5 * time.Second)
 		e.mu.Unlock()
@@ -219,17 +220,44 @@ func (e *Engine) fileComplete(it *Item, f *File) {
 		e.fileFailed(it, f, "", "fichier introuvable après téléchargement, vérifie le dossier partagé avec aria2")
 		return
 	}
-	// An error page served with status 200 must not end up in the library.
-	if diff := st.Size() - f.Size; f.Size > 0 && max(diff, -diff) > f.Size/100 {
-		if err := removeFile(e.partDir(it), f.Path, f.SourceID); err != nil {
-			slog.Warn("fichier de taille inattendue conservé", "err", err)
-		}
-		e.fileFailed(it, f, "", fmt.Sprintf("taille inattendue : %d octets au lieu de %d", st.Size(), f.Size))
+	if st.Size() != f.Size {
+		// Keep the response until the next list request confirms its size.
+		f.received, f.url, f.Completed = stamp(st), "", 0
+		it.notice = fmt.Sprintf("taille inattendue : %d octets au lieu de %d", st.Size(), f.Size)
+		kick(e.kickRemote)
 		return
 	}
-	f.Size, f.Completed, f.Done, f.retries = st.Size(), st.Size(), true, 0
+	f.Completed, f.Done, f.retries, f.sizeRetried = f.Size, true, 0, false
 	f.SourceID = stamp(st)
 	e.save(it)
+}
+
+func (e *Engine) refreshFile(it *Item, f *File, remote debridlink.File) {
+	f.ID, f.Percent, f.url = remote.ID, remote.Percent, remote.URL
+	dir := e.partDir(it)
+	if remote.Size > 0 && remote.Size != f.Size {
+		if f.Done && matches(dir, f, f.SourceID) {
+			f.SourceID = partial
+		}
+		f.Size, f.Done, f.Completed = remote.Size, false, 0
+	}
+	if f.received == "" {
+		return
+	}
+	received := f.received
+	f.received = ""
+	st, err := localStat(dir, f.Path)
+	if err == nil && st.Mode().IsRegular() && stamp(st) == received {
+		if st.Size() == f.Size {
+			e.fileComplete(it, f)
+			return
+		}
+		if f.sizeRetried {
+			it.setFailed(FailLocal, fmt.Sprintf("%s : taille inattendue après deux essais, %d octets au lieu de %d", f.Path, st.Size(), f.Size))
+			return
+		}
+	}
+	f.sizeRetried = true
 }
 
 // fileFailed schedules a new attempt with a fresh link. It returns the aria2
