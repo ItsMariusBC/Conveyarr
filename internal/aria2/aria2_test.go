@@ -212,3 +212,19 @@ func TestStaleConfigurationDoesNotBlock(t *testing.T) {
 		t.Error("file from another user:", err)
 	}
 }
+
+func TestDecimalRate(t *testing.T) {
+	c := rpcClient(t, func(method string, args []json.RawMessage) string {
+		if method != "aria2.changeGlobalOption" || !strings.Contains(string(args[1]), `"max-overall-download-limit":"1000000"`) {
+			t.Errorf("%s: %s", method, args)
+		}
+		return `{"result":"OK"}`
+	})
+	tuning := Tuning{LimitKB: 1000}
+	if !strings.Contains(c.config(1, "/data", tuning), "max-overall-download-limit=1000000\n") {
+		t.Error("startup rate is not in bytes/s")
+	}
+	if err := c.ApplyTuning(t.Context(), tuning); err != nil {
+		t.Fatal(err)
+	}
+}

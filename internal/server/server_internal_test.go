@@ -429,3 +429,23 @@ func TestStateAndFiles(t *testing.T) {
 	}
 	get("/api/items/absent/files", 404)
 }
+
+func TestDownloadRate(t *testing.T) {
+	s := appServer(t)
+	s.Engine.Aria = &aria2.Client{}
+	if err := s.Engine.Config.Update(func(set *engine.Settings) error { set.LimitKB = 1000; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	for path, want := range map[string]string{
+		"transfer/downloadLimit": "1000000", "transfer/info": `"dl_rate_limit":1000000`, "app/preferences": `"dl_limit":1000000`,
+	} {
+		req := httptest.NewRequest("GET", "/api/v2/"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+s.Engine.Config.Get().ClientPass)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: %s", path, w.Body)
+		}
+	}
+}

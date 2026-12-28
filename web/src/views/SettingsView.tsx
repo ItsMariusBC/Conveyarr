@@ -2,7 +2,7 @@ import { Pencil, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api, message, useApi, type Account, type AppConfig, type AppKind, type RefreshState, type Settings } from '../api'
 import { count } from '../format'
-import { Button, Check, control, cx, Dialog, Field, IconButton, Loading, Note, Page, TextField, useToast } from '../ui'
+import { Button, Check, cx, Dialog, IconButton, Loading, Note, Page, TextField, useToast } from '../ui'
 
 export function SettingsView({ account, refreshState }: { account?: Account; refreshState: RefreshState }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
@@ -392,24 +392,18 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField label="Fichiers en même temps" {...numeric('maxConcurrent', 1, 20)} />
           <TextField label="Connexions par fichier" {...numeric('connections', 1, 16)} hint="16 au maximum." />
-          <TextField label="Taille minimale d'un morceau" suffix="Mo" {...numeric('minSplitMB', 1, 1024)} />
-          <Field label="Limite de vitesse" hint="0 pour ne pas limiter.">
-            {(id, hint) => (
-              <div className="relative">
-                <input
-                  id={id}
-                  aria-describedby={hint}
-                  type="number"
-                  min={0}
-                  step={0.1}
-                  value={s.limitKB / 1000}
-                  onChange={(e) => set('limitKB', Math.round((e.target.valueAsNumber || 0) * 1000))}
-                  className={control + ' pr-16'}
-                />
-                <span className="pointer-events-none absolute inset-y-0 right-3 grid place-items-center text-sm text-muted">Mo/s</span>
-              </div>
-            )}
-          </Field>
+          <TextField label="Taille minimale d'un morceau" suffix="Mio" {...numeric('minSplitMB', 1, 1024)} />
+          <TextField
+            label="Limite de vitesse"
+            hint="0 pour ne pas limiter."
+            suffix="Mo/s"
+            required
+            type="number"
+            min={0}
+            step={0.001}
+            value={Number.isNaN(s.limitKB) ? '' : s.limitKB / 1000}
+            onChange={(e) => set('limitKB', Math.round(e.target.valueAsNumber * 1000))}
+          />
         </div>
         <div className="space-y-4">
           <Check
@@ -435,7 +429,7 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
               hint="Ils restent sur Debrid-Link jusque-là. Tes fichiers sont importés sans attendre."
             />
           )}
-          <Check label="Ignorer les extraits vidéo" hint="Les petits fichiers « sample » ne sont pas téléchargés." checked={s.skipSamples} onChange={(v) => set('skipSamples', v)} />
+          <Check label="Ignorer les extraits vidéo" hint="Les petits fichiers « sample » sont ignorés seulement si le torrent contient une autre vidéo qui n’est pas un extrait." checked={s.skipSamples} onChange={(v) => set('skipSamples', v)} />
         </div>
         <TextField label="Extensions à ne pas télécharger" value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} hint="Séparées par des virgules." />
         {conflict && <Note tone="bad">Un réglage que tu modifies a changé ailleurs. Si tu enregistres, ta saisie le remplacera.</Note>}

@@ -76,8 +76,8 @@ export function TextField({ label, hint, suffix, className, ...rest }: InputHTML
     <Field label={label} hint={hint}>
       {(id, hintId) => (
         <div className={cx('relative', className)}>
-          <input id={id} aria-describedby={hintId} className={cx(control, suffix && 'pr-16')} {...rest} />
-          {suffix && <span className="pointer-events-none absolute inset-y-0 right-3 grid place-items-center text-sm text-muted">{suffix}</span>}
+          <input id={id} aria-describedby={suffix ? [id + 'u', hintId].filter(Boolean).join(' ') : hintId} className={cx(control, suffix && 'pr-16')} {...rest} />
+          {suffix && <span id={id + 'u'} className="pointer-events-none absolute inset-y-0 right-3 grid place-items-center text-sm text-muted">{suffix}</span>}
         </div>
       )}
     </Field>

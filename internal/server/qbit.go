@@ -87,7 +87,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	})
 	handle("transfer/speedLimitsMode", text("0"))
 	handle("transfer/downloadLimit", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, strconv.Itoa(s.Engine.Config.Get().LimitKB*1024))
+		io.WriteString(w, strconv.FormatInt(s.Engine.Config.Get().Tuning().LimitBytes(), 10))
 	})
 	handle("transfer/uploadLimit", text("0"))
 
@@ -242,7 +242,7 @@ func (s *Server) qbitPreferences(w http.ResponseWriter, r *http.Request) {
 		"max_ratio_enabled": false, "max_ratio": -1, "max_ratio_act": 0,
 		"max_seeding_time_enabled": false, "max_seeding_time": -1,
 		"max_inactive_seeding_time_enabled": false, "max_inactive_seeding_time": -1,
-		"dl_limit": set.LimitKB * 1024, "up_limit": 0, "auto_tmm_enabled": false, "create_subfolder_enabled": true, "start_paused_enabled": false,
+		"dl_limit": set.Tuning().LimitBytes(), "up_limit": 0, "auto_tmm_enabled": false, "create_subfolder_enabled": true, "start_paused_enabled": false,
 	})
 }
 
@@ -259,7 +259,7 @@ func (s *Server) qbitTransfer(list []engine.View, status engine.Status) map[stri
 	}
 	return map[string]any{
 		"connection_status": connection, "dht_nodes": 0, "dl_info_speed": speed, "dl_info_data": done,
-		"dl_rate_limit": set.LimitKB * 1024, "up_info_speed": 0, "up_info_data": 0, "up_rate_limit": 0,
+		"dl_rate_limit": set.Tuning().LimitBytes(), "up_info_speed": 0, "up_info_data": 0, "up_rate_limit": 0,
 	}
 }
 
