@@ -82,14 +82,18 @@ func TestConnectCreatesTheClient(t *testing.T) {
 		"GET /base/api/v3/downloadclient": body(`[{"id":1,"name":"qBittorrent","enable":true,"protocol":"torrent"},
 			{"id":2,"name":"SABnzbd","enable":true,"protocol":"usenet"},{"id":3,"name":"Old","enable":false,"protocol":"torrent"}]`),
 		"GET /base/api/v3/downloadclient/schema": body(schema),
-		"POST /base/api/v3/downloadclient":       func(_ http.ResponseWriter, r *http.Request) { json.NewDecoder(r.Body).Decode(&got) },
+		"POST /base/api/v3/downloadclient": func(w http.ResponseWriter, r *http.Request) {
+			json.NewDecoder(r.Body).Decode(&got)
+			got["id"] = 8
+			json.NewEncoder(w).Encode(got)
+		},
 	})
-	others, err := i.Connect(context.Background(), Endpoint{URL: "https://box.lan/conveyarr", Username: "u", Password: "p"})
+	result, err := i.Connect(context.Background(), Endpoint{URL: "https://box.lan/conveyarr", Username: "u", Password: "p"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(others, []string{"qBittorrent"}) {
-		t.Errorf("other torrent clients: %v", others)
+	if result.ID != 8 || !slices.Equal(result.Others, []string{"qBittorrent"}) {
+		t.Errorf("other torrent clients: %v", result.Others)
 	}
 	f := fields(got)
 	want := map[string]any{"host": "box.lan", "port": 443.0, "useSsl": true, "urlBase": "conveyarr", "username": "u", "password": "p", "movieCategory": "films", "sequentialOrder": false}
@@ -109,8 +113,8 @@ func TestConnectUpdatesTheClient(t *testing.T) {
 	var got map[string]any
 	calls := 0
 	i := serve(t, Sonarr, map[string]http.HandlerFunc{
-		"GET /base/api/v3/downloadclient": body(`[{"id":7,"name":"Conveyarr","enable":false,"protocol":"torrent","priority":4,"removeCompletedDownloads":false,
-			"fields":[{"name":"host","value":"old"},{"name":"tvCategory","value":"old"},{"name":"tvImportedCategory","value":"mine"}]}]`),
+		"GET /base/api/v3/downloadclient": body(`[{"id":7,"name":"Conveyarr","implementation":"QBittorrent","enable":false,"protocol":"torrent","priority":4,"removeCompletedDownloads":false,
+			"fields":[{"name":"host","value":"old"},{"name":"port"},{"name":"useSsl"},{"name":"username"},{"name":"tvCategory","value":"old"},{"name":"tvImportedCategory","value":"mine"}]}]`),
 		"PUT /base/api/v3/downloadclient/7": func(w http.ResponseWriter, r *http.Request) {
 			if calls++; r.URL.Query().Get("forceSave") != "true" {
 				w.WriteHeader(http.StatusBadRequest)
@@ -118,11 +122,13 @@ func TestConnectUpdatesTheClient(t *testing.T) {
 				return
 			}
 			json.NewDecoder(r.Body).Decode(&got)
+			json.NewEncoder(w).Encode(got)
 		},
 	})
-	others, err := i.Connect(context.Background(), Endpoint{URL: "http://conveyarr:8585"})
-	if err != nil || others == nil || len(others) != 0 || calls != 2 {
-		t.Fatalf("others %v, %d calls, %v", others, calls, err)
+	i.ClientID = 7
+	result, err := i.Connect(context.Background(), Endpoint{URL: "http://conveyarr:8585"}, "")
+	if err != nil || result.ID != 7 || result.Warning != "attention" || result.Others == nil || len(result.Others) != 0 || calls != 2 {
+		t.Fatalf("others %v, %d calls, %v", result.Others, calls, err)
 	}
 	f := fields(got)
 	if got["priority"] != 4.0 || got["removeCompletedDownloads"] != false || f["tvImportedCategory"] != "mine" {
@@ -145,12 +151,12 @@ func TestConnectReportsARefusal(t *testing.T) {
 			fmt.Fprint(w, `[{"propertyName":"Host","errorMessage":"Unable to connect","severity":"error"}]`)
 		},
 	})
-	_, err := i.Connect(context.Background(), Endpoint{URL: "http://nowhere:1", Password: "s3cret"})
+	_, err := i.Connect(context.Background(), Endpoint{URL: "http://nowhere:1", Password: "s3cret"}, "")
 	if err == nil || !strings.Contains(err.Error(), "Unable to connect") || strings.Contains(err.Error(), "s3cret") {
 		t.Errorf("got %v", err)
 	}
 	for _, bad := range []string{"", "conveyarr:8585", "ftp://x", "http://"} {
-		if _, err := i.Connect(context.Background(), Endpoint{URL: bad}); err == nil {
+		if _, err := i.Connect(context.Background(), Endpoint{URL: bad}, ""); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
@@ -295,5 +301,66 @@ func TestSeasonHistory(t *testing.T) {
 				t.Errorf("got %v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestConnectLeavesNamesakesAlone(t *testing.T) {
+	for _, kind := range []string{Radarr, Sonarr, Prowlarr} {
+		for _, impl := range []string{"Transmission", "QBittorrent"} {
+			t.Run(kind+"/"+impl, func(t *testing.T) {
+				path := "/base/api/v3/downloadclient"
+				if kind == Prowlarr {
+					path = "/base/api/v1/downloadclient"
+				}
+				i := serve(t, kind, map[string]http.HandlerFunc{
+					"GET " + path: body(fmt.Sprintf(`[{"id":7,"name":"Conveyarr","implementation":%q,"enable":true,"protocol":"torrent","fields":[{"name":"host","value":"other"}]}]`, impl)),
+				})
+				if _, err := i.Connect(t.Context(), Endpoint{URL: "http://conveyarr:8585"}, ""); err == nil || !strings.Contains(err.Error(), "enomme") {
+					t.Errorf("namesake: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestConnectionNeedsProof(t *testing.T) {
+	for _, reply := range []string{`{}`, `{"version":"5.0"}`, `{"appName":"Radarr","version":"?"}`} {
+		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/system/status": body(reply)})
+		if _, err := i.Test(t.Context()); err == nil {
+			t.Errorf("accepted status %s", reply)
+		}
+	}
+	for _, reply := range []string{`<html>`, `{}`, `{"id":42,"implementation":"QBittorrent","name":"Conveyarr","enable":true,"protocol":"torrent","fields":[]}`} {
+		i := serve(t, Radarr, map[string]http.HandlerFunc{
+			"GET /base/api/v3/downloadclient":        body(`[]`),
+			"GET /base/api/v3/downloadclient/schema": body(schema),
+			"POST /base/api/v3/downloadclient":       body(reply),
+		})
+		if _, err := i.Connect(t.Context(), Endpoint{URL: "http://conveyarr:8585"}, ""); err == nil {
+			t.Errorf("accepted write %s", reply)
+		}
+	}
+}
+
+func TestClientStatus(t *testing.T) {
+	ep := Endpoint{URL: "https://[2001:db8::1]:9443/base", Username: "conveyarr"}
+	client := `[{"id":7,"name":"Conveyarr","implementation":"QBittorrent","enable":true,"protocol":"torrent","fields":[
+		{"name":"host","value":"[2001:db8::1]"},{"name":"port","value":9443},{"name":"urlBase","value":"/base"},
+		{"name":"useSsl","value":true},{"name":"username","value":"conveyarr"},{"name":"movieCategory","value":"films"}]}]`
+	for _, change := range []string{"", "films", "[2001:db8::1]", "9443", "/base", "useSsl", "enable"} {
+		value := client
+		if change != "" {
+			value = strings.Replace(client, change, "0", 1)
+		}
+		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/downloadclient": body(value)})
+		i.ClientID = 7
+		configured, connected, err := i.ClientStatus(t.Context(), ep)
+		if err != nil || !configured || connected != (change == "") {
+			t.Errorf("%s: configured %v, connected %v, err %v", change, configured, connected, err)
+		}
+		i.ClientID = 8
+		if _, _, err := i.ClientStatus(t.Context(), ep); err == nil {
+			t.Error("wrong client ID accepted")
+		}
 	}
 }

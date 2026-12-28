@@ -129,3 +129,102 @@ func TestExpiredResult(t *testing.T) {
 		t.Errorf("got %d, want 410", w.Code)
 	}
 }
+
+func appServer(t *testing.T) *Server {
+	t.Helper()
+	root := t.TempDir()
+	db, err := store.Open(filepath.Join(root, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	cfg, err := engine.LoadConfig(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.New(db, cfg, nil, nil, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Server{Engine: e, DB: db}
+}
+
+func TestApplicationSettings(t *testing.T) {
+	s := appServer(t)
+	var client json.RawMessage
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /radarr/api/v3/system/status":
+			fmt.Fprint(w, `{"appName":"Radarr","version":"7.1"}`)
+		case "GET /radarr/api/v3/downloadclient":
+			if client == nil {
+				fmt.Fprint(w, "[]")
+			} else {
+				fmt.Fprintf(w, "[%s]", client)
+			}
+		case "GET /radarr/api/v3/downloadclient/schema":
+			fmt.Fprint(w, `[{"implementation":"QBittorrent","protocol":"torrent","fields":[{"name":"host"},{"name":"port"},{"name":"urlBase"},{"name":"useSsl"},{"name":"username"},{"name":"movieCategory"}]}]`)
+		case "POST /radarr/api/v3/downloadclient", "PUT /radarr/api/v3/downloadclient/8":
+			var c map[string]any
+			json.NewDecoder(r.Body).Decode(&c)
+			c["id"] = 8
+			client, _ = json.Marshal(c)
+			w.Write(client)
+		case "GET /radarr/api/v3/filesystem":
+			fmt.Fprint(w, `{"files":[]}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer app.Close()
+	call := func(handler http.HandlerFunc, id, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		req.SetPathValue("id", id)
+		resp := httptest.NewRecorder()
+		handler(resp, req)
+		if resp.Code != want {
+			t.Fatalf("got %d %s, want %d", resp.Code, resp.Body, want)
+		}
+		return resp.Body.String()
+	}
+	save := func(id, category, base string, want int) {
+		t.Helper()
+		call(s.apiSaveArr, id, fmt.Sprintf(`{"id":%q,"kind":"radarr","name":"Radarr","url":%q,"apiKey":"test","category":%q}`, id, app.URL+base, category), want)
+	}
+	save("", "movies", "/radarr/", 200)
+	id := s.Engine.Config.Get().Arrs[0].ID
+	save("", "movies2", "/radarr", 400)
+	status := func(connected bool) {
+		t.Helper()
+		got := call(s.apiArrStatus, id, "", 200)
+		if !strings.Contains(got, fmt.Sprintf(`"connected":%v`, connected)) || !strings.Contains(got, `"configured":true`) {
+			t.Errorf("status: %s", got)
+		}
+	}
+	conn := `{"publicURL":"https://[2001:db8::1]:9443/base"}`
+	call(s.apiArrConnect, id, conn, 200)
+	status(true)
+	save(id, "new", "/radarr", 200)
+	status(false)
+	call(s.apiArrConnect, id, conn, 200)
+	status(true)
+	if !strings.Contains(string(client), "[2001:db8::1]") || s.Engine.Config.Get().Arrs[0].ClientID != 8 {
+		t.Errorf("client: %s", client)
+	}
+}
+
+func TestAppURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"HTTP://Radarr:80/base/":                  "http://radarr/base",
+		"https://[2001:DB8::1]:443/base/../other": "https://[2001:db8::1]/other",
+		"https://server:8080/Base/":               "https://server:8080/Base",
+		"radarr:7878":                             "http://radarr:7878",
+		"radarr:7878?test=1":                      "",
+	} {
+		if got := appURL(raw); got != want {
+			t.Errorf("%s: got %q", raw, got)
+		}
+	}
+}

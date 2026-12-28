@@ -33,6 +33,7 @@ type Instance struct {
 	URL      string `json:"url"`
 	APIKey   string `json:"apiKey"`
 	Category string `json:"category"`
+	ClientID int    `json:"clientId,omitempty"`
 }
 
 // Imports reports whether the application imports files (Prowlarr does not).
@@ -175,6 +176,13 @@ func (i Instance) Test(ctx context.Context) (string, error) {
 	if s.AppName != "" && !strings.EqualFold(s.AppName, i.Kind) {
 		return "", fmt.Errorf("cette adresse est celle de %s, pas de %s", s.AppName, i.Kind)
 	}
+	major, minor, _ := strings.Cut(s.Version, ".")
+	minor, _, _ = strings.Cut(minor, ".")
+	_, majorErr := strconv.ParseUint(major, 10, 32)
+	_, minorErr := strconv.ParseUint(minor, 10, 32)
+	if s.AppName == "" || majorErr != nil || minorErr != nil {
+		return "", fmt.Errorf("%s : nom ou version de l’application manquant ou invalide", i.Name)
+	}
 	return s.Version, nil
 }
 
@@ -205,38 +213,125 @@ type Endpoint struct {
 	Password string
 }
 
-// Connect creates or updates the Conveyarr download client in the application.
-// The application tests the connection before it saves. Connect returns the
-// names of the other enabled torrent clients.
-func (i Instance) Connect(ctx context.Context, ep Endpoint) (others []string, err error) {
+func (ep Endpoint) fields(category string) (map[string]any, error) {
 	u, err := url.Parse(ep.URL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(ep.URL, "?#") || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("adresse de Conveyarr invalide, exemple : http://conveyarr:8585")
+	}
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 	port := u.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
-	portN, _ := strconv.Atoi(port)
-
-	var existing []map[string]any
-	if err := i.do(ctx, "GET", "/downloadclient", nil, nil, &existing); err != nil {
-		return nil, err
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return nil, errors.New("port de Conveyarr invalide")
 	}
-	var target map[string]any
-	others = []string{}
-	for _, c := range existing {
-		if c["name"] == ClientName {
+	return map[string]any{
+		"host": host, "port": float64(n), "useSsl": u.Scheme == "https",
+		"urlBase": strings.Trim(u.Path, "/"), "apiKey": "",
+		"username": ep.Username, "password": ep.Password,
+		"category": category, "movieCategory": category, "tvCategory": category,
+	}, nil
+}
+
+// Keep fields specific to each application and the user's other settings.
+type downloadClient map[string]any
+
+func (c downloadClient) id() int {
+	id, _ := c["id"].(float64)
+	return int(id)
+}
+
+func (c downloadClient) fields() map[string]map[string]any {
+	out := map[string]map[string]any{}
+	fields, _ := c["fields"].([]any)
+	for _, f := range fields {
+		m, _ := f.(map[string]any)
+		if name, ok := m["name"].(string); ok {
+			out[name] = m
+		}
+	}
+	return out
+}
+
+func (c downloadClient) matches(ep Endpoint, i Instance) bool {
+	want, err := ep.fields(i.Category)
+	if err != nil {
+		return false
+	}
+	got := c.fields()
+	category := map[string]string{Radarr: "movieCategory", Sonarr: "tvCategory", Prowlarr: "category"}[i.Kind]
+	for _, key := range []string{"host", "port", "useSsl", "username", category} {
+		if got[key]["value"] != want[key] {
+			return false
+		}
+	}
+	base, _ := got["urlBase"]["value"].(string)
+	return strings.Trim(base, "/") == want["urlBase"]
+}
+
+func (i Instance) client(ctx context.Context, previous Endpoint) (downloadClient, []string, error) {
+	var clients []downloadClient
+	if err := i.do(ctx, "GET", "/downloadclient", nil, nil, &clients); err != nil {
+		return nil, nil, err
+	}
+	if clients == nil {
+		return nil, nil, errors.New("liste des clients illisible")
+	}
+	var target downloadClient
+	others := []string{}
+	for _, c := range clients {
+		name, _ := c["name"].(string)
+		if strings.EqualFold(name, ClientName) {
+			// Older installations only recorded the address, not the client ID.
+			ours := i.ClientID == c.id()
+			if i.ClientID == 0 {
+				ours = c.matches(previous, i)
+			}
+			if !ours || target != nil || name != ClientName || c.id() <= 0 || c["implementation"] != "QBittorrent" || c["protocol"] != "torrent" {
+				return nil, nil, fmt.Errorf("un autre client s’appelle Conveyarr dans %s. Renomme-le puis réessaie", i.Name)
+			}
 			target = c
 		} else if c["enable"] == true && c["protocol"] == "torrent" {
-			name, _ := c["name"].(string)
 			others = append(others, name)
 		}
 	}
+	return target, others, nil
+}
+
+// ClientStatus compares the stored client with the requested configuration.
+func (i Instance) ClientStatus(ctx context.Context, ep Endpoint) (configured, connected bool, err error) {
+	c, _, err := i.client(ctx, ep)
+	return c != nil, c["enable"] == true && c.matches(ep, i), err
+}
+
+type Connection struct {
+	ID      int
+	Others  []string
+	Warning string
+}
+
+// Connect creates or updates the Conveyarr client and checks the saved resource.
+func (i Instance) Connect(ctx context.Context, ep Endpoint, previousURL string) (Connection, error) {
+	var result Connection
+	set, err := ep.fields(i.Category)
+	if err != nil {
+		return result, err
+	}
+	target, others, err := i.client(ctx, Endpoint{URL: previousURL, Username: ep.Username})
+	if err != nil {
+		return result, err
+	}
+	result.Others = others
+	method, path := "POST", "/downloadclient"
 	if target == nil {
-		var schemas []map[string]any
+		var schemas []downloadClient
 		if err := i.do(ctx, "GET", "/downloadclient/schema", nil, nil, &schemas); err != nil {
-			return nil, err
+			return result, err
 		}
 		for _, s := range schemas {
 			if s["implementation"] == "QBittorrent" {
@@ -244,58 +339,36 @@ func (i Instance) Connect(ctx context.Context, ep Endpoint) (others []string, er
 			}
 		}
 		if target == nil {
-			return nil, fmt.Errorf("%s ne propose pas de client qBittorrent", i.Name)
+			return result, fmt.Errorf("%s ne propose pas de client qBittorrent", i.Name)
 		}
 		target["name"] = ClientName
 		target["priority"] = 1
 		target["removeCompletedDownloads"] = true
 		target["removeFailedDownloads"] = true
+	} else {
+		method, path = "PUT", "/downloadclient/"+strconv.Itoa(target.id())
 	}
 	target["enable"] = true
-	set := map[string]any{
-		"host": u.Hostname(), "port": portN, "useSsl": u.Scheme == "https",
-		"urlBase": strings.Trim(u.Path, "/"), "apiKey": "",
-		"username": ep.Username, "password": ep.Password,
-		"category": i.Category, "movieCategory": i.Category, "tvCategory": i.Category,
-	}
-	fields, _ := target["fields"].([]any)
-	for _, f := range fields {
-		if m, ok := f.(map[string]any); ok {
-			if name, _ := m["name"].(string); name != "" {
-				if v, ok := set[name]; ok {
-					m["value"] = v
-				}
-			}
+	for name, field := range target.fields() {
+		if v, ok := set[name]; ok {
+			field["value"] = v
 		}
 	}
-
-	method, path := "POST", "/downloadclient"
-	if id, ok := target["id"].(float64); ok && id > 0 {
-		method, path = "PUT", "/downloadclient/"+strconv.Itoa(int(id))
-	}
-	err = i.do(ctx, method, path, nil, target, nil)
+	var saved downloadClient
+	err = i.do(ctx, method, path, nil, target, &saved)
 	var v ValidationError
 	if errors.As(err, &v) && v.onlyWarnings() {
-		err = i.do(ctx, method, path, url.Values{"forceSave": {"true"}}, target, nil)
+		result.Warning = v.Error()
+		err = i.do(ctx, method, path, url.Values{"forceSave": {"true"}}, target, &saved)
 	}
-	return others, err
-}
-
-// Connected reports whether the application has an enabled Conveyarr client.
-func (i Instance) Connected(ctx context.Context) (bool, error) {
-	var existing []struct {
-		Name   string `json:"name"`
-		Enable bool   `json:"enable"`
+	if err != nil {
+		return result, err
 	}
-	if err := i.do(ctx, "GET", "/downloadclient", nil, nil, &existing); err != nil {
-		return false, err
+	if saved.id() <= 0 || method == "PUT" && saved.id() != target.id() || saved["name"] != ClientName || saved["implementation"] != "QBittorrent" || saved["protocol"] != "torrent" || saved["enable"] != true || !saved.matches(ep, i) {
+		return result, errors.New("vérifie le client dans l’application, les réglages demandés ne sont pas confirmés")
 	}
-	for _, c := range existing {
-		if c.Name == ClientName && c.Enable {
-			return true, nil
-		}
-	}
-	return false, nil
+	result.ID = saved.id()
+	return result, nil
 }
 
 // Refresh makes the application look at its download clients now instead of at
