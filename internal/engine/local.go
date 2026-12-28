@@ -157,7 +157,12 @@ func (e *Engine) start(r ref, set Settings) {
 		e.mu.Unlock()
 		return
 	}
-	err := e.preparePart(r.it)
+	err := e.checkPart(r.it)
+	if os.IsNotExist(err) { // restored configuration without the downloads
+		if err = e.reservePart(r.it); err == nil {
+			err = e.save(r.it)
+		}
+	}
 	dir, rel, source := e.partDir(r.it), r.f.Path, r.f.SourceID
 	path, url, size := e.partPath(r.it, r.f), r.f.url, r.f.Size
 	e.mu.Unlock()
@@ -263,45 +268,40 @@ func (e *Engine) finalize(it *Item) {
 	it.diskMu.Lock()
 	defer it.diskMu.Unlock()
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.items[it.Hash] != it || it.Phase != Local {
+		e.mu.Unlock()
 		return
 	}
-	defer func() { it.busy = false }()
-	if err := e.publish(it); err != nil {
+	err := e.publish(it)
+	it.busy = false
+	if err != nil {
 		if cleanErr := it.cleanStage(); cleanErr != nil {
 			slog.Warn("copie interrompue conservée", "err", cleanErr)
 		}
 		it.setFailed(FailLocal, "publication impossible : "+err.Error())
 		slog.Error("publication impossible", "nom", it.Name, "err", err)
 		e.save(it)
+		e.mu.Unlock()
 		return
 	}
 	it.Stage, it.Phase, it.DoneAt, it.notice = "", Done, time.Now(), ""
 	if err := e.save(it); err != nil {
 		// The saved reservation identifies the published directory on restart.
 		it.setFailed(FailLocal, "publication à vérifier : "+err.Error())
+		e.mu.Unlock()
 		return
 	}
 	total, _ := it.size()
 	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
 	kick(e.kickArr)
-	src := e.partDir(it)
 	e.mu.Unlock()
-	defer e.mu.Lock()
+
 	if err := syncDir(it.SavePath); err != nil {
 		slog.Warn("synchronisation impossible, source conservée", "err", err)
 		return
 	}
-	for _, f := range it.Files {
-		if !f.Skip {
-			if err := removeFile(src, f.Path, f.SourceID); err != nil {
-				slog.Warn("source conservée après publication", "err", err)
-			}
-		}
-	}
-	if err := removeEmpty(src); err != nil {
-		slog.Warn("dossier source conservé", "err", err)
+	if err := it.cleanFolder(e.partDir(it), it.PartID, true); err != nil {
+		slog.Warn("source conservée après publication", "err", err)
 	}
 }
 
@@ -311,6 +311,9 @@ func (e *Engine) publish(it *Item) error {
 		return nil
 	}
 	if err := it.cleanStage(); err != nil {
+		return err
+	}
+	if err := e.checkPart(it); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err := e.addCategory(it.Category); err != nil {

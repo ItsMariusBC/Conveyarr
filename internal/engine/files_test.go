@@ -101,6 +101,7 @@ func readyItem(t *testing.T, e *Engine) *Item {
 	it := &Item{Hash: strings.Repeat("a", 40), Name: "Film.mkv", Phase: Local, Files: []*File{f}, busy: true}
 	e.items[it.Hash] = it
 	writeFile(t, e.partPath(it, f), "data")
+	it.PartID = fileIDForTest(t, e.partDir(it))
 	e.fileComplete(it, f)
 	return it
 }
@@ -704,4 +705,26 @@ func TestPublishSucceedsWhenSourceCleanupFails(t *testing.T) {
 		t.Fatal(it.Error)
 	}
 	checkFile(t, filepath.Join(it.SavePath, it.Folder, it.Files[0].Path), "data")
+}
+
+func TestPublishChecksWorkingDirectory(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	dir := e.partDir(it)
+	it.PartID = fileIDForTest(t, dir)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	f := it.Files[0]
+	if err := os.MkdirAll(filepath.Dir(e.partPath(it, f)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir+".old", f.Path), e.partPath(it, f)); err != nil {
+		t.Fatal(err)
+	}
+	e.finalize(it)
+	if it.Phase == Done {
+		t.Error("used an unreserved folder")
+	}
+	checkFile(t, e.partPath(it, f), "data")
 }

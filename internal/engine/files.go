@@ -242,16 +242,9 @@ func (e *Engine) reservePart(it *Item) error {
 	return nil
 }
 
-// A restored configuration may have no working directory on this volume.
-func (e *Engine) preparePart(it *Item) error {
+func (e *Engine) checkPart(it *Item) error {
 	dir := e.partDir(it)
 	st, err := localStat(filepath.Dir(dir), filepath.Base(dir))
-	if os.IsNotExist(err) {
-		if err := e.reservePart(it); err != nil {
-			return err
-		}
-		return e.save(it)
-	}
 	if err != nil {
 		return err
 	}
@@ -460,6 +453,10 @@ func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
 // Only publish paths created for this plan, even if the directory changed
 // while a copy was in progress.
 func (it *Item) checkStage(dir string) error {
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || fileID(st) != it.FolderID {
+		return fmt.Errorf("dossier temporaire remplacé : %s", dir)
+	}
 	expected := make(map[string]bool)
 	for _, f := range it.Files {
 		if f.Skip {
