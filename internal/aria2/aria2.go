@@ -322,7 +322,7 @@ func (c *Client) Add(ctx context.Context, url, dir, out string, t Tuning) (strin
 		"max-connection-per-server": strconv.Itoa(t.Connections),
 		"min-split-size":            strconv.Itoa(t.MinSplitMB) + "M",
 		"file-allocation":           c.alloc,
-		"continue":                  "true",
+		"continue":                  "false", // only resume from the control file
 		"allow-overwrite":           "true",
 		"auto-file-renaming":        "false",
 		"always-resume":             "false",

@@ -571,7 +571,7 @@ func TestCategoryDirectoriesStayDistinct(t *testing.T) {
 
 func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 	long := strings.Repeat("x", 226)
-	names := []string{"a", "a/file", "b/file", "B", "a.aria2", "b/file.aria2", "c.aria2/item", "c", "Café.mkv", "Cafe\u0301.mkv", strings.Repeat("dir/", 300) + "long.mkv"}
+	names := []string{"a", "a/file", "b/file", "B", "a.aria2", "b/file.aria2", "b/file.aria2__temp", "c.aria2/item", "d", "d.aria2__temp/sub", "c", "Café.mkv", "Cafe\u0301.mkv", strings.Repeat("dir/", 300) + "long.mkv"}
 	for i := range 30 {
 		names = append(names, long+string(rune('一'+i))+".mkv")
 	}
@@ -590,7 +590,7 @@ func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 			t.Error(err)
 			continue
 		}
-		for _, path := range []string{name, name + ".aria2"} {
+		for _, path := range []string{name, name + ".aria2", name + ".aria2__temp"} {
 			file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL, 0o600)
 			if err != nil {
 				t.Error(err)
@@ -840,5 +840,36 @@ func TestAccentsStayReadable(t *testing.T) {
 	alone := planFiles([]debridlink.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, nil, false)
 	if alone[0].Path != "Ame\u0301lie.mkv" {
 		t.Errorf("renamed without a reason: %s", alone[0].Path)
+	}
+}
+
+func TestPartialProgressNeedsControl(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	f := it.Files[0]
+	file := e.partPath(it, f)
+	e.checkPartial(it)
+	if !f.Done || f.Completed != 4 {
+		t.Fatal("lost a verified file")
+	}
+	f.Done, f.SourceID = false, partial
+	e.checkPartial(it)
+	if f.Completed != 0 {
+		t.Fatal("trusted a partial without its control file")
+	}
+	writeFile(t, file+".aria2", "control")
+	f.Completed = 4
+	writeFile(t, file, "x")
+	e.checkPartial(it)
+	if f.Completed != 0 {
+		t.Fatal("trusted progress after truncation")
+	}
+}
+
+func TestTemporaryControlIsReserved(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "film.aria2__temp"), "mine")
+	if prepareFile(dir, "film", false) == nil {
+		t.Fatal("aria2 could overwrite the existing temporary file")
 	}
 }
