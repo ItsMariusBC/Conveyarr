@@ -1,0 +1,176 @@
+# CI de Conveyarr.
+#
+#   .github/workflows/ci.yml   déclencheurs, jobs et ordre des étapes
+#   .github/scripts/*.sh       ce que lancent les jobs, utilisable aussi à la main
+#
+# Étapes, dans l'ordre (`needs`) : lint et scans, puis image et tests du serveur, puis essai de l'image,
+# puis release. Un job en échec arrête la suite.
+#
+# Un tag comme v1.2.3 publie la version. L'archive construite par image:build est celle qui est essayée,
+# analysée, puis envoyée sur ghcr.io : rien n'est reconstruit entre les tests et la publication.
+#
+# Actions épinglées par commit, images d'outils par empreinte (dans les scripts).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Un nouveau commit annule la CI en cours de sa pull request, jamais une publication.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # --- lint ------------------------------------------------------------------------------------------
+
+  ci-lint:
+    name: ci:lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Historique complet : un tag doit désigner un commit de main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: .github/scripts/lint.sh
+      - id: version
+        run: .github/scripts/version.sh | tee -a "$GITHUB_OUTPUT"
+
+  server-lint:
+    name: server:lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: .github/scripts/server.sh lint
+
+  web-lint:
+    name: web:lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 24, cache: npm, cache-dependency-path: web/package-lock.json}
+      - run: npm ci --no-audit --no-fund && npm run typecheck
+        working-directory: web
+
+  # --- scans -----------------------------------------------------------------------------------------
+
+  scan-secrets:
+    name: scan:secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Historique complet : un secret retiré par un commit suivant reste lisible.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: .github/scripts/scan.sh secrets
+
+  scan-dependencies:
+    name: scan:dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: .github/scripts/scan.sh vulnerabilities
+      - run: .github/scripts/scan.sh licenses
+        if: ${{ !cancelled() }}
+
+  # --- image et tests --------------------------------------------------------------------------------
+
+  image-build:
+    name: image:build
+    needs: [ci-lint, server-lint, web-lint, scan-secrets, scan-dependencies]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with: {platforms: arm64}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: .github/scripts/image.sh build "$VERSION"
+        env:
+          VERSION: ${{ needs.ci-lint.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: image, path: bin/image.tar, compression-level: 0, retention-days: 7}
+
+  server-test:
+    name: server:test
+    needs: [ci-lint, server-lint, web-lint, scan-secrets, scan-dependencies]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: sudo apt-get update -qq && sudo apt-get install -qq -y aria2 > /dev/null
+      - run: .github/scripts/server.sh test
+
+  # Sur un processeur de chaque type, sans émulation.
+  image-test:
+    name: image:test (${{ matrix.arch }})
+    needs: image-build
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: image, path: bin}
+      - run: .github/scripts/image.sh test ${{ matrix.arch }}
+      - run: .github/scripts/scan.sh image
+        if: ${{ !cancelled() }}
+
+  # --- release ---------------------------------------------------------------------------------------
+
+  release:
+    name: release
+    needs: [server-test, image-test]
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Une publication à la fois, dans l'ordre, jamais interrompue.
+    concurrency:
+      group: release
+      queue: max
+    permissions:
+      contents: write # crée la version
+      packages: write # publie l'image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: image, path: bin}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: .github/scripts/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

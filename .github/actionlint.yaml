@@ -1,0 +1,4 @@
+# `queue` est documenté par GitHub mais inconnu d'actionlint 1.7.12.
+paths:
+  .github/workflows/ci.yml:
+    ignore: ['unexpected key "queue" for "concurrency" section']
