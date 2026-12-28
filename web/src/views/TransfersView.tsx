@@ -1,0 +1,253 @@
+import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { api, message, type AppRef, type State, type Transfer, type TransferFile } from '../api'
+import { Belt, eta } from '../Belt'
+import { bytes, count, percent, speed } from '../format'
+import { Button, Check, cx, Dialog, Empty, IconButton, Name, Note, Page, useToast } from '../ui'
+
+const filters = [
+  { id: 'all', label: 'Tous', match: () => true },
+  { id: 'active', label: 'En cours', match: (t: Transfer) => ['pending', 'remote', 'local'].includes(t.phase) },
+  { id: 'done', label: 'À importer', match: (t: Transfer) => t.phase === 'done' },
+  { id: 'failed', label: 'En échec', match: (t: Transfer) => t.phase === 'failed' },
+] as const
+
+export function TransfersView({ state, refresh, onAdd }: { state: State; refresh: () => Promise<void>; onAdd: () => void }) {
+  const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
+  const [deleting, setDeleting] = useState<Transfer>()
+  const toast = useToast()
+  const { items, apps } = state
+  const shown = items.filter(filters.find((f) => f.id === filter)!.match)
+  const importers = apps.filter((a) => a.kind !== 'prowlarr')
+
+  const act = async (t: Transfer, action: string) => {
+    try {
+      await api('POST', `/items/${t.hash}/${action}`)
+      await refresh()
+    } catch (e) {
+      toast(message(e), 'bad')
+    }
+  }
+
+  return (
+    <Page title="Transferts" aside={<Summary state={state} />}>
+      <Warnings state={state} />
+      {(!state.hasKey || importers.length === 0) && <FirstSteps state={state} />}
+
+      {items.length > 0 && (
+        <div role="group" aria-label="Filtrer les transferts" className="mb-3 flex flex-wrap gap-1">
+          {filters.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={filter === f.id}
+              onClick={() => setFilter(f.id)}
+              className={cx('min-h-9 rounded-md px-2.5 text-sm sm:px-3 font-medium transition-colors', filter === f.id ? 'bg-strong text-on-strong' : 'text-muted hover:text-ink')}
+            >
+              {f.label} <span className="tabular-nums opacity-75">{items.filter(f.match).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {shown.length > 0 ? (
+        <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+          {shown.map((t) => (
+            <Row key={t.hash} transfer={t} app={importers.find((a) => a.category === t.category)} act={(a) => act(t, a)} onDelete={() => setDeleting(t)} />
+          ))}
+        </ul>
+      ) : items.length > 0 ? (
+        <Empty title="Rien dans cette liste" />
+      ) : state.hasKey && importers.length > 0 ? (
+        <Empty title="Aucun transfert en cours">
+          <p>Radarr et Sonarr enverront leurs torrents ici. Tu peux aussi en ajouter un toi-même.</p>
+          <Button onClick={onAdd} className="mt-4">
+            Ajouter un torrent
+          </Button>
+        </Empty>
+      ) : null}
+
+      {deleting && <DeleteDialog transfer={deleting} onClose={() => setDeleting(undefined)} refresh={refresh} />}
+    </Page>
+  )
+}
+
+function Summary({ state }: { state: State }) {
+  const rate = state.items.reduce((n, i) => n + i.speed, 0)
+  const l = state.account?.limits
+  const facts: [string, ReactNode][] = [['Vitesse', rate > 0 ? <span className="text-move-ink">{speed(rate)}</span> : 'à l’arrêt']]
+  if (l?.dayCount) facts.push(['Torrents du jour', `${l.dayCount.current} sur ${l.dayCount.value}`])
+  if (l?.daySize) facts.push(['Volume du jour', `${bytes(l.daySize.current)} sur ${bytes(l.daySize.value)}`])
+  if (state.status.diskTotal > 0) facts.push(['Disque libre', bytes(state.status.diskFree)])
+  return (
+    <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      {facts.map(([k, v]) => (
+        <div key={k}>
+          <dt className="text-muted">{k}</dt>
+          <dd className="font-semibold tabular-nums">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+function Warnings({ state }: { state: State }) {
+  const { status, account, hasKey } = state
+  const list: string[] = []
+  if (!status.ariaReady) list.push('aria2 ne répond pas : les téléchargements vers ton serveur sont arrêtés.')
+  if (hasKey && account && !account.ok && account.error) list.push(`Compte Debrid-Link : ${account.error}`)
+  else if (hasKey && status.debridError) list.push(status.debridError)
+  if (status.diskTotal > 0 && status.diskFree < 5e9) list.push(`Il ne reste que ${bytes(status.diskFree)} sur le disque de téléchargement.`)
+  if (!list.length) return null
+  return (
+    <div className="mb-5 space-y-2">
+      {list.map((w) => (
+        <Note key={w} tone="bad">
+          {w}
+        </Note>
+      ))}
+    </div>
+  )
+}
+
+function FirstSteps({ state }: { state: State }) {
+  const steps = [
+    { done: state.hasKey, title: 'Enregistre ta clé Debrid-Link', text: 'Conveyarr ajoute les torrents sur ton compte et récupère les fichiers.' },
+    { done: state.apps.some((a) => a.kind !== 'prowlarr'), title: 'Connecte Radarr et Sonarr', text: 'Conveyarr se déclare lui-même comme client de téléchargement.' },
+    { done: state.apps.some((a) => a.kind === 'prowlarr'), title: 'Connecte Prowlarr', text: 'Facultatif : pour chercher et lancer des torrents depuis Conveyarr.' },
+  ]
+  return (
+    <section className="mb-6 rounded-lg border border-line bg-surface p-5 sm:p-6">
+      <h2 className="text-lg font-semibold">Mise en route</h2>
+      <ol className="mt-4 space-y-4">
+        {steps.map((s, i) => (
+          <li key={s.title} className="flex gap-3.5">
+            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-done text-white' : 'bg-belt')}>{s.done ? '✓' : i + 1}</span>
+            <div>
+              <p className={cx('font-medium', s.done && 'text-muted')}>
+                {s.title}
+                {s.done && <span className="sr-only"> (fait)</span>}
+              </p>
+              <p className="text-sm text-muted">{s.text}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <a href="#/reglages" className="mt-5 inline-flex min-h-10 items-center rounded-md bg-strong px-4 font-medium text-on-strong hover:opacity-88">
+        Ouvrir les réglages
+      </a>
+    </section>
+  )
+}
+
+function Row({ transfer: t, app, act, onDelete }: { transfer: Transfer; app?: AppRef; act: (a: string) => void; onDelete: () => void }) {
+  const [open, setOpen] = useState(false)
+  const files = t.files ?? []
+  const wanted = files.filter((f) => !f.skip)
+  const active = t.phase === 'remote' || t.phase === 'local' || t.phase === 'pending'
+  const facts = [t.size > 0 && bytes(t.size), wanted.length > 1 && count(wanted.length, 'fichier'), eta(t), t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
+  const reason = t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
+
+  return (
+    <li className="p-4 sm:px-5">
+      <div className="flex items-start gap-2">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} disabled={!files.length} className="group -m-1 flex min-w-0 flex-1 items-start gap-1.5 rounded p-1 text-left">
+          <ChevronRight size={18} aria-hidden="true" className={cx('mt-0.5 shrink-0 text-muted transition-transform', open && 'rotate-90', !files.length && 'opacity-0')} />
+          <span className="min-w-0">
+            <span className="block font-semibold [overflow-wrap:anywhere]"><Name>{t.name || t.hash}</Name></span>
+            <span className="block text-sm text-muted tabular-nums">{facts.join(' · ')}</span>
+          </span>
+        </button>
+        <div className="-my-1 flex shrink-0 max-sm:-mr-2">
+          {t.phase === 'failed' && (
+            <IconButton label="Réessayer" onClick={() => act('retry')}>
+              <RotateCcw size={18} />
+            </IconButton>
+          )}
+          {active && (
+            <>
+              <IconButton label="Mettre en tête de file" onClick={() => act('top')} className="max-sm:hidden">
+                <ArrowUpToLine size={18} />
+              </IconButton>
+              <IconButton label={t.paused ? 'Reprendre' : 'Mettre en pause'} onClick={() => act(t.paused ? 'resume' : 'pause')}>
+                {t.paused ? <Play size={18} /> : <Pause size={18} />}
+              </IconButton>
+            </>
+          )}
+          <IconButton label="Supprimer" onClick={onDelete}>
+            <Trash2 size={18} />
+          </IconButton>
+        </div>
+      </div>
+      <div className="mt-3 sm:pl-6">
+        <Belt transfer={t} app={app} />
+        {reason && <p className={cx('mt-2.5 text-sm text-pretty [overflow-wrap:anywhere]', t.phase === 'local' || t.phase === 'pending' || t.phase === 'remote' ? 'text-muted' : 'text-bad-ink')}>{reason}</p>}
+        {open && <Files files={files} transfer={t} />}
+      </div>
+    </li>
+  )
+}
+
+function Files({ files, transfer: t }: { files: TransferFile[]; transfer: Transfer }) {
+  const status = (f: TransferFile) => {
+    if (f.skip) return 'ignoré'
+    if (f.done) return 'téléchargé'
+    if (f.completed > 0) return percent(f.completed / f.size) + (f.speed > 0 ? ` · ${speed(f.speed)}` : '')
+    if (f.remote >= 100) return 'en attente'
+    return `Debrid-Link ${Math.floor(f.remote)} %`
+  }
+  return (
+    <div className="mt-4 text-sm">
+      <ul className="max-h-96 divide-y divide-line overflow-y-auto border-y border-line">
+        {files.map((f) => (
+          <li key={f.path} className={cx('flex flex-wrap justify-between gap-x-4 py-2', f.skip && 'text-muted')}>
+            <span className="min-w-0 flex-1 basis-60 [overflow-wrap:anywhere]"><Name>{f.path}</Name></span>
+            <span className="shrink-0 text-muted tabular-nums">
+              {bytes(f.size)} · {status(f)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-muted [overflow-wrap:anywhere]">
+        {t.phase === 'done' ? 'Dossier' : 'Dossier final'} : {t.contentPath}
+      </p>
+    </div>
+  )
+}
+
+function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; onClose: () => void; refresh: () => Promise<void> }) {
+  const [files, setFiles] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const toast = useToast()
+  const done = t.phase === 'done'
+  const remove = async () => {
+    setBusy(true)
+    try {
+      await api('DELETE', `/items/${t.hash}?files=${!done || files ? 1 : 0}`)
+      toast('Transfert supprimé')
+      onClose()
+      await refresh()
+    } catch (e) {
+      toast(message(e), 'bad')
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog title="Supprimer ce transfert ?" onClose={onClose}>
+      <p className="[overflow-wrap:anywhere]"><Name>{t.name || t.hash}</Name></p>
+      <div className="mt-4">
+        {done ? (
+          <Check label="Supprimer aussi les fichiers téléchargés" checked={files} onChange={setFiles} />
+        ) : (
+          <p className="text-sm text-muted">Les fichiers déjà commencés sont effacés.</p>
+        )}
+      </div>
+      <div className="mt-6 flex justify-end gap-2">
+        <Button onClick={onClose}>Annuler</Button>
+        <Button tone="danger" busy={busy} onClick={remove}>
+          Supprimer
+        </Button>
+      </div>
+    </Dialog>
+  )
+}

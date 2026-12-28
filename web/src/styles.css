@@ -1,0 +1,104 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/archivo/wdth.css';
+
+/* Steel and paper for everything that stands still. Orange only means "moving
+   right now", so that one glance tells what is going on. */
+:root {
+  color-scheme: light;
+  --bg: #eef1f3;
+  --surface: #ffffff;
+  --raised: #f6f8f9;
+  --line: #d6dce1;
+  --ink: #17212b;
+  --muted: #566573;
+  --belt: #dfe4e8;
+  --move: #e4611a;
+  --move-ink: #b0440c;
+  --done: #2f7d5b;
+  --done-ink: #22684a;
+  --bad: #c4313a;
+  --bad-ink: #a8242d;
+  --strong: #17212b;
+  --on-strong: #ffffff;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #10151a;
+  --surface: #181f26;
+  --raised: #1f2830;
+  --line: #2d3842;
+  --ink: #e8edf1;
+  --muted: #9aa8b4;
+  --belt: #2a343d;
+  --move: #f4772e;
+  --move-ink: #ff9a5c;
+  --done: #3f9a72;
+  --done-ink: #6fc79f;
+  --bad: #d9505a;
+  --bad-ink: #ff8f96;
+  --strong: #e8edf1;
+  --on-strong: #10151a;
+}
+
+@theme inline {
+  --font-sans: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-belt: var(--belt);
+  --color-move: var(--move);
+  --color-move-ink: var(--move-ink);
+  --color-done: var(--done);
+  --color-done-ink: var(--done-ink);
+  --color-bad: var(--bad);
+  --color-bad-ink: var(--bad-ink);
+  --color-strong: var(--strong);
+  --color-on-strong: var(--on-strong);
+}
+
+@layer base {
+  body {
+    @apply bg-bg text-ink text-[15px] leading-normal antialiased;
+  }
+  h1, h2, h3 {
+    font-stretch: 112%;
+    text-wrap: balance;
+  }
+  button, [role='button'], summary, select {
+    cursor: pointer;
+  }
+  :disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--move);
+    outline-offset: 2px;
+  }
+  dialog {
+    margin: auto;
+  }
+  dialog::backdrop {
+    background: rgb(10 15 20 / 0.55);
+  }
+}
+
+/* The belt: chevrons that travel along the part of the track in motion. */
+.belt-moving {
+  background-color: var(--move);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='10'%3E%3Cpath d='M0 0h5l4 5-4 5H0l4-5z' fill='%23fff' fill-opacity='.32'/%3E%3C/svg%3E");
+  background-size: 14px 10px;
+  animation: belt 0.7s linear infinite;
+}
+@keyframes belt {
+  to {
+    background-position-x: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .belt-moving {
+    animation: none;
+  }
+}

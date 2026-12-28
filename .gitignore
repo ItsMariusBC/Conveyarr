@@ -12,3 +12,6 @@
 .DS_Store
 .idea/
 .vscode/
+node_modules/
+/internal/server/dist/*
+!/internal/server/dist/.gitkeep

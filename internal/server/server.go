@@ -32,7 +32,9 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
-//go:embed web
+// dist is the interface built from the web folder (npm run build).
+//
+//go:embed all:dist
 var webFS embed.FS
 
 const (
@@ -74,10 +76,19 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.qbitRoutes(mux)
 	s.apiRoutes(mux)
-	web, _ := fs.Sub(webFS, "web")
+	web, _ := fs.Sub(webFS, "dist")
 	files := http.FileServerFS(web)
+	_, missing := fs.Stat(web, "index.html")
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
+		if missing != nil {
+			http.Error(w, "L'interface n'est pas compilée : lance « npm run build » dans le dossier web, puis recompile.", http.StatusNotFound)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // names contain a hash
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		files.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })

@@ -1,0 +1,25 @@
+import { useApi, type LogLine } from '../api'
+import { clock, day } from '../format'
+import { cx, Empty, Note, Page } from '../ui'
+
+export function LogsView() {
+  const { data, error } = useApi<LogLine[]>('/logs', 3000)
+  return (
+    <Page title="Journal">
+      {error && <Note tone="bad">{error}</Note>}
+      {data?.length === 0 && <Empty title="Journal vide" />}
+      {!!data?.length && (
+        <ol className="divide-y divide-line rounded-lg border border-line bg-surface text-sm">
+          {data.map((l, i) => (
+            <li key={data.length - i} className="flex gap-4 px-4 py-2 sm:px-5">
+              <time className="shrink-0 text-muted tabular-nums" title={day(l.time)}>
+                {clock(l.time)}
+              </time>
+              <span className={cx('min-w-0 [overflow-wrap:anywhere]', (l.level === 'error' || l.level === 'warn') && 'text-bad-ink', l.level === 'debug' && 'text-muted')}>{l.text}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Page>
+  )
+}

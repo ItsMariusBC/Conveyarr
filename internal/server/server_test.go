@@ -1,0 +1,256 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/server"
+	"github.com/ItsMariusBC/Conveyarr/internal/store"
+)
+
+const (
+	film   = "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Film.mkv"
+	hash   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	banned = "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=BANNED"
+)
+
+type rig struct {
+	*testing.T
+	url string
+	eng *engine.Engine
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	t.Parallel()
+	if _, err := exec.LookPath("aria2c"); err != nil {
+		t.Skip("aria2c is not installed")
+	}
+	src, dir := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(src, "Film.mkv"), make([]byte, 100_000), 0o666)
+	fake := httptest.NewServer(&fakedebrid.Server{Dir: src})
+	db, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := engine.LoadConfig(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Update(func(s *engine.Settings) error { s.DebridKey = "secret-debrid-key"; return nil })
+	root := filepath.Join(dir, "downloads")
+	os.Mkdir(root, 0o777)
+	ctx, cancel := context.WithCancel(context.Background())
+	aria, err := aria2.Spawn(ctx, "aria2c", dir, root, func() aria2.Tuning { return cfg.Get().Tuning() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.New(db, cfg, debridlink.New(fake.URL+"/api/v2", func() string { return cfg.Get().DebridKey }), aria, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Start(ctx)
+	s := &server.Server{Engine: eng, DB: db, Logs: server.NewLogs(slog.DiscardHandler), Version: "test"}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { srv.Close(); cancel(); eng.Wait(); db.Close(); fake.Close() })
+	return &rig{t, srv.URL, eng}
+}
+
+func client() *http.Client {
+	jar, _ := cookiejar.New(nil)
+	return &http.Client{Jar: jar}
+}
+
+// api calls the interface's API and returns the status and the raw answer.
+func (r *rig) api(c *http.Client, method, path string, body any) (int, string) {
+	r.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, r.url+"/api"+path, bytes.NewReader(raw))
+	req.Header.Set("X-Conveyarr", "1")
+	return r.do(c, req)
+}
+
+func (r *rig) do(c *http.Client, req *http.Request) (int, string) {
+	r.Helper()
+	res, err := c.Do(req)
+	if err != nil {
+		r.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(out)
+}
+
+func (r *rig) form(c *http.Client, path string, v url.Values) (int, string) {
+	r.Helper()
+	req, _ := http.NewRequest("POST", r.url+"/api/v2/"+path, strings.NewReader(v.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return r.do(c, req)
+}
+
+func (r *rig) want(what string, code int, body string, wantCode int, wantBody string) {
+	r.Helper()
+	if code != wantCode || !strings.Contains(body, wantBody) {
+		r.Errorf("%s: got %d %s, want %d %q", what, code, body, wantCode, wantBody)
+	}
+}
+
+func TestAccount(t *testing.T) {
+	r := newRig(t)
+	c, other := client(), client()
+	code, body := r.api(c, "GET", "/state", nil)
+	r.want("state without session", code, body, 401, "")
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "short"})
+	r.want("short password", code, body, 400, "8 caractères")
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	r.want("setup", code, body, 200, "")
+	code, body = r.api(other, "POST", "/setup", map[string]string{"username": "evil", "password": "long enough"})
+	r.want("second setup", code, body, 400, "existe déjà")
+
+	req, _ := http.NewRequest("POST", r.url+"/api/items/"+hash+"/pause", nil) // no custom header
+	code, body = r.do(c, req)
+	r.want("cross-site request", code, body, 403, "")
+
+	r.api(other, "POST", "/login", map[string]string{"username": "me", "password": "long enough"})
+	code, body = r.api(other, "GET", "/state", nil)
+	r.want("other device", code, body, 200, "items")
+	code, body = r.api(c, "POST", "/password", map[string]string{"username": "me", "current": "wrong", "password": "another one"})
+	r.want("wrong current password", code, body, 400, "incorrect")
+	code, body = r.api(c, "POST", "/password", map[string]string{"username": "me", "current": "long enough", "password": "another one"})
+	r.want("password change", code, body, 200, "")
+	code, _ = r.api(other, "GET", "/state", nil)
+	r.want("other device after change", code, "", 401, "")
+	code, _ = r.api(c, "GET", "/state", nil)
+	r.want("this device after change", code, "", 200, "")
+}
+
+func TestLoginThrottling(t *testing.T) {
+	r := newRig(t)
+	good := map[string]string{"username": "me", "password": "long enough"}
+	r.api(client(), "POST", "/setup", good)
+	for range 10 {
+		r.api(client(), "POST", "/login", map[string]string{"username": "me", "password": "nope"})
+	}
+	code, body := r.api(client(), "POST", "/login", good)
+	r.want("after 10 failures", code, body, 429, "")
+}
+
+func TestQbittorrent(t *testing.T) {
+	r := newRig(t)
+	set := r.eng.Config.Get()
+	c := client()
+	code, _ := r.form(c, "torrents/info", nil)
+	r.want("without session", code, "", 403, "")
+	code, body := r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {"nope"}})
+	r.want("bad login", code, body, 200, "Fails.")
+	code, body = r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	r.want("login", code, body, 200, "Ok.")
+	code, _ = r.api(c, "GET", "/settings", nil)
+	r.want("the machine session opens the interface", code, "", 401, "")
+
+	code, body = r.form(c, "torrents/add", url.Values{"urls": {banned}, "category": {"radarr"}})
+	r.want("refused torrent", code, body, 409, "infringingFile")
+	code, body = r.form(c, "torrents/add", url.Values{"urls": {film}, "category": {"radarr"}})
+	r.want("add", code, body, 200, "Ok.")
+	code, _ = r.form(c, "torrents/properties", url.Values{"hash": {hash}})
+	r.want("properties", code, "", 200, "")
+	code, _ = r.form(c, "torrents/properties", url.Values{"hash": {strings.Repeat("c", 40)}})
+	r.want("unknown hash", code, "", 404, "")
+
+	var list []struct {
+		State       string
+		Category    string
+		SavePath    string  `json:"save_path"`
+		ContentPath string  `json:"content_path"`
+		Ratio       float64 `json:"ratio"`
+		RatioLimit  float64 `json:"ratio_limit"`
+	}
+	for range 100 {
+		_, body = r.form(c, "torrents/info", url.Values{"category": {"radarr"}})
+		if err := json.Unmarshal([]byte(body), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list) == 1 && list[0].State == "pausedUP" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(list) != 1 || list[0].State != "pausedUP" || list[0].ContentPath != filepath.Join(list[0].SavePath, "Film") || list[0].Ratio < list[0].RatioLimit {
+		t.Fatalf("not ready for import: %+v", list)
+	}
+	_, body = r.form(c, "torrents/info", url.Values{"category": {"tv"}})
+	r.want("other category", 200, body, 200, "[]")
+	r.form(c, "torrents/setCategory", url.Values{"hashes": {strings.ToUpper(hash)}, "category": {"done"}})
+	_, body = r.form(c, "torrents/info", url.Values{"category": {"done"}})
+	r.want("category change, upper case hash", 200, body, 200, hash)
+	r.form(c, "torrents/delete", url.Values{"hashes": {hash}, "deleteFiles": {"true"}})
+	_, body = r.form(c, "torrents/info", nil)
+	r.want("after delete", 200, body, 200, "[]")
+	if _, err := os.Stat(list[0].ContentPath); err == nil {
+		t.Error("files kept after deleteFiles")
+	}
+
+	req, _ := http.NewRequest("GET", r.url+"/api/v2/app/version", nil)
+	req.Header.Set("Authorization", "Bearer "+set.ClientPass)
+	code, body = r.do(client(), req)
+	r.want("API key", code, body, 200, "v4.6")
+}
+
+func TestUploadAndSecrets(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	f, _ := w.CreateFormFile("torrents", "x.torrent")
+	io.WriteString(f, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee")
+	w.WriteField("urls", "n'importe quoi")
+	w.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/add", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("X-Conveyarr", "1")
+	code, body := r.do(c, req)
+	r.want("one good, one bad", code, body, 200, `"added":1,"error":"lien non reconnu`)
+
+	// A saved key must not leave for another host.
+	leak := make(chan string, 10)
+	evil := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, q *http.Request) { leak <- q.Header.Get("X-Api-Key") }))
+	defer evil.Close()
+	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Arrs = []arr.Instance{{ID: "a", Kind: arr.Radarr, Name: "Radarr", URL: "http://127.0.0.1:1", APIKey: "secret-arr-key", Category: "radarr"}}
+		return nil
+	})
+	code, body = r.api(c, "POST", "/arrs", map[string]string{"id": "a", "kind": "radarr", "name": "Radarr", "url": evil.URL, "category": "radarr"})
+	r.want("changed host without key", code, body, 400, "clé API manquante")
+	if len(leak) > 0 {
+		t.Errorf("key sent elsewhere: %q", <-leak)
+	}
+	for _, p := range []string{"/state", "/settings", "/logs", "/history", "/me"} {
+		_, body = r.api(c, "GET", p, nil)
+		for _, secret := range []string{"secret-debrid-key", "secret-arr-key", r.eng.Config.Get().ClientPass, r.eng.Config.Get().SessionSecret} {
+			if strings.Contains(body, secret) {
+				t.Errorf("%s shows a secret", p)
+			}
+		}
+	}
+}
