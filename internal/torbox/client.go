@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ var french = map[string]string{
 	"MONTHLY_LIMIT":           "limite mensuelle de téléchargements atteinte",
 	"DOWNLOAD_TOO_LARGE":      "torrent trop gros pour ton abonnement",
 	"DOWNLOAD_NOT_CACHED":     "le torrent n'est pas dans le cache",
+	"AIRLOCK_LIMIT_REACHED":   "l'espace protégé (Airlock) de ton abonnement est plein",
 }
 
 func failure(code, message string) *debrid.Error {
@@ -122,6 +124,10 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 	res, raw, err := debrid.Send(c.http, name, req)
 	if err != nil {
 		return err
+	}
+	if file, ok := out.(*[]byte); ok && res.StatusCode == http.StatusOK && bytes.HasPrefix(raw, []byte("d")) {
+		*file = raw // a .torrent, not JSON
+		return nil
 	}
 	var env struct {
 		Success bool            `json:"success"`
@@ -202,7 +208,21 @@ type row struct {
 	Peers    int     `json:"peers"`
 	Finished bool    `json:"download_finished"`
 	Present  bool    `json:"download_present"` // on TorBox's storage
-	Files    []struct {
+	Created  string  `json:"created_at"`
+	Expires  string  `json:"expires_at"`
+	Private  bool    `json:"private"`
+	Airlock  bool    `json:"airlocked"`
+	Magnet   string  `json:"magnet"`
+	Tracker  string  `json:"tracker"`
+	Message  string  `json:"tracker_message"`
+	UpSpeed  float64 `json:"upload_speed"`
+	Uploaded int64   `json:"total_uploaded"`
+	Ratio    float64 `json:"ratio"`
+
+	Tags      []string `json:"tags"`
+	AltHashes []string `json:"alternative_hashes"`
+
+	Files []struct {
 		ID     int64  `json:"id"`
 		Name   string `json:"name"` // with the folders
 		Short  string `json:"short_name"`
@@ -223,40 +243,41 @@ func (r row) id() string {
 	return strconv.FormatInt(r.ID, 10)
 }
 
+func (r row) is(prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(strings.ToLower(r.State), p) })
+}
+
+func (r row) failed() bool { return !r.ready() && r.is("failed", "error", "missing", "expired") }
+
 func (r row) progress() (status int, percent float64) {
-	state := strings.ToLower(r.State)
-	is := func(prefixes ...string) bool {
-		for _, p := range prefixes {
-			if strings.HasPrefix(state, p) {
-				return true
-			}
-		}
-		return false
-	}
 	percent = min(r.Progress*100, 99.9)
 	switch {
 	case r.queued:
 		return debrid.StatusQueued, 0
-	case r.ready() && is("uploading", "forcedup", "stalledup"):
+	case r.ready() && r.is("uploading", "forcedup", "stalledup"):
 		return debrid.StatusSeeding, 100
 	case r.ready():
 		return debrid.StatusFinished, 100
-	case is("failed", "error", "missing", "expired"):
+	case r.failed():
 		return debrid.StatusDownloading, percent // it will not move: let the engine give up
 	case r.Finished || r.Progress >= 1: // on its way to the storage
 		return debrid.StatusVerifying, percent
-	case is("paused", "stopped"):
+	case r.is("paused", "stopped"):
 		return debrid.StatusPaused, percent
-	case is("queued"):
+	case r.is("queued"):
 		return debrid.StatusQueued, percent
-	case is("checking"):
+	case r.is("checking"):
 		return debrid.StatusVerifying, percent
 	}
 	return debrid.StatusDownloading, percent
 }
 
 func (r row) torrent() debrid.Torrent {
-	t := debrid.Torrent{ID: r.id(), Name: r.Name, Hash: r.Hash, Speed: int64(r.Speed), Peers: r.Seeds + r.Peers, TotalSize: r.Size}
+	t := debrid.Torrent{
+		ID: r.id(), Name: r.Name, Hash: r.Hash, Speed: int64(r.Speed), Peers: r.Seeds + r.Peers, TotalSize: r.Size,
+		UpSpeed: int64(r.UpSpeed), Ratio: r.Ratio, Uploaded: r.Uploaded, Seeds: r.Seeds, Created: unix(r.Created), Expires: unix(r.Expires),
+		Failed: r.failed(), Cached: r.is("cached"), Private: r.Private, Protected: r.Airlock, Tags: r.Tags, Magnet: r.Magnet, Tracker: r.Tracker, TrackerMessage: r.Message,
+	}
 	t.Status, t.Percent = r.progress()
 	if !r.ready() || r.Files == nil {
 		return t
@@ -268,6 +289,14 @@ func (r row) torrent() debrid.Torrent {
 		t.IsZip = t.IsZip || f.Zipped
 	}
 	return t
+}
+
+func unix(date string) int64 {
+	at, err := time.Parse(time.RFC3339, date)
+	if err != nil {
+		return 0
+	}
+	return at.Unix()
 }
 
 func (c *Client) pages(ctx context.Context, endpoint, path string) ([]row, error) {
@@ -379,8 +408,7 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torr
 		}
 	} else {
 		for _, id := range ready {
-			var r row
-			err := c.do(ctx, "GET", "item", fmt.Sprintf("torrents/myitem?bypass_cache=true&id=%d", found[id].ID), nil, "", &r)
+			r, err := c.item(ctx, found[id].id())
 			if err != nil && debrid.Code(err) != "badId" {
 				return nil, err
 			}
@@ -436,7 +464,9 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	w.WriteField("allow_zip", "false") // from 100 files on, there would be a single ZIP
 	w.WriteField("details", "true")
 	w.WriteField("add_only_if_cached", strconv.FormatBool(r.CachedOnly))
-	if r.Seed {
+	if r.NoSeed {
+		w.WriteField("seed", "3") // never
+	} else if r.Seed {
 		w.WriteField("seed", "2") // always
 	}
 	w.Close()
@@ -481,7 +511,11 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 // Link asks for a direct link, which only starts a download during 3 hours.
 func (c *Client) Link(ctx context.Context, id string) (string, error) {
 	torrent, file, _ := strings.Cut(id, "/")
-	q := url.Values{"token": {c.key}, "torrent_id": {torrent}, "file_id": {file}}
+	return c.request(ctx, url.Values{"torrent_id": {torrent}, "file_id": {file}})
+}
+
+func (c *Client) request(ctx context.Context, q url.Values) (string, error) {
+	q.Set("token", c.key)
 	var link string
 	if err := c.do(ctx, "GET", "link", "torrents/requestdl?"+q.Encode(), nil, "", &link); err != nil {
 		return "", err
@@ -492,22 +526,114 @@ func (c *Client) Link(ctx context.Context, id string) (string, error) {
 	return link, nil
 }
 
+// Torrents implements debrid.Client. It includes the queue.
+func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
+	rows, err := c.all(ctx)
+	out := make([]debrid.Torrent, len(rows))
+	for i, r := range rows {
+		out[i] = r.torrent()
+	}
+	return out, err
+}
+
+// Actions implements debrid.Client.
+func (c *Client) Actions() []string {
+	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.ActionEdit, debrid.ActionExport}
+}
+
+// Do implements debrid.Client.
+func (c *Client) Do(ctx context.Context, id, action string) error {
+	if !slices.Contains([]string{debrid.Reannounce, debrid.Resume, debrid.Start}, action) {
+		return debrid.ErrUnsupported
+	}
+	if strings.HasPrefix(id, "q") != (action == debrid.Start) {
+		return errors.New("l'état du torrent ne permet pas cette action")
+	}
+	return c.control(ctx, "control", id, action)
+}
+
+func (c *Client) control(ctx context.Context, endpoint, id, operation string) error {
+	path, field := "torrents/controltorrent", "torrent_id"
+	number := id
+	if q, _, queued := strings.Cut(id, ":"); queued {
+		path, field, number = "queued/controlqueued", "queued_id", strings.TrimPrefix(q, "q")
+	}
+	n, err := strconv.ParseInt(number, 10, 64)
+	if err != nil {
+		return errors.New("identifiant TorBox invalide")
+	}
+	body, _ := json.Marshal(map[string]any{"operation": operation, field: n})
+	return c.do(ctx, "POST", endpoint, path, bytes.NewReader(body), "application/json", nil)
+}
+
+func (c *Client) item(ctx context.Context, id string) (row, error) {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return row{}, errors.New("ce torrent attend encore dans la file de TorBox")
+	}
+	var r row
+	err = c.do(ctx, "GET", "item", fmt.Sprintf("torrents/myitem?bypass_cache=true&id=%d", n), nil, "", &r)
+	return r, err
+}
+
+// Edit implements debrid.Client. The API replaces every field at once.
+func (c *Client) Edit(ctx context.Context, id string, e debrid.Edit) error {
+	r, err := c.item(ctx, id)
+	if err != nil {
+		return err
+	}
+	if e.Name != nil {
+		r.Name = *e.Name
+	}
+	if e.Tags != nil {
+		r.Tags = *e.Tags
+	}
+	if e.Protected != nil {
+		r.Airlock = *e.Protected
+	}
+	body, _ := json.Marshal(map[string]any{
+		"torrent_id": r.ID, "name": r.Name, "airlocked": r.Airlock,
+		"tags": append([]string{}, r.Tags...), "alternative_hashes": append([]string{}, r.AltHashes...),
+	})
+	return c.do(ctx, "PUT", "edit", "torrents/edittorrent", bytes.NewReader(body), "application/json", nil)
+}
+
+// Choose implements debrid.Client. TorBox always downloads every file.
+func (c *Client) Choose(context.Context, string, []string) error { return debrid.ErrUnsupported }
+
+// Export implements debrid.Client.
+func (c *Client) Export(ctx context.Context, id string) ([]byte, error) {
+	var file []byte
+	err := c.do(ctx, "GET", "export", "torrents/exportdata?"+url.Values{"torrent_id": {id}, "type": {"file"}}.Encode(), nil, "", &file)
+	return file, err
+}
+
+// Zip implements debrid.Client.
+func (c *Client) Zip(ctx context.Context, id string) (string, error) {
+	return c.request(ctx, url.Values{"torrent_id": {id}, "zip_link": {"true"}})
+}
+
+// Stats implements debrid.Client.
+func (c *Client) Stats(ctx context.Context) (debrid.Stats, error) {
+	var s struct {
+		General struct {
+			Downloaded int64   `json:"total_downloaded"`
+			Uploaded   int64   `json:"total_uploaded"`
+			Ratio      float64 `json:"ratio"`
+			Items      int64   `json:"total_items_downloaded"`
+		} `json:"general"`
+	}
+	err := c.do(ctx, "GET", "stats", "user/stats", nil, "", &s)
+	g := s.General
+	return debrid.Stats{Torrents: g.Items, Downloaded: g.Downloaded, Uploaded: g.Uploaded, Ratio: g.Ratio}, err
+}
+
 // Remove implements debrid.Client. The API deletes one torrent at a time.
 func (c *Client) Remove(ctx context.Context, ids ...string) ([]string, error) {
 	var confirmed []string
 	var missing error
 	for _, id := range ids {
-		path, field := "torrents/controltorrent", "torrent_id"
-		number := id
-		if q, _, queued := strings.Cut(id, ":"); queued {
-			path, field, number = "queued/controlqueued", "queued_id", strings.TrimPrefix(q, "q")
-		}
-		n, err := strconv.ParseInt(number, 10, 64)
-		if err != nil {
-			return confirmed, errors.New("identifiant TorBox invalide")
-		}
-		body, _ := json.Marshal(map[string]any{"operation": "delete", field: n})
-		err = c.do(ctx, "POST", "remove", path, bytes.NewReader(body), "application/json", nil)
+		err := c.control(ctx, "remove", id, "delete")
 		if debrid.Code(err) == "badId" {
 			missing = err
 			continue

@@ -50,7 +50,7 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
     }
   }
 
-  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1 }: { unit?: string; hint?: string; min?: number; scale?: number } = {}) => (
+  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
     <Setting label={label} hint={hint}>
       {(id, hintId) => (
         <div className="input w-26 sm:w-32">
@@ -58,13 +58,13 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
             id={id}
             aria-describedby={[unit && id + 'u', hintId].filter(Boolean).join(' ') || undefined}
             type="number"
-            inputMode={scale === 1 ? 'numeric' : 'decimal'}
+            inputMode={scale === 1 && !decimals ? 'numeric' : 'decimal'}
             required
             min={min}
             max={max}
-            step={1 / scale}
+            step={10 ** -decimals / scale}
             value={Number.isNaN(s[k]) ? '' : s[k] / scale}
-            onChange={(e) => set(k, Math.round(e.target.valueAsNumber * scale))}
+            onChange={(e) => set(k, Number((e.target.valueAsNumber * scale).toFixed(decimals)))}
             className="w-full min-w-0 [appearance:textfield] text-right tabular-nums [&::-webkit-inner-spin-button]:appearance-none"
           />
           {unit && <span id={id + 'u'} className="text-sm text-muted">{unit}</span>}
@@ -109,6 +109,7 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
             {toggle('removeRemote', `Nettoyer ${service}`, 'Seuls les torrents ajoutés par Conveyarr sont retirés, à la fin de leur partage.')}
             {s.removeRemote && amount('seedHours', 'Partager les torrents pendant', 1440, { unit: 'h', hint: `Après leur téléchargement, ils restent sur ${service} jusque-là. Tes fichiers sont importés sans attendre.` })}
             {s.removeRemote && amount('seedPrivateHours', 'Au moins, pour les trackers privés', 1440, { unit: 'h', hint: 'La plus longue des deux durées s’applique.' })}
+            {s.removeRemote && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée. Le minimum des trackers privés reste respecté.' })}
           </Group>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
+import { ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Share01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, LOGGED_OUT, message, names, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
@@ -11,6 +11,7 @@ import { LoginView } from './views/LoginView'
 import { LogsView } from './views/LogsView'
 import { SearchView } from './views/SearchView'
 import { SettingsView } from './views/SettingsView'
+import { SharingView } from './views/SharingView'
 import { TransfersView } from './views/TransfersView'
 
 interface Me {
@@ -22,6 +23,7 @@ interface Me {
 const tabs = [
   { id: 'transferts', label: 'Transferts', icon: ArrowDataTransferVerticalIcon },
   { id: 'recherche', label: 'Recherche', icon: Search01Icon },
+  { id: 'partage', label: 'Partage', icon: Share01Icon },
   { id: 'historique', label: 'Historique', icon: TransactionHistoryIcon },
   { id: 'reglages', label: 'Réglages', icon: Settings01Icon },
   { id: 'journal', label: 'Journal', icon: ScrollIcon },
@@ -156,13 +158,14 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           </div>
         )}
         <main key={tab} className="flex min-h-0 flex-1 flex-col">
-          {!state && (tab === 'transferts' || tab === 'recherche') && (
+          {!state && (tab === 'transferts' || tab === 'recherche' || tab === 'partage') && (
             <Page title={tabs.find((t) => t.id === tab)!.label}>
               <Loading error={error} retry={refresh} />
             </Page>
           )}
           {tab === 'transferts' && state && <TransfersView state={state} refresh={refresh} onAdd={() => setAdding({})} />}
           {tab === 'recherche' && state && <SearchView state={state} refresh={refresh} />}
+          {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
           {tab === 'historique' && <HistoryView />}
           {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} />}
           {tab === 'journal' && <LogsView />}
@@ -206,7 +209,7 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
           {account.limitsAt && quotas.length ? `${quota} à ${clock(account.limitsAt)} : ${quotas.join(', ')}` : `${quota} indisponible`}
         </span>
       )}
-      {seeds > 0 && <a href="#/historique" className="link-hover max-md:hidden">Partage : {count(seeds, 'torrent')}</a>}
+      {seeds > 0 && <a href="#/partage" className="link-hover max-md:hidden">Partage : {count(seeds, 'torrent')}</a>}
       <span className="ml-auto">{rate > 0 ? <strong className="font-semibold text-primary">{speed(rate)}</strong> : 'À l’arrêt'}</span>
       {status.diskTotal > 0 && <span>{bytes(status.diskFree)} libres</span>}
       <span className="max-lg:hidden">Conveyarr {version}</span>

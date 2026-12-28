@@ -24,6 +24,7 @@ type seedbox struct {
 	activity, list poll
 	nextRemoval    time.Time // after a failed deletion
 	nextLink       time.Time // after the service failed to give a link
+	seen           inventoried
 
 	mutating bool // only one change at a time, readers never wait on HTTP
 	polling  bool
@@ -254,8 +255,9 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 			}
 		}
 	}
+	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
-		return slices.Contains(tried, b) || b.full() && !set.CachedOnly
+		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
 	})
 	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
 	return out
@@ -303,85 +305,6 @@ type DebridStatus struct {
 	ID    string `json:"id"`
 	Error string `json:"error,omitempty"`
 	Full  bool   `json:"full"` // takes no other torrent for now
-}
-
-// Seed is a torrent that stays on its seedbox after the download.
-type Seed struct {
-	Hash     string `json:"hash"`
-	Name     string `json:"name"`
-	Size     int64  `json:"size"`
-	Provider string `json:"provider"`
-	Until    int64  `json:"until,omitempty"` // none while the transfer is in the queue
-	State    string `json:"state,omitempty"` // sharing or stopped, if the service answers
-
-	id string
-}
-
-// seeds lists the finished torrents left on each account.
-func (e *Engine) seeds() map[*seedbox][]Seed {
-	set := e.Config.Get()
-	out := map[*seedbox][]Seed{}
-	for _, it := range e.items {
-		if b := e.seedbox(it.Account); b != nil && it.Owned && it.Phase == Done {
-			total, _ := it.size()
-			out[b] = append(out[b], Seed{Hash: it.Hash, Name: it.Name, Size: total, Provider: b.dl.ID(), id: it.RemoteID})
-		}
-	}
-	for _, r := range e.removals {
-		b := e.seedbox(r.Account)
-		if until := r.until(set); b != nil && set.RemoveRemote && !r.DoneAt.IsZero() && time.Now().Before(until) {
-			out[b] = append(out[b], Seed{Hash: r.Hash, Name: cmp.Or(r.Name, r.Hash), Size: r.Size, Provider: b.dl.ID(), Until: until.Unix(), id: r.ID})
-		}
-	}
-	return out
-}
-
-// SeedCount counts them without asking the services.
-func (e *Engine) SeedCount() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	n := 0
-	for _, list := range e.seeds() {
-		n += len(list)
-	}
-	return n
-}
-
-// Seeds asks each service whether it really shares them.
-func (e *Engine) Seeds(ctx context.Context) []Seed {
-	e.mu.Lock()
-	seeds := e.seeds()
-	clients := map[*seedbox]debrid.Client{}
-	for b := range seeds {
-		clients[b] = b.dl
-	}
-	e.mu.Unlock()
-	done := make(chan []Seed)
-	for b, list := range seeds {
-		go func() {
-			ids := make([]string, len(list))
-			for i, s := range list {
-				ids[i] = s.id
-			}
-			acts, _ := clients[b].Activity(ctx, ids)
-			for i, s := range list {
-				if a, ok := acts[s.id]; ok && a.Status == debrid.StatusSeeding {
-					list[i].State = "sharing"
-				} else if ok {
-					list[i].State = "stopped"
-				}
-			}
-			done <- list
-		}()
-	}
-	out := []Seed{}
-	for range seeds {
-		out = append(out, <-done...)
-	}
-	slices.SortFunc(out, func(a, b Seed) int {
-		return cmp.Or(cmp.Compare(a.Until, b.Until), cmp.Compare(a.Name, b.Name))
-	})
-	return out
 }
 
 // Providers returns the services in use, the main one first.

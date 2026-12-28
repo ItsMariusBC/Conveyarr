@@ -330,3 +330,54 @@ func TestIncompleteAccountPages(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedboxActions(t *testing.T) {
+	var got string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.Method == "POST" {
+			got = r.URL.Path + " " + string(raw)
+		}
+		value := `[]`
+		switch r.URL.Path {
+		case "/seedbox/list":
+			value = `[{"id":"a","hashString":"AA","name":"A","totalSize":10,"downloadPercent":100,"status":8,"uploadRatio":1.25,"uploadSpeed":9,"wait":true,"created":5,
+				"files":[{"id":"1","name":"a","size":4,"downloadPercent":100},{"id":"2","name":"b","size":6,"downloadPercent":100}]}]`
+		case "/seedbox/a/zip":
+			value = `{"status":"create","downloadUrl":""}`
+			if strings.Contains(string(raw), "1,2") {
+				value = `{"status":"ready","downloadUrl":"https://cdn/a.zip"}`
+			}
+		case "/seedbox/stats":
+			value = `{"size":4617948836659.2,"count":7,"files":9,"privateUploadSize":3,"privateDownloadSize":2}`
+		}
+		fmt.Fprintf(w, `{"success":true,"value":%s,"pagination":{"page":0,"pages":1,"next":-1,"previous":-1}}`, value)
+	})
+	ts, err := c.Torrents(t.Context())
+	if err != nil || len(ts) != 1 || ts[0].Ratio != 1.25 || ts[0].UpSpeed != 9 || !ts[0].Waiting || ts[0].Created != 5 {
+		t.Error(ts, err)
+	}
+	if link, err := c.Zip(t.Context(), "a"); err != nil || link != "https://cdn/a.zip" || got != `/seedbox/a/zip {"ids":"1,2"}` {
+		t.Error(link, err, got)
+	}
+	if err := c.Choose(t.Context(), "a", []string{"2"}); err != nil || got != `/seedbox/a/config {"files-unwanted":"[\"2\"]"}` {
+		t.Error(err, got)
+	}
+	if err := c.Choose(t.Context(), "a", nil); err != nil || got != `/seedbox/a/config {"files-unwanted":"[]"}` {
+		t.Error(err, got)
+	}
+	if s, err := c.Stats(t.Context()); err != nil || s != (debrid.Stats{Torrents: 7, Downloaded: 4617948836659, PrivateUploaded: 3, PrivateDownloaded: 2}) {
+		t.Error(s, err)
+	}
+	c.Add(t.Context(), debrid.Request{Magnet: "magnet:?x", Wait: true})
+	if !strings.Contains(got, `"wait":true`) {
+		t.Error("does not wait", got)
+	}
+	got = ""
+	if err := c.Choose(t.Context(), "a/../b", nil); err == nil || got != "" {
+		t.Error("accepted a wrong ID", got)
+	}
+	if err := c.Do(t.Context(), "a", debrid.Resume); !errors.Is(err, debrid.ErrUnsupported) {
+		t.Error(err)
+	}
+}

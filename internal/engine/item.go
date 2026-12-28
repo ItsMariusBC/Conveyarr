@@ -99,6 +99,11 @@ type Item struct {
 	Resubmits     int           `json:"resubmits,omitempty"`
 	SeedMinutes   int           `json:"seedMinutes,omitempty"`
 	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
+	Plan          Plan          `json:"plan,omitzero"`
+	Want          string        `json:"want,omitempty"`     // the only service to use
+	Choosing      bool          `json:"choosing,omitempty"` // until the user has chosen the files
+	Waiting       bool          `json:"waiting,omitempty"`  // the seedbox waits for that choice too
+	Wanted        []string      `json:"wanted,omitempty"`   // the paths chosen, if any
 	RemoteDoneAt  time.Time     `json:"remoteDoneAt,omitzero"`
 	LocalStartAt  time.Time     `json:"localStartAt,omitzero"`
 	DoneAt        time.Time     `json:"doneAt,omitzero"`
@@ -193,13 +198,13 @@ func (it *Item) remoteReady() bool {
 			return false
 		}
 	}
-	return !it.Incomplete && len(it.Files) > 0
+	return !it.Incomplete && !it.Choosing && len(it.Files) > 0
 }
 
 // stuck reports whether the seedbox has not delivered what it announced: a
 // ready file without its link, or a finished torrent whose files are not ready.
 func (it *Item) stuck() bool {
-	return it.needsURL() || it.Phase == Remote && !it.maint && remoteComplete(it.remoteStatus, it.RemotePercent)
+	return !it.Choosing && (it.needsURL() || it.Phase == Remote && !it.maint && remoteComplete(it.remoteStatus, it.RemotePercent))
 }
 
 func (it *Item) needsURL() bool {
@@ -240,6 +245,7 @@ type View struct {
 	ErrorKind     string     `json:"errorKind"`
 	Notice        string     `json:"notice"`
 	Imported      bool       `json:"imported"`
+	Choosing      bool       `json:"choosing,omitempty"` // waits for ChooseFiles
 	AppID         string     `json:"appId,omitempty"`
 	ArrState      string     `json:"arrState"`
 	ArrReasons    []string   `json:"arrReasons"`
@@ -288,7 +294,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
 		AppID: it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
-		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files),
+		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files), Choosing: it.Choosing,
 	}
 	if details {
 		v.Files = make([]FileView, 0, len(it.Files))

@@ -42,11 +42,11 @@ func (r removal) until(set Settings) time.Time {
 }
 
 func removalFor(it *Item, set Settings) removal {
-	if !it.Owned || it.Account == "" || !set.RemoveRemote {
+	if it.Account == "" || !it.Plan.ends() && (!it.Owned || !set.RemoveRemote) {
 		return removal{}
 	}
 	total, _ := it.size()
-	r := removal{Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
+	r := removal{Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
 	r.extend(set)
 	return r
 }
@@ -61,6 +61,10 @@ func withRemoval(queue []removal, r removal) []removal {
 			r.DoneAt = later(r.DoneAt, old.DoneAt)
 			r.Private = r.Private || old.Private
 			r.SeedMinutes = max(r.SeedMinutes, old.SeedMinutes)
+			r.Foreign = r.Foreign && old.Foreign
+			if r.Plan.Mode == "" {
+				r.Plan = old.Plan
+			}
 			queue = slices.Clone(queue)
 			queue[i] = r
 			return queue
@@ -97,7 +101,7 @@ func (e *Engine) saveRemovals() bool {
 
 func (e *Engine) needed(r removal) bool {
 	for _, it := range e.items {
-		if it.RemoteID == r.ID && it.Account == r.Account || it.Hash == r.Hash && !it.Imported {
+		if it.RemoteID == r.ID && it.Account == r.Account || it.Hash == r.Hash && !it.Imported && !(it.Phase == Done && r.Plan.ends()) {
 			return true
 		}
 	}
@@ -105,12 +109,14 @@ func (e *Engine) needed(r removal) bool {
 }
 
 func (e *Engine) runRemovals(b *seedbox) {
+	e.followRatios(b)
 	e.mu.Lock()
 	set := e.Config.Get()
-	if b.mutating || !set.RemoveRemote || time.Now().Before(b.nextRemoval) {
+	if b.mutating || time.Now().Before(b.nextRemoval) {
 		e.mu.Unlock()
 		return
 	}
+	e.releasePlanned(b, set)
 	var ids []string
 	sent := map[string]removal{}
 	changed := false
@@ -120,7 +126,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 		}
 		e.removals[i].extend(set)
 		changed = changed || r != e.removals[i]
-		if time.Now().After(e.removals[i].until(set)) && !e.needed(r) {
+		if e.removals[i].due(set, b.ratio(r)) && !e.needed(r) {
 			ids = append(ids, r.ID)
 			sent[r.ID] = e.removals[i]
 		}
@@ -154,7 +160,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 				continue
 			}
 			delete(sent, r.ID)
-			if !set.RemoveRemote || e.needed(r) {
+			if e.needed(r) {
 				continue
 			}
 			t := ts[r.ID]
@@ -169,10 +175,10 @@ func (e *Engine) runRemovals(b *seedbox) {
 			}
 			r.extend(set)
 			e.removals[i] = r
-			if time.Now().Before(r.until(set)) {
+			if !r.due(set, t.Ratio) {
 				continue
 			}
-			if set.SeedHours > 0 && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
+			if r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -200,6 +206,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	b.mutating = false
+	b.stale()
 	if !slices.Contains(e.boxes, b) {
 		return
 	}

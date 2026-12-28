@@ -713,10 +713,11 @@ func TestSwitchDebrid(t *testing.T) {
 	if set := r.eng.Config.Get(); set.Provider != "debridlink" || set.DebridKey != "secret-debrid-key" || set.Debrid("torbox").Key != "secret-box-new" {
 		t.Error("the key went to the wrong service", set.Provider)
 	}
-	put("other settings", map[string]any{"seedHours": 48}, 200, `"ok":true`)
+	put("other settings", map[string]any{"seedHours": 48, "seedRatio": 1.257}, 200, `"ok":true`)
+	shows(`"seedRatio":1.26`)
 	shows(`"together":true`)
-	code, body = r.api(c, "GET", "/seeds", nil)
-	r.want("seeds", code, body, 200, "[]")
+	code, body = r.api(c, "GET", "/seedbox", nil)
+	r.want("torrents of the accounts", code, body, 200, `"torrents":[]`)
 	put("alone again", map[string]any{"provider": "torbox", "together": false}, 200, `"ok":true`)
 	shows(`"provider":"torbox","savedKeys":["debridlink","torbox"],"together":false`)
 	if n := r.eng.Config.Get().SeedHours; n != 48 {

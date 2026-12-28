@@ -78,10 +78,47 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		boxed(w, s.boxRow(e, true))
+	case "GET /user/stats":
+		boxed(w, map[string]any{"general": map[string]any{"total_downloaded": 812_000_000_000, "total_uploaded": 934_000_000_000, "ratio": 1.15, "total_items_downloaded": 214}, "bandwidth": nil})
+	case "PUT /torrents/edittorrent":
+		var body struct {
+			ID      int      `json:"torrent_id"`
+			Name    string   `json:"name"`
+			Tags    []string `json:"tags"`
+			Hashes  []string `json:"alternative_hashes"`
+			Airlock bool     `json:"airlocked"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Name) < 2 || len(body.Name) > 200 {
+			unboxed(w, 400, "INVALID_OPTION")
+			return
+		}
+		e := s.box[strconv.Itoa(body.ID)]
+		if e == nil || s.queued(e) {
+			unboxed(w, 404, "ITEM_NOT_FOUND")
+			return
+		}
+		e.label, e.tags, e.hashes, e.airlock = body.Name, body.Tags, body.Hashes, body.Airlock
+		boxed(w, nil)
+	case "GET /torrents/exportdata":
+		e := s.box[q.Get("torrent_id")]
+		if e == nil || inCache(e) {
+			unboxed(w, 404, "ITEM_NOT_FOUND")
+			return
+		}
+		if q.Get("type") == "magnet" {
+			boxed(w, "magnet:?xt=urn:btih:"+e.hash)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		fmt.Fprintf(w, "d4:infod4:name%d:%see", len(e.name), e.name)
 	case "GET /torrents/requestdl":
 		e, n := s.box[q.Get("torrent_id")], q.Get("file_id")
 		if q.Get("token") == "" {
 			unboxed(w, 401, "NO_AUTH")
+			return
+		}
+		if e != nil && q.Get("zip_link") == "true" {
+			boxed(w, fmt.Sprintf("http://%s/dl/%s.zip", r.Host, e.id))
 			return
 		}
 		i, err := strconv.Atoi(n)
@@ -106,17 +143,31 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			Torrent   int    `json:"torrent_id"`
 			Queued    int    `json:"queued_id"`
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Operation != "delete" {
+		queued := path == "/queued/controlqueued"
+		known := []string{"delete", "reannounce", "resume"}
+		if queued {
+			known = []string{"delete", "start"}
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || !slices.Contains(known, body.Operation) {
 			unboxed(w, 400, "INVALID_OPTION")
 			return
 		}
-		queued := path == "/queued/controlqueued"
 		id := strconv.Itoa(body.Torrent + body.Queued)
-		if e := s.box[id]; e == nil || s.queued(e) != queued {
+		e := s.box[id]
+		if e == nil || s.queued(e) != queued {
 			unboxed(w, 409, "NOT_OWNER")
 			return
 		}
-		delete(s.box, id)
+		switch body.Operation {
+		case "delete":
+			delete(s.box, id)
+		case "start":
+			s.start(e)
+		case "resume":
+			if s.paused(e) {
+				e.started, e.added = true, time.Now()
+			}
+		}
 		boxed(w, nil)
 	default:
 		unboxed(w, 404, "ENDPOINT_NOT_FOUND")
@@ -143,15 +194,21 @@ func (s *Server) queued(e *entry) bool {
 	if time.Since(e.added) < s.Delay {
 		return true
 	}
+	s.start(e)
+	return false
+}
+
+func (s *Server) start(e *entry) {
 	delete(s.box, e.id)
 	s.added++
 	e.id, e.started = strconv.Itoa(1000+s.added), true
 	s.box[e.id] = e
-	return false
 }
 
+func (s *Server) paused(e *entry) bool { return strings.Contains(e.name, "PAUSED") && !e.started }
+
 func inCache(e *entry) bool {
-	return !slices.ContainsFunc([]string{"SLOW", "DEAD", "PREPARE", "META", "QUEUED"}, func(w string) bool { return strings.Contains(e.name, w) })
+	return !slices.ContainsFunc([]string{"SLOW", "DEAD", "PREPARE", "META", "QUEUED", "PAUSED"}, func(w string) bool { return strings.Contains(e.name, w) })
 }
 
 func boxID(e *entry) int {
@@ -167,6 +224,8 @@ func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
 		state = "stalled (no seeds)"
 	case strings.Contains(e.name, "PREPARE") && !present:
 		state, pct = "completed", 100 // not on the storage yet
+	case s.paused(e):
+		state, pct, present = "paused", 0, false
 	case !e.known():
 		state = "metaDL"
 	case !present:
@@ -178,8 +237,12 @@ func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
 	if state == "downloading" {
 		speed = 12_000_000
 	}
+	ratio, up := s.shared(e, pct)
 	row := map[string]any{
-		"id": boxID(e), "hash": e.hash, "name": e.name, "size": total(e), "created_at": e.created.Format(time.RFC3339), "download_state": state,
+		"ratio": ratio, "upload_speed": up, "total_uploaded": int64(ratio * float64(total(e))), "tracker": "udp://tracker.example.org:1337", "tracker_message": "",
+		"private": strings.Contains(e.name, "PRIVATE"), "cached": inCache(e), "tags": append([]string{}, e.tags...), "alternative_hashes": append([]string{}, e.hashes...), "airlocked": e.airlock,
+		"magnet": nil, "expires_at": e.created.Add(30 * 24 * time.Hour).Format(time.RFC3339),
+		"id": boxID(e), "hash": e.hash, "name": cmp.Or(e.label, e.name), "size": total(e), "created_at": e.created.Format(time.RFC3339), "download_state": state,
 		"seeds": 3, "peers": 1, "progress": pct / 100, "download_speed": speed, "download_present": present, "download_finished": pct >= 100, "files": nil,
 	}
 	if withFiles && present {

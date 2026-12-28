@@ -41,6 +41,51 @@ type Client interface {
 	Link(ctx context.Context, url string) (string, error)
 	// Remove returns only the IDs explicitly confirmed by the service.
 	Remove(ctx context.Context, ids ...string) ([]string, error)
+
+	// Torrents returns every torrent of the account. Its files may be missing.
+	Torrents(ctx context.Context) ([]Torrent, error)
+	// Actions lists what the service offers among the methods below.
+	Actions() []string
+	// Do runs Reannounce, Resume or Start.
+	Do(ctx context.Context, id, action string) error
+	Edit(ctx context.Context, id string, e Edit) error
+	// Choose starts a torrent added with Wait, without the unwanted files.
+	Choose(ctx context.Context, id string, unwanted []string) error
+	// Export returns the .torrent file.
+	Export(ctx context.Context, id string) ([]byte, error)
+	// Zip returns a link to all the files, or "" while the service prepares it.
+	Zip(ctx context.Context, id string) (string, error)
+	Stats(ctx context.Context) (Stats, error)
+}
+
+// The values of Actions. Every service can remove a torrent and give links.
+const (
+	Reannounce   = "reannounce" // asks the trackers for peers
+	Resume       = "resume"     // a paused torrent
+	Start        = "start"      // a queued torrent
+	ActionEdit   = "edit"
+	ActionChoose = "choose"
+	ActionExport = "export"
+)
+
+// ErrUnsupported is the answer to an action that is not in Actions.
+var ErrUnsupported = errors.New("ce service ne propose pas cette action")
+
+// Edit holds the changes to a torrent, nil for what stays.
+type Edit struct {
+	Name      *string   `json:"name"`
+	Tags      *[]string `json:"tags"`
+	Protected *bool     `json:"protected"` // never expires
+}
+
+// Stats sums up the account since its creation.
+type Stats struct {
+	Torrents          int64   `json:"torrents"`
+	Downloaded        int64   `json:"downloaded"`
+	Uploaded          int64   `json:"uploaded,omitempty"`
+	Ratio             float64 `json:"ratio,omitempty"`
+	PrivateDownloaded int64   `json:"privateDownloaded,omitempty"`
+	PrivateUploaded   int64   `json:"privateUploaded,omitempty"`
 }
 
 // Torrent status values, those of Debrid-Link.
@@ -220,6 +265,10 @@ type Request struct {
 	CachedOnly bool
 	// Seed asks to share it, whatever the account's settings say.
 	Seed bool
+	// NoSeed asks not to.
+	NoSeed bool
+	// Wait holds the download until Choose, if the service can.
+	Wait bool
 	// NoQueue refuses the torrent, with maxTransfer, rather than let it wait for
 	// a place on the service.
 	NoQueue bool
@@ -262,6 +311,23 @@ type Torrent struct {
 	IsZip       bool    `json:"isZip"`
 	SrvMaint    bool    `json:"srvMaint"`
 	Nodes       []Node  `json:"files"`
+
+	UpSpeed int64   `json:"uploadSpeed"`
+	Ratio   float64 `json:"uploadRatio"`
+	Waiting bool    `json:"wait"` // for its files to be chosen
+
+	// Only TorBox tells the rest.
+	Failed         bool     `json:"-"`
+	Cached         bool     `json:"-"` // from other users, so there is nothing to share
+	Uploaded       int64    `json:"-"`
+	Seeds          int      `json:"-"` // Peers includes them
+	Expires        int64    `json:"-"`
+	Private        bool     `json:"-"`
+	Protected      bool     `json:"-"`
+	Tags           []string `json:"-"`
+	Magnet         string   `json:"-"`
+	Tracker        string   `json:"-"`
+	TrackerMessage string   `json:"-"`
 }
 
 // Files flattens the tree and reports whether Activity uses this order.

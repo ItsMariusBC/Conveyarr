@@ -392,6 +392,9 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	if !reporting {
 		delete(e.deleting, hash)
 	}
+	if it.Phase != Done && it.RemoteDoneAt.IsZero() {
+		it.Plan = Plan{} // for a torrent that would have been complete
+	}
 	queue := withRemoval(e.removals, removalFor(it, e.Config.Get()))
 	var seq uint64
 	if err == nil {

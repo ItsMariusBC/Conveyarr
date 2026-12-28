@@ -132,6 +132,7 @@ export function statusOf(t: Transfer, app: AppRef | undefined, service: string):
     return { label: text.charAt(0).toUpperCase() + text.slice(1), tone: arr.tone === 'bad' ? 'bad' : arr.tone === 'moving' ? 'active' : 'idle' }
   }
   if (t.paused) return { label: 'En pause', tone: 'idle' }
+  if (t.choosing) return { label: 'Fichiers à choisir', tone: 'warn' }
   if (t.phase === 'remote') {
     if (t.stalled && !t.remoteWait) return { label: 'Sans progrès', tone: 'warn' }
     return { label: `Sur ${service}`, tone: t.remoteSpeed > 0 && !t.remoteWait ? 'active' : 'idle' }
