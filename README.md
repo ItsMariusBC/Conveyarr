@@ -30,7 +30,8 @@ brew install go node aria2
 ./run.sh
 ```
 
-L'interface s'ouvre sur http://localhost:8585. `./run.sh --demo` la lance avec un
+Le lanceur vise http://localhost:8585. Si tu limites l’écoute à une autre
+adresse, ouvre-la toi-même. `./run.sh --demo` lance l’interface avec un
 faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
 coller s'affichent dans le terminal. La démo utilise son propre aria2 et garde
 ses réglages et ses téléchargements dans `demo/`, même si tu as défini d'autres
@@ -67,14 +68,19 @@ docker compose up -d --no-deps --wait --wait-timeout 90 conveyarr
 ```
 
 Compose attend que l'interface réponde sur `/health`. Cette sonde ne vérifie
-ni aria2 ni Debrid-Link. En cas d'échec, consulte `docker compose ps` et
+pas Debrid-Link. En cas d'échec, consulte `docker compose ps` et
 `docker compose logs conveyarr`.
 
-Ouvre ensuite http://adresse-du-serveur:8585 :
+Ouvre http://localhost:8585 ou utilise l’adresse IP privée du serveur,
+par exemple http://192.168.1.10:8585. Pour la création du compte, y compris
+après une réinitialisation, connecte-toi directement, sans proxy. Garde le
+port sur un réseau de confiance tant que le compte n’existe pas. Toute
+personne qui y a accès depuis ce réseau peut le créer.
 
 1. Crée ton compte.
 2. Dans les réglages, colle ta
-   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey).
+   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey). Conveyarr
+   vérifie la clé avant de remplacer celle que tu as déjà enregistrée.
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
    Sur le réseau Compose, indique par exemple `http://radarr:7878` pour Radarr
    et `http://conveyarr:8585` pour l'adresse de Conveyarr vue par tes applications.
@@ -118,7 +124,8 @@ des dossiers distincts et d'autres ports hôtes pour chaque service.
 | `PUID`, `PGID`, `UMASK` | `1000`, `1000`, `002` | Propriétaire et droits des fichiers |
 | `TZ` | | Fuseau horaire |
 | `CONVEYARR_PORT` | `8585` | Port de l'interface |
-| `CONVEYARR_BIND` | toutes | Adresse d'écoute |
+| `CONVEYARR_BIND` | toutes | Adresse d'écoute, par exemple `127.0.0.1` ou `::1` |
+| `CONVEYARR_TRUSTED_PROXY` | | Adresse IP du seul proxy autorisé à indiquer l’adresse des visiteurs |
 | `CONVEYARR_CONFIG` | `/config` | Réglages et état |
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
 | `DEBRIDLINK_API_KEY` | | Clé utilisée si aucune n'est enregistrée |
@@ -126,24 +133,41 @@ des dossiers distincts et d'autres ports hôtes pour chaque service.
 | `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
 | `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
 
+La sonde Docker `conveyarr healthcheck` interroge `/health` sur l’adresse
+d’écoute. Si aria2 reste indisponible pendant 45 secondes, elle échoue
+jusqu’à son retour. Si aria2 refuse de nouvelles limites, Conveyarr te le
+signale dans les réglages et réessaie automatiquement.
+
+À l’arrêt, Conveyarr attend la fin des requêtes puis sauvegarde la progression.
+Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
+
 ## Bon à savoir
 
+- **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
+  les torrents de la première page demandée (200 résultats). « Aucune source
+  signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
+  Relance la recherche après une heure ou si un résultat a expiré.
 - **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
   reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
   durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
-  `.torrent` marqués privés : un magnet ne dit pas s'il l'est.
+  `.torrent` marqués privés. Conveyarr essaie donc le fichier avant le magnet
+  quand Prowlarr propose les deux.
 - **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
   Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
 - **Release refusée** par Debrid-Link : les recherches automatiques de Radarr et
   Sonarr l'ignorent pendant 1 h ou 24 h selon la raison. Un ajout à la main
   redemande toujours.
-- **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
-  affichés en haut des transferts.
+- **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
+  toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
+  télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
   Pour le servir sous `/conveyarr/`, redirige `/conveyarr` vers `/conveyarr/`
   et retire le préfixe avant de transmettre chaque requête à Conveyarr.
   Si tes applications passent par ce proxy, indique aussi le préfixe dans
   l’adresse de Conveyarr dans les réglages.
+  Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
+  `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
+  proxy partagent la même limite de dix essais en cinq minutes.
 - **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
   tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
 

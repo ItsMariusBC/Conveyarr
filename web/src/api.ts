@@ -57,6 +57,7 @@ export interface Account {
   error?: string
   type: number
   premiumDays: number
+  limitsAt?: number
   limits?: Record<string, { current: number; value: number }>
 }
 

@@ -3,8 +3,10 @@ package engine
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
@@ -38,9 +40,10 @@ type Settings struct {
 	Arrs      []arr.Instance `json:"arrs"`
 	PublicURL string         `json:"publicURL"`
 
-	Username      string `json:"username"`
-	PasswordHash  string `json:"passwordHash"`
-	SessionSecret string `json:"sessionSecret"`
+	Username        string           `json:"username"`
+	PasswordHash    string           `json:"passwordHash"`
+	SessionSecret   string           `json:"sessionSecret"`
+	RevokedSessions map[string]int64 `json:"revokedSessions,omitempty"`
 	// ClientUser and ClientPass are the credentials given to the *arr apps, so
 	// that the user's own password never leaves Conveyarr.
 	ClientUser string `json:"clientUser"`
@@ -88,6 +91,8 @@ func (s *Settings) normalize() {
 		}
 	}
 	s.IgnoreExt = ext
+	now := time.Now().Unix()
+	maps.DeleteFunc(s.RevokedSessions, func(_ string, exp int64) bool { return exp <= now })
 	if s.SessionSecret == "" {
 		s.SessionSecret = RandomToken(32)
 	}
@@ -133,6 +138,7 @@ func (c *Config) Get() Settings {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s := c.s
+	s.RevokedSessions = maps.Clone(s.RevokedSessions)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
 	s.IgnoreExt = append([]string(nil), s.IgnoreExt...)
 	return s
@@ -143,9 +149,13 @@ func (c *Config) Update(fn func(*Settings) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.s
+	s.RevokedSessions = maps.Clone(s.RevokedSessions)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
 	if err := fn(&s); err != nil {
 		return err
+	}
+	if s.SessionSecret != c.s.SessionSecret {
+		s.RevokedSessions = nil
 	}
 	s.normalize()
 	if err := c.db.PutMeta("settings", s); err != nil {

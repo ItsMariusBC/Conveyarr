@@ -47,8 +47,8 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
     setBusy(true)
     setError(undefined)
     try {
-      const r = await api<{ account?: Account }>('PUT', '/settings', { ...settings, debridKey: key })
-      if (r.account && !r.account.ok) setError(r.account.error)
+      const r = await api<{ account: Account }>('PUT', '/settings', { debridKey: key })
+      if (!r.account?.ok) setError(r.account?.error ?? 'Vérification de la clé impossible.')
       else {
         toast('Compte Debrid-Link connecté')
         setKey('')
@@ -82,7 +82,11 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
         }}
       >
         {settings.hasKey && account?.ok && (
-          <Note tone="good">{account.premiumDays > 0 ? `Compte premium connecté, encore ${count(account.premiumDays, 'jour')}.` : 'Compte connecté, sans abonnement premium.'}</Note>
+          <Note tone="good">
+            {account.type === 2 ? 'Compte premium à vie connecté.' : account.type === 1
+              ? `Compte premium connecté, encore ${account.premiumDays > 0 ? count(account.premiumDays, 'jour') : 'moins d’un jour'}.`
+              : 'Compte connecté, sans abonnement premium.'}
+          </Note>
         )}
         <TextField
           label="Clé API"
@@ -332,8 +336,13 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
     setBusy(true)
     setError(undefined)
     try {
-      await api('PUT', '/settings', { ...s, debridKey: '', ignoreExt: s.ignoreExt.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) })
-      toast('Réglages enregistrés')
+      const { ignoreExt, ...others } = changes
+      const { applied } = await api<{ applied: boolean }>('PUT', '/settings', {
+        ...others,
+        ...(ignoreExt !== undefined && { ignoreExt: ignoreExt.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) }),
+      })
+      if (applied) toast('Réglages enregistrés')
+      else setError('Réglages enregistrés. Les limites restent en attente sur aria2, Conveyarr réessaie automatiquement.')
       await reload()
       setChanges((current) => current === changes ? {} : current)
     } catch (e) {

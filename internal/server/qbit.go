@@ -41,7 +41,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v2/auth/login", s.qbitLogin)
 	mux.HandleFunc("/api/v2/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: qbitCookie, Path: "/", MaxAge: -1})
+		s.logout(w, r, qbitCookie, "qbit")
 	})
 	handle("app/version", text(qbitVersion))
 	handle("app/webapiVersion", text(qbitAPI))
@@ -150,24 +150,33 @@ func (s *Server) qbitAllowed(r *http.Request) bool {
 	if key, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found {
 		return same(key, set.ClientPass)
 	}
-	return hasSession(r, set.SessionSecret, qbitCookie, "qbit")
+	return hasSession(r, set, qbitCookie, "qbit")
 }
 
 func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if s.banned(ip) {
-		http.Error(w, "User's IP is banned for too many failed login attempts", http.StatusForbidden)
+	err := r.ParseForm()
+	if err == nil && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		err = r.ParseMultipartForm(maxRequest)
+	}
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+		}
 		return
 	}
 	set := s.Engine.Config.Get()
-	user, pass := r.FormValue("username"), r.FormValue("password")
-	good := same(user, set.ClientUser) && same(pass, set.ClientPass) || checkUser(set, user, pass)
-	s.noteLogin(ip, good)
+	good, limited := s.login(r, set, r.FormValue("username"), r.FormValue("password"), true)
+	if limited {
+		http.Error(w, "User's IP is banned for too many failed login attempts", http.StatusForbidden)
+		return
+	}
 	if !good {
 		io.WriteString(w, "Fails.")
 		return
 	}
-	s.setSession(w, r, qbitCookie, "qbit", http.SameSiteStrictMode)
+	setSession(w, r, set.SessionSecret, qbitCookie, "qbit", http.SameSiteStrictMode)
 	io.WriteString(w, "Ok.")
 }
 
