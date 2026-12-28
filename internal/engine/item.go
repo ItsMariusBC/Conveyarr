@@ -62,6 +62,7 @@ func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
 // Item is a torrent handled by Conveyarr.
 type Item struct {
 	Hash     string    `json:"hash"`
+	HashV2   string    `json:"hashV2,omitempty"`
 	Name     string    `json:"name"`
 	Category string    `json:"category"`
 	Manual   bool      `json:"manual,omitempty"` // added outside the qBittorrent API
@@ -163,6 +164,7 @@ func (it *Item) needsURL() bool {
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
 	Hash          string     `json:"hash"`
+	HashV2        string     `json:"-"`
 	Name          string     `json:"name"`
 	Category      string     `json:"category"`
 	Tags          []string   `json:"tags"`
@@ -208,7 +210,7 @@ type FileView struct {
 func (e *Engine) view(it *Item) View {
 	total, have := it.size()
 	v := View{
-		Hash: it.Hash, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
+		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,

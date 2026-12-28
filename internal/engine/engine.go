@@ -273,6 +273,27 @@ func (e *Engine) save(it *Item) error {
 	return err
 }
 
+// ResolveHash maps the v2 hash of a hybrid to the v1 key used by the apps.
+func (e *Engine) ResolveHash(hash string) string {
+	if len(hash) != 64 {
+		return hash
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.resolveHash(strings.ToLower(hash))
+}
+
+func (e *Engine) resolveHash(hash string) string {
+	if e.items[hash] == nil {
+		for _, it := range e.items {
+			if it.HashV2 == hash {
+				return it.Hash
+			}
+		}
+	}
+	return hash
+}
+
 // AddRequest describes a torrent to add. Set Magnet or File.
 type AddRequest struct {
 	Magnet   string
@@ -304,6 +325,15 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
+	if meta.HashV2 != "" {
+		key := e.resolveHash(meta.HashV2)
+		if meta.Hash == meta.HashV2 {
+			meta.Hash = key
+		} else if key != meta.Hash && e.items[key] != nil {
+			e.mu.Unlock()
+			return "", &RejectError{Msg: "cette empreinte v2 est déjà associée à un autre transfert"}
+		}
+	}
 	old := e.items[meta.Hash]
 	if old != nil && old.adding != nil {
 		done := old.adding
@@ -343,7 +373,7 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 	now := time.Now()
 	it := &Item{
-		Hash: meta.Hash, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
+		Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
 		Magnet: r.Magnet, Private: meta.Private, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 	}

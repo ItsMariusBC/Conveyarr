@@ -235,7 +235,11 @@ func (s *Server) hashes(v string) []string {
 		}
 		return out
 	}
-	return strings.FieldsFunc(v, func(c rune) bool { return c == '|' })
+	hashes := strings.FieldsFunc(v, func(c rune) bool { return c == '|' })
+	for i, hash := range hashes {
+		hashes[i] = s.Engine.ResolveHash(hash)
+	}
+	return hashes
 }
 
 // qbitState maps an item to the qBittorrent state with the same meaning for
@@ -259,6 +263,13 @@ func qbitState(v engine.View) string {
 	}
 }
 
+func magnetURI(hash string) string {
+	if len(hash) == 64 {
+		return "magnet:?xt=urn:btmh:1220" + hash
+	}
+	return "magnet:?xt=urn:btih:" + hash
+}
+
 func qbitTorrent(v engine.View) map[string]any {
 	speed := v.Speed
 	if speed == 0 {
@@ -273,8 +284,14 @@ func qbitTorrent(v engine.View) map[string]any {
 		doneAt = -1
 	}
 	state := qbitState(v)
+	v1, v2, magnet := v.Hash, v.HashV2, magnetURI(v.Hash)
+	if len(v.Hash) == 64 {
+		v1, v2 = "", v.Hash
+	} else if v2 != "" {
+		magnet += "&xt=urn:btmh:1220" + v2
+	}
 	return map[string]any{
-		"hash": v.Hash, "infohash_v1": v.Hash, "infohash_v2": "", "name": v.Name, "size": v.Size, "total_size": v.Size,
+		"hash": v.Hash, "infohash_v1": v1, "infohash_v2": v2, "name": v.Name, "size": v.Size, "total_size": v.Size,
 		"progress": v.Progress, "dlspeed": speed, "upspeed": 0, "eta": eta, "state": state,
 		"category": v.Category, "tags": strings.Join(v.Tags, ", "),
 		"save_path": v.SavePath, "content_path": v.ContentPath, "root_path": v.ContentPath, "download_path": "",
@@ -286,7 +303,7 @@ func qbitTorrent(v engine.View) map[string]any {
 		"ratio": 1, "ratio_limit": 0, "max_ratio": 0, "seeding_time": 0, "seeding_time_limit": -2, "max_seeding_time": -1,
 		"inactive_seeding_time_limit": -2, "max_inactive_seeding_time": -1,
 		"availability": 1, "auto_tmm": false, "force_start": false, "seq_dl": false, "f_l_piece_prio": false, "super_seeding": false,
-		"dl_limit": 0, "up_limit": 0, "magnet_uri": "magnet:?xt=urn:btih:" + v.Hash, "tracker": "", "trackers_count": 0, "time_active": 0,
+		"dl_limit": 0, "up_limit": 0, "magnet_uri": magnet, "tracker": "", "trackers_count": 0, "time_active": 0,
 	}
 }
 
@@ -363,7 +380,7 @@ func compareAny(a, b any) int {
 }
 
 func (s *Server) qbitItem(w http.ResponseWriter, r *http.Request) (engine.View, bool) {
-	v, ok := s.Engine.Item(r.FormValue("hash"))
+	v, ok := s.Engine.Item(s.Engine.ResolveHash(r.FormValue("hash")))
 	if !ok {
 		http.Error(w, "Not Found", http.StatusNotFound)
 	}
@@ -383,7 +400,7 @@ func (s *Server) qbitProperties(w http.ResponseWriter, r *http.Request) {
 	}
 	t := qbitTorrent(v)
 	writeJSON(w, 200, map[string]any{
-		"hash": v.Hash, "infohash_v1": v.Hash, "infohash_v2": "", "name": v.Name, "save_path": v.SavePath, "download_path": "",
+		"hash": v.Hash, "infohash_v1": t["infohash_v1"], "infohash_v2": t["infohash_v2"], "name": v.Name, "save_path": v.SavePath, "download_path": "",
 		"creation_date": v.AddedAt, "addition_date": v.AddedAt, "completion_date": t["completion_on"], "piece_size": 4 << 20,
 		"comment": "", "created_by": "Conveyarr", "is_private": v.Private, "total_size": v.Size, "total_downloaded": v.Completed, "total_uploaded": 0,
 		"dl_speed": t["dlspeed"], "dl_speed_avg": t["dlspeed"], "up_speed": 0, "up_speed_avg": 0, "eta": t["eta"],

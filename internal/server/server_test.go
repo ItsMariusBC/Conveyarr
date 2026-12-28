@@ -272,6 +272,42 @@ func TestStoppedAdds(t *testing.T) {
 	}
 }
 
+func TestTorrentHashes(t *testing.T) {
+	r, c := qbitRig(t)
+	for _, hybrid := range []bool{false, true} {
+		v1, v2 := "", strings.Repeat("c", 64)
+		link := v2
+		magnet := "magnet:?xt=urn:btmh:1220" + v2
+		if hybrid {
+			v1 = hash
+			magnet = "magnet:?xt=urn:btih:" + v1 + "&xt=urn:btmh:1220" + v2
+			link = magnet
+		}
+		code, body := r.form(c, "torrents/add", url.Values{"urls": {link}, "paused": {"True"}})
+		r.want("add", code, body, 200, "Ok.")
+		id := v2
+		if hybrid {
+			id = v1
+		}
+		code, body = r.form(c, "torrents/info", url.Values{"hashes": {strings.ToUpper(v2)}})
+		var out []struct {
+			Hash   string
+			V1     string `json:"infohash_v1"`
+			V2     string `json:"infohash_v2"`
+			Magnet string `json:"magnet_uri"`
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &out) != nil || len(out) != 1 || out[0].Hash != id || out[0].V1 != v1 || out[0].V2 != v2 || out[0].Magnet != magnet {
+			t.Errorf("unexpected hashes: %d %s", code, body)
+		}
+		code, body = r.form(c, "torrents/properties", url.Values{"hash": {v2}})
+		r.want("properties", code, body, 200, `"infohash_v2":"`+v2+`"`)
+		r.form(c, "torrents/delete", url.Values{"hashes": {v2}})
+		if len(r.eng.List()) != 0 {
+			t.Fatal("delete by v2 hash failed")
+		}
+	}
+}
+
 func TestUploadAndSecrets(t *testing.T) {
 	r := newRig(t)
 	c := client()
