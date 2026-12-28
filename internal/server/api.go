@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
 func (s *Server) apiRoutes(mux *http.ServeMux) {
@@ -562,17 +564,22 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Download links contain Prowlarr's API key: the browser only gets a token.
+	const maxReleases = 5000
+	found = found[:min(len(found), maxReleases)]
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for t, c := range s.releases {
-		if time.Since(c.at) > time.Hour {
+	maps.DeleteFunc(s.releases, func(_ string, c cachedRelease) bool { return time.Since(c.at) >= time.Hour })
+	if excess := len(s.releases) + len(found) - maxReleases; excess > 0 {
+		oldest := slices.SortedFunc(maps.Keys(s.releases), func(a, b string) int {
+			return s.releases[a].at.Compare(s.releases[b].at)
+		})
+		for _, t := range oldest[:excess] {
 			delete(s.releases, t)
 		}
 	}
 	out := make([]searchResult, 0, len(found))
 	for _, f := range found {
 		t := engine.RandomToken(8)
-		s.releases[t] = cachedRelease{f, time.Now()}
+		s.releases[t] = cachedRelease{f.DownloadURL, f.MagnetURL, *prowlarr, time.Now()}
 		cat := ""
 		if len(f.Categories) > 0 {
 			cat = f.Categories[0].Name
@@ -580,8 +587,9 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(f.InfoURL, "http://") && !strings.HasPrefix(f.InfoURL, "https://") {
 			f.InfoURL = ""
 		}
-		out = append(out, searchResult{t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, f.PublishDate.Unix(), f.InfoURL, cat})
+		out = append(out, searchResult{t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, max(0, f.PublishDate.Unix()), f.InfoURL, cat})
 	}
+	s.mu.Unlock()
 	writeJSON(w, 200, out)
 }
 
@@ -596,17 +604,27 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	c, found := s.releases[in.Token]
 	s.mu.Unlock()
-	if !found {
+	if !found || time.Since(c.at) >= time.Hour || !slices.Contains(s.Engine.Config.Get().Arrs, c.source) {
 		fail(w, http.StatusGone, "résultat expiré, relance la recherche")
 		return
 	}
-	link := c.r.MagnetURL
-	if link == "" {
-		link = c.r.DownloadURL
-	}
 	req := engine.AddRequest{Category: in.Category}
 	var err error
-	if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
+	// Only the file can carry the private flag. Fall back before submission.
+	if c.download != "" {
+		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.download)
+		if err == nil && c.magnet != "" {
+			if req.Magnet != "" {
+				_, err = torrent.ParseMagnet(req.Magnet)
+			} else {
+				_, err = torrent.ParseFile(req.File)
+			}
+		}
+	}
+	if c.download == "" || err != nil && c.magnet != "" && c.magnet != c.download {
+		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.magnet)
+	}
+	if err == nil {
 		_, err = s.Engine.Add(req)
 	}
 	s.reply(w, err, map[string]bool{"ok": true})

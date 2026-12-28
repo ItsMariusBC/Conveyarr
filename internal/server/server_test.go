@@ -459,3 +459,57 @@ func TestLogout(t *testing.T) {
 		r.want("other session", code, body, 200, "")
 	}
 }
+
+func TestSearchDownloads(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	var downloads atomic.Int32
+	indexer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		downloads.Add(1)
+		if req.Referer() != "" {
+			t.Error("unexpected referrer")
+		}
+		if req.URL.Path == "/file" {
+			io.WriteString(w, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1eee")
+		} else {
+			io.WriteString(w, "<html>")
+		}
+	}))
+	defer indexer.Close()
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/v1/search" {
+			var results []map[string]string
+			for _, name := range []string{"file", "missing"} {
+				results = append(results, map[string]string{"protocol": "torrent", "downloadUrl": "http://" + req.Host + "/" + name + "?apikey=test", "magnetUrl": film})
+			}
+			json.NewEncoder(w).Encode(results)
+			return
+		}
+		http.Redirect(w, req, indexer.URL+req.URL.Path, http.StatusFound)
+	}))
+	defer prowlarr.Close()
+	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Arrs = []arr.Instance{{ID: "p", Kind: arr.Prowlarr, URL: prowlarr.URL}}
+		return nil
+	})
+	code, body := r.api(c, "GET", "/search?q=Film", nil)
+	r.want("search", code, body, 200, `"date":0`)
+	var found []struct{ Token string }
+	if err := json.Unmarshal([]byte(body), &found); err != nil || len(found) != 2 || strings.Contains(body, "apikey") {
+		t.Fatalf("unexpected results: %s", body)
+	}
+	for i, result := range found {
+		code, body := r.api(c, "POST", "/grab", result)
+		r.want("grab", code, body, 200, "")
+		if i == 0 && !r.eng.List()[0].Private {
+			t.Error("private flag lost")
+		}
+	}
+	if _, ok := r.eng.Item(hash); !ok || downloads.Load() != 2 {
+		t.Errorf("expected file then fallback, got %d downloads", downloads.Load())
+	}
+	r.api(c, "DELETE", "/arrs/p", nil)
+	code, body = r.api(c, "POST", "/grab", found[0])
+	r.want("removed Prowlarr", code, body, 410, "expiré")
+}

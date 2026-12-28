@@ -108,10 +108,15 @@ signale dans les réglages et réessaie automatiquement.
 
 ## Bon à savoir
 
+- **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
+  les torrents de la première page demandée (200 résultats). « Aucune source
+  signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
+  Relance la recherche après une heure ou si un résultat a expiré.
 - **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
   reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
   durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
-  `.torrent` marqués privés : un magnet ne dit pas s'il l'est.
+  `.torrent` marqués privés. Conveyarr essaie donc le fichier avant le magnet
+  quand Prowlarr propose les deux.
 - **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
   Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
 - **Release refusée** par Debrid-Link : les recherches automatiques de Radarr et

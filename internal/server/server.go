@@ -77,8 +77,9 @@ type loginFails struct {
 }
 
 type cachedRelease struct {
-	r  arr.Release
-	at time.Time
+	download, magnet string
+	source           arr.Instance
+	at               time.Time
 }
 
 // Handler returns the routes.
@@ -329,6 +330,7 @@ func fail(w http.ResponseWriter, code int, msg string) {
 var fetcher = &http.Client{
 	Timeout: 60 * time.Second,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer") // Prowlarr links contain its API key.
 		if req.URL.Scheme == "magnet" || len(via) > 5 {
 			return http.ErrUseLastResponse
 		}

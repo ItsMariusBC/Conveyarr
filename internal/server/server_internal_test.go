@@ -113,3 +113,12 @@ func TestCanceledAccountCheck(t *testing.T) {
 		t.Error("canceled request cached")
 	}
 }
+
+func TestExpiredResult(t *testing.T) {
+	s := &Server{releases: map[string]cachedRelease{"old": {at: time.Now().Add(-time.Hour)}}}
+	w := httptest.NewRecorder()
+	s.apiGrab(w, httptest.NewRequest("POST", "/api/grab", strings.NewReader(`{"token":"old"}`)))
+	if w.Code != http.StatusGone {
+		t.Errorf("got %d, want 410", w.Code)
+	}
+}

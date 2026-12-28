@@ -123,7 +123,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: () => vo
                       <p className="font-medium [overflow-wrap:anywhere]"><Name>{r.title}</Name></p>
                     )}
                     <p className="text-sm text-muted tabular-nums">
-                      {[bytes(r.size), count(r.seeders, 'source'), r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
+                      {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
                     </p>
                   </div>
                   <Button onClick={() => grab(r)} busy={sent[r.token] === 'busy'} disabled={!!sent[r.token]} aria-label={`Télécharger ${r.title}`} className="px-3">
