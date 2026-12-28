@@ -730,3 +730,39 @@ func TestQuotaRecoveryStartsOneAtATime(t *testing.T) {
 		}
 	}
 }
+
+func TestManualRetryClearsRefusal(t *testing.T) {
+	refuse := true
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if refuse {
+			fmt.Fprint(w, `{"success":false,"error":"notAddTorrent"}`)
+		} else {
+			fmt.Fprint(w, `{"success":true,"value":{"id":"s","status":4}}`)
+		}
+	})
+	req := AddRequest{Magnet: seedMagnet("a"), Automatic: true, Paused: true}
+	h, _ := e.Add(req)
+	e.SetPaused(h, false)
+	e.submitTick()
+	refuse = false
+	if err := e.Retry(h); err != nil {
+		t.Fatal(err)
+	}
+	e.submitTick()
+	if _, err := e.Add(req); err != nil {
+		t.Fatal("obsolete refusal", err)
+	}
+}
+
+func TestRetryCannotInheritAnotherAccount(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"success":true,"value":{"id":"s","hashString":%q,"status":4}}`, strings.Repeat("a", 40))
+	})
+	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
+	it := e.item(h)
+	it.Paused, it.Account, it.Owned, it.RemoteID = false, "old", true, "s"
+	e.submitTick()
+	if it.Owned {
+		t.Fatal("inherited another account's ownership")
+	}
+}

@@ -367,16 +367,9 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 			return "", err
 		}
 	}
-	if old, ok := e.rejected[meta.Hash]; ok {
-		if r.Automatic && time.Now().Before(old.Until) {
-			e.mu.Unlock()
-			return "", &RejectError{Msg: old.Message}
-		}
-		delete(e.rejected, meta.Hash)
-		if err := e.db.PutMeta("rejected:"+e.account, e.rejected); err != nil {
-			e.mu.Unlock()
-			return "", err
-		}
+	if old := e.rejected[meta.Hash]; r.Automatic && time.Now().Before(old.Until) {
+		e.mu.Unlock()
+		return "", &RejectError{Msg: old.Message}
 	}
 	if err := e.addCategory(r.Category); err != nil {
 		e.mu.Unlock()
@@ -496,8 +489,17 @@ func (e *Engine) submit(it *Item, initial bool) error {
 			e.mu.Unlock()
 			return nil
 		}
-		it.Submitting, it.Account = true, account
-		err = e.save(it)
+		if old, ok := e.rejected[hash]; ok {
+			delete(e.rejected, hash)
+			if err = e.db.PutMeta("rejected:"+account, e.rejected); err != nil {
+				e.rejected[hash] = old
+			}
+		}
+		if err == nil {
+			it.Owned = it.Owned && it.Account == account
+			it.Submitting, it.Account = true, account
+			err = e.save(it)
+		}
 		e.mu.Unlock()
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
@@ -534,6 +536,9 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		it.Submitting = false
 		owned := t.Hash != "" && (t.New || it.Owned && it.RemoteID == t.ID && it.Account == account)
 		if it.RemoteID != t.ID {
+			if it.Owned {
+				slog.Warn("ancien torrent conservé sur Debrid-Link, identifiant modifié", "nom", name)
+			}
 			it.RemoteDoneAt = time.Time{}
 		}
 		for _, r := range e.removals {
