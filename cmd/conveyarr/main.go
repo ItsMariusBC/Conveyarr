@@ -110,7 +110,7 @@ func run(port string, logs *server.Logs) error {
 
 	var aria *aria2.Client
 	if url := os.Getenv("ARIA2_RPC_URL"); url != "" {
-		aria = aria2.Remote(url, os.Getenv("ARIA2_RPC_SECRET"), downloads)
+		aria = aria2.Remote(ctx, url, os.Getenv("ARIA2_RPC_SECRET"), downloads)
 	} else if aria, err = aria2.Spawn(ctx, env("ARIA2_BIN", "aria2c"), config, downloads, func() aria2.Tuning { return cfg.Get().Tuning() }); err != nil {
 		return err
 	}

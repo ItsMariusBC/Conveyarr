@@ -97,6 +97,7 @@ export interface Settings {
   hasKey: boolean
   cachedOnly: boolean
   removeRemote: boolean
+  seedPrivateHours: number
   autoBlocklist: boolean
   stallMinutes: number
   maxConcurrent: number

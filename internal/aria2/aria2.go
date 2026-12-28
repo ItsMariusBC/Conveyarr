@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type Client struct {
 	http   *http.Client
 	ready  atomic.Bool
 	alloc  string
+	done   chan struct{} // closed once our own process has ended
 }
 
 func newHTTP() *http.Client {
@@ -45,10 +47,27 @@ func newHTTP() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4}}
 }
 
-// Remote uses an aria2 that is already running.
-func Remote(url, secret, downloadDir string) *Client {
+// Remote uses an aria2 that is already running, and watches it until ctx ends.
+func Remote(ctx context.Context, url, secret, downloadDir string) *Client {
 	c := &Client{url: url, secret: secret, http: newHTTP(), alloc: Allocation(downloadDir)}
-	c.ready.Store(true)
+	go func() {
+		first := true
+		for ctx.Err() == nil {
+			_, err := c.Version(ctx)
+			was := c.ready.Swap(err == nil)
+			if err != nil && (was || first) && ctx.Err() == nil {
+				slog.Warn("aria2 externe injoignable, les téléchargements attendent", "err", err)
+			}
+			if err == nil && !was {
+				slog.Info("aria2 externe connecté")
+			}
+			first = false
+			select {
+			case <-ctx.Done():
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}()
 	return c
 }
 
@@ -70,6 +89,7 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 		secret: hex.EncodeToString(b),
 		http:   newHTTP(),
 		alloc:  Allocation(downloadDir),
+		done:   make(chan struct{}),
 	}
 	// The secret goes through a private file, not the command line, which any
 	// local user can read.
@@ -77,6 +97,7 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 	stopPrevious(ctx, conf)
 
 	go func() {
+		defer close(c.done)
 		wait := time.Second
 		for ctx.Err() == nil {
 			if err := os.WriteFile(conf, []byte(c.config(port, downloadDir, tuning())), 0o600); err != nil {
@@ -159,10 +180,13 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+var linkRe = regexp.MustCompile(`https?://\S+`)
+
+// String hides the links: anyone who has one can download the file.
 func (t *tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return strings.TrimSpace(string(t.b))
+	return strings.TrimSpace(linkRe.ReplaceAllString(string(t.b), "[lien]"))
 }
 
 func (c *Client) config(port int, dir string, t Tuning) string {
@@ -200,6 +224,15 @@ func (c *Client) waitReady(ctx context.Context) {
 			return
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// Wait blocks until the process that Spawn started has ended. aria2 saves the
+// position of its downloads while it stops, so leaving earlier would lose the
+// last seconds and let it write behind our back.
+func (c *Client) Wait() {
+	if c.done != nil {
+		<-c.done
 	}
 }
 

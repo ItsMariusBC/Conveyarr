@@ -34,6 +34,7 @@ type rig struct {
 	source string
 	dir    string
 	stop   func()
+	remote string // RPC address of an aria2 that runs elsewhere
 }
 
 // newRig starts an engine with a real aria2 and a fake Debrid-Link.
@@ -74,8 +75,10 @@ func (r *rig) start(set func(*engine.Settings)) {
 	root := filepath.Join(r.dir, "downloads")
 	os.MkdirAll(root, 0o777)
 	ctx, cancel := context.WithCancel(context.Background())
-	aria, err := aria2.Spawn(ctx, "aria2c", r.dir, root, func() aria2.Tuning { return cfg.Get().Tuning() })
-	if err != nil {
+	var aria *aria2.Client
+	if r.remote != "" {
+		aria = aria2.Remote(ctx, r.remote, "secret", root)
+	} else if aria, err = aria2.Spawn(ctx, "aria2c", r.dir, root, func() aria2.Tuning { return cfg.Get().Tuning() }); err != nil {
 		r.Fatal(err)
 	}
 	dl := debridlink.New(r.url+"/api/v2", func() string { return cfg.Get().DebridKey })

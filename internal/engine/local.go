@@ -57,7 +57,7 @@ func (e *Engine) localTick() {
 			f.speed, f.conns = 0, 0 // aria2's average takes a while to drop
 		}
 		if st.Completed > 0 {
-			f.completed = st.Completed
+			f.Completed = st.Completed
 		}
 		switch {
 		case st.Missing || st.State == "removed":
@@ -72,7 +72,7 @@ func (e *Engine) localTick() {
 			stop = append(stop, e.fileFailed(it, f, st.ErrorCode, st.ErrorText)...)
 		case !it.Paused:
 			busy++
-			pending += max(0, f.Size-f.completed)
+			pending += e.missingSpace(it, f)
 		}
 	}
 	var finished []*Item
@@ -123,10 +123,10 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			if len(out) >= slots {
 				return out
 			}
-			if !f.ready() || f.gid != "" || f.url == "" || now.Before(f.next) {
+			if !f.ready() || f.gid != "" || (f.url == "" && f.Size > 0) || now.Before(f.next) {
 				continue
 			}
-			left := f.Size - f.completed
+			left := e.missingSpace(it, f)
 			if free >= 0 && free-pending < left+diskReserve {
 				it.notice = "espace disque insuffisant"
 				f.next = now.Add(30 * time.Second)
@@ -141,6 +141,12 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 		}
 	}
 	return out
+}
+
+// missingSpace returns what a file will still take from the disk. aria2 may
+// have reserved its full size already, whatever was downloaded.
+func (e *Engine) missingSpace(it *Item, f *File) int64 {
+	return max(0, f.Size-allocated(e.partPath(it, f)))
 }
 
 func (e *Engine) start(r ref, set Settings) {
@@ -204,7 +210,7 @@ func (e *Engine) fileComplete(it *Item, f *File) {
 		e.fileFailed(it, f, "", fmt.Sprintf("taille inattendue : %d octets au lieu de %d", st.Size(), f.Size))
 		return
 	}
-	f.Size, f.completed, f.Done, f.retries = st.Size(), st.Size(), true, 0
+	f.Size, f.Completed, f.Done, f.retries = st.Size(), st.Size(), true, 0
 	e.save(it)
 }
 
@@ -244,6 +250,7 @@ func (e *Engine) fileFailed(it *Item, f *File, code, msg string) (stop []string)
 // that nobody sees a partial folder.
 func (e *Engine) finalize(it *Item) {
 	e.mu.Lock()
+	hash, src := it.Hash, e.incompletePath(it.Hash)
 	base, name := e.CategoryPath(it.Category), folderName(it.Name)
 	taken := func(n string) bool {
 		for _, o := range e.items {
@@ -254,17 +261,34 @@ func (e *Engine) finalize(it *Item) {
 		_, err := os.Lstat(filepath.Join(base, n))
 		return err == nil
 	}
-	if taken(name) {
-		name += " [" + it.Hash[:8] + "]"
+	moved := false
+	if it.Folder != "" {
+		// Conveyarr stopped during the move: the reserved name tells whether it
+		// was over.
+		base, name = it.SavePath, it.Folder
+		_, err := os.Lstat(filepath.Join(base, name))
+		moved = err == nil // it only appears once complete
+	} else {
+		free := name
+		for n := 1; taken(free); n++ {
+			free = fmt.Sprintf("%s [%s]", name, hash[:8])
+			if n > 1 {
+				free = fmt.Sprintf("%s [%s-%d]", name, hash[:8], n)
+			}
+		}
+		name = free
+		it.SavePath, it.Folder = base, name
+		e.save(it)
 	}
-	// Reserve the name before unlocking.
-	it.SavePath, it.Folder = base, name
-	hash := it.Hash
 	e.mu.Unlock()
 
 	dst := filepath.Join(base, name)
-	os.RemoveAll(dst) // only our own leftover: the name is free or holds our hash
-	err := moveDir(e.incompletePath(hash), dst)
+	var err error
+	if moved {
+		os.RemoveAll(src)
+	} else {
+		err = moveDir(src, dst)
+	}
 
 	e.mu.Lock()
 	it.busy = false

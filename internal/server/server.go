@@ -318,7 +318,8 @@ func (s *Server) accountStatus(ctx context.Context, force bool) accountInfo {
 	s.accAt = time.Now() // one refresh at a time
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	// A closed browser tab must not leave an error for the next visitor.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
 	var info accountInfo
 	a, err := s.Engine.Debrid.Account(ctx)

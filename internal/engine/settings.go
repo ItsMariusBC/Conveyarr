@@ -19,6 +19,9 @@ type Settings struct {
 	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
 	// they are deleted here.
 	RemoveRemote bool `json:"removeRemote"`
+	// SeedPrivateHours delays that deletion for the torrents of private
+	// trackers, which ban those who stop sharing too early.
+	SeedPrivateHours int `json:"seedPrivateHours"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
 	AutoBlocklist bool `json:"autoBlocklist"`
@@ -46,7 +49,10 @@ type Settings struct {
 
 func defaults() Settings {
 	return Settings{
-		RemoveRemote:  true,
+		RemoveRemote: true,
+
+		SeedPrivateHours: 72,
+
 		AutoBlocklist: true,
 		StallMinutes:  60,
 		MaxConcurrent: 4,
@@ -74,6 +80,7 @@ func (s *Settings) normalize() {
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
 	s.LimitKB = max(0, s.LimitKB)
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
+	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
 	var ext []string
 	for _, e := range s.IgnoreExt {
 		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {

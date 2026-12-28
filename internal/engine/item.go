@@ -39,14 +39,16 @@ type File struct {
 	Percent float64 `json:"percent"` // on Debrid-Link
 	Skip    bool    `json:"skip"`
 	Done    bool    `json:"done"`
+	// Completed is the number of bytes on this side. aria2 knows better, this
+	// only fills the gap after a restart.
+	Completed int64 `json:"completed,omitempty"`
 
-	url       string
-	gid       string
-	completed int64
-	speed     int64
-	conns     int
-	retries   int
-	next      time.Time
+	url     string
+	gid     string
+	speed   int64
+	conns   int
+	retries int
+	next    time.Time
 }
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
@@ -90,7 +92,8 @@ type Item struct {
 	advancedAt   time.Time // last remote progress
 	missing      int
 	resubmits    int
-	attempts     int // failed submissions, then failed reports
+	attempts     int       // failed submissions, then failed reports
+	noURLSince   time.Time // finished on Debrid-Link, but without a link
 	nextTry      time.Time
 	busy         bool // a goroutine is submitting or finalizing it
 	arrState     string
@@ -113,7 +116,7 @@ func (it *Item) size() (total, have int64) {
 		if f.Done {
 			have += f.Size
 		} else {
-			have += min(f.completed, f.Size)
+			have += min(f.Completed, f.Size)
 		}
 	}
 	if len(it.Files) == 0 {
@@ -133,7 +136,7 @@ func (it *Item) remoteReady() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" {
+		if f.ready() && f.url == "" && f.Size > 0 {
 			return true
 		}
 	}
@@ -199,7 +202,7 @@ func (e *Engine) view(it *Item) View {
 		v.DoneAt = it.DoneAt.Unix()
 	}
 	for _, f := range it.Files {
-		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
+		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {
 			fv.Completed = f.Size
 		}

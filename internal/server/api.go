@@ -235,6 +235,7 @@ type publicSettings struct {
 	CachedOnly    bool     `json:"cachedOnly"`
 	RemoveRemote  bool     `json:"removeRemote"`
 	AutoBlocklist bool     `json:"autoBlocklist"`
+	SeedPrivate   int      `json:"seedPrivateHours"`
 	StallMinutes  int      `json:"stallMinutes"`
 	MaxConcurrent int      `json:"maxConcurrent"`
 	Connections   int      `json:"connections"`
@@ -261,7 +262,7 @@ type publicArr struct {
 func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	out := publicSettings{
-		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, AutoBlocklist: set.AutoBlocklist,
+		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
@@ -283,6 +284,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 			set.DebridKey, newKey = k, true
 		}
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
+		set.SeedPrivateHours = in.SeedPrivate
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
 		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
 		return nil

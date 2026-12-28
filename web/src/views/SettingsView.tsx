@@ -293,7 +293,7 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
     setExt(settings.ignoreExt.join(', '))
   }, [settings])
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((o) => ({ ...o, [k]: v }))
-  const numeric = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes', min: number, max: number) => ({
+  const numeric = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedPrivateHours', min: number, max: number) => ({
     type: 'number',
     inputMode: 'numeric' as const,
     min,
@@ -359,10 +359,19 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
           <Check label="N'accepter que les torrents déjà en cache" hint="Les autres sont refusés aussitôt, et Radarr ou Sonarr essaie la version suivante." checked={s.cachedOnly} onChange={(v) => set('cachedOnly', v)} />
           <Check
             label="Nettoyer Debrid-Link après l'import"
-            hint="Seuls les torrents ajoutés par Conveyarr sont retirés. Décoche si tu dois garder le partage actif, par exemple pour un tracker privé."
+            hint="Seuls les torrents ajoutés par Conveyarr sont retirés."
             checked={s.removeRemote}
             onChange={(v) => set('removeRemote', v)}
           />
+          {s.removeRemote && (
+            <TextField
+              label="Partager les torrents de trackers privés pendant"
+              suffix="h"
+              className="max-w-60"
+              {...numeric('seedPrivateHours', 0, 1440)}
+              hint="Ils restent sur Debrid-Link jusque-là. Tes fichiers sont importés sans attendre."
+            />
+          )}
           <Check label="Ignorer les extraits vidéo" hint="Les petits fichiers « sample » ne sont pas téléchargés." checked={s.skipSamples} onChange={(v) => set('skipSamples', v)} />
         </div>
         <TextField label="Extensions à ne pas télécharger" value={ext} onChange={(e) => setExt(e.target.value)} hint="Séparées par des virgules." />

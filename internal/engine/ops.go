@@ -239,9 +239,7 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 			f.gid = ""
 		}
 	}
-	if it.Owned && set.RemoveRemote {
-		e.queueRemoval(it.RemoteID)
-	}
+	e.releaseRemote(it, set)
 	done, moving := it.Phase == Done, it.busy && it.Phase == Local
 	final := filepath.Join(it.SavePath, it.Folder)
 	rec := record(it)
@@ -340,15 +338,20 @@ func (e *Engine) arrTick() {
 	for id, inst := range insts {
 		ctx, cancel := context.WithTimeout(e.ctx, 60*time.Second)
 		if slices.ContainsFunc(jobs[id], func(j job) bool { return j.fresh }) {
-			if err := inst.Refresh(ctx); err != nil {
-				slog.Warn("notification impossible", "app", inst.Name, "err", err)
-			}
+			_ = inst.Refresh(ctx) // an unreachable application is reported below
 		}
 		queue, err := inst.Queue(ctx)
 		if err != nil {
-			slog.Warn("lecture de la file impossible", "app", inst.Name, "err", err)
+			if !e.arrDown[id] {
+				slog.Warn("application injoignable, les imports attendent", "app", inst.Name, "err", err)
+			}
+			e.arrDown[id] = true
 			cancel()
 			continue
+		}
+		if e.arrDown[id] {
+			delete(e.arrDown, id)
+			slog.Info("application de nouveau joignable", "app", inst.Name)
 		}
 		for _, j := range jobs[id] {
 			q, queued := queue[j.hash]
@@ -361,6 +364,7 @@ func (e *Engine) arrTick() {
 				j.it.arrState, j.it.arrReasons = q.State, q.Reasons()
 				if imported || q.State == "imported" {
 					j.it.Imported, j.it.arrState = true, "imported"
+					e.releaseRemote(j.it, set) // the application may keep the download
 					slog.Info("importé", "nom", j.it.Name, "app", inst.Name)
 				}
 				e.save(j.it)

@@ -411,7 +411,7 @@ func (s *Server) qbitAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	added, err := s.addAll(r, "torrents", engine.AddRequest{
-		Category: r.FormValue("category"), Tags: splitList(r.FormValue("tags")),
+		Category: r.FormValue("category"), Tags: splitList(r.FormValue("tags")), Automatic: true,
 		Paused: r.FormValue("paused") == "true" || r.FormValue("stopped") == "true",
 	})
 	var reject *engine.RejectError

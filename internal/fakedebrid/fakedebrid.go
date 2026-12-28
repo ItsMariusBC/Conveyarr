@@ -7,6 +7,7 @@
 //	SLOW    not cached: progresses during Delay, one file after the other
 //	DEAD    not cached: never progresses
 //	BANNED  refused with infringingFile
+//	META    its files are unknown for the first three seconds
 package fakedebrid
 
 import (
@@ -37,6 +38,7 @@ type Server struct {
 	mu       sync.Mutex
 	torrents map[string]*entry // by torrent ID
 	calls    map[string]int
+	added    int
 }
 
 type entry struct {
@@ -121,7 +123,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}))
 	case "/seedbox/add":
 		s.add(w, r)
-	case "/seedbox/list":
+	case "/seedbox/list", "/seedbox/activity":
+		// One unknown ID makes the real API refuse the whole request.
+		if ids := r.URL.Query().Get("ids"); ids != "" {
+			for _, id := range strings.Split(ids, ",") {
+				if s.torrents[id] == nil {
+					refuse(w, 404, "badId")
+					return
+				}
+			}
+		}
+		if endpoint == "/seedbox/activity" {
+			s.activity(w, r)
+			return
+		}
 		list := []any{}
 		all := r.URL.Query().Get("ids") == ""
 		if r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "0" {
@@ -130,22 +145,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(w, 200, ok(list))
-	case "/seedbox/activity":
-		out := map[string]any{}
-		for _, e := range s.pick(r) {
-			pct, files := s.progress(e)
-			speed := 0
-			if pct > 0 && pct < 100 {
-				speed = 12_000_000
-			}
-			out[e.id] = map[string]any{"uploadRatio": 1, "peersConnected": 3, "downloadSpeed": speed, "uploadSpeed": 0,
-				"status": status(pct), "wait": false, "act_progress": false, "size": total(e), "files": files, "downloadPercent": pct, "zip": map[string]any{}}
-		}
-		if len(out) == 0 {
-			send(w, 200, ok([]any{}))
-			return
-		}
-		send(w, 200, ok(out))
 	case "/remove":
 		ids := strings.Split(strings.TrimSuffix(strings.TrimPrefix(path, "/seedbox/"), "/remove"), ",")
 		for _, id := range ids {
@@ -155,6 +154,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		refuse(w, 404, "unknowR")
 	}
+}
+
+func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{}
+	for _, e := range s.pick(r) {
+		pct, files := s.progress(e)
+		speed := 0
+		if pct > 0 && pct < 100 {
+			speed = 12_000_000
+		}
+		if !e.known() {
+			files = []float64{}
+		}
+		out[e.id] = map[string]any{"uploadRatio": 1, "peersConnected": 3, "downloadSpeed": speed, "uploadSpeed": 0,
+			"status": status(pct), "wait": false, "act_progress": false, "size": total(e), "files": files, "downloadPercent": pct, "zip": map[string]any{}}
+	}
+	if len(out) == 0 {
+		send(w, 200, ok([]any{}))
+		return
+	}
+	send(w, 200, ok(out))
+}
+
+// Delete removes a torrent by name, as its owner could do on the website.
+func (s *Server) Delete(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.torrents, func(_ string, e *entry) bool { return e.name == name })
+}
+
+// known reports whether the metadata has arrived.
+func (e *entry) known() bool {
+	return !strings.Contains(e.name, "META") || time.Since(e.added) > 3*time.Second
 }
 
 func ok(v any) map[string]any { return map[string]any{"success": true, "value": v} }
@@ -181,7 +213,7 @@ func (s *Server) progress(e *entry) (float64, []float64) {
 	files := make([]float64, len(e.files))
 	pct := 100.0
 	switch {
-	case strings.Contains(e.name, "DEAD"):
+	case !e.known(), strings.Contains(e.name, "DEAD"):
 		pct = 0
 	case strings.Contains(e.name, "SLOW") && s.Delay > 0:
 		pct = min(100, 100*float64(time.Since(e.added))/float64(s.Delay))
@@ -244,10 +276,17 @@ func (s *Server) describe(e *entry, r *http.Request, all bool) map[string]any {
 	if zip {
 		root = []map[string]any{{"type": "file", "id": e.id + "-zip", "name": e.name + ".zip", "size": total(e), "downloadPercent": pct, "downloadUrl": "", "i": 0}}
 	}
+	name, size := e.name, total(e)
+	if !e.known() {
+		name, size, root = e.hash, 0, nil
+	}
+	if root == nil {
+		root = []map[string]any{}
+	}
 	return map[string]any{
-		"id": e.id, "name": e.name, "created": e.created.Unix(), "error": 0, "errorString": "", "hashString": e.hash, "uploadRatio": 1, "serverId": "",
+		"id": e.id, "name": name, "created": e.created.Unix(), "error": 0, "errorString": "", "hashString": e.hash, "uploadRatio": 1, "serverId": "",
 		"wait": false, "downloaded": false, "downloadPercent": pct, "zip": map[string]any{}, "peersConnected": 3, "downloadSpeed": 0, "uploadSpeed": 0,
-		"status": status(pct), "act_progress": false, "totalSize": total(e), "files": root, "trackers": []any{}, "isZip": zip, "srvMaint": false,
+		"status": status(pct), "act_progress": false, "totalSize": size, "files": root, "trackers": []any{}, "isZip": zip, "srvMaint": false,
 	}
 }
 
@@ -295,7 +334,8 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 		refuse(w, 422, "notAddTorrent")
 		return
 	} else {
-		id := "t" + meta.Hash[:16]
+		s.added++ // a torrent added again gets a new ID
+		id := fmt.Sprintf("t%d%s", s.added, meta.Hash[:16])
 		e := &entry{id: id, name: name, hash: meta.Hash, added: time.Now(), created: time.Now()}
 		addFile := func(rel, path string, size int64) {
 			e.files = append(e.files, file{id: fmt.Sprintf("%s-%d", id, len(e.files)+1), rel: rel, path: path, size: size})
