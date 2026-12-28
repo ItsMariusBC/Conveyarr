@@ -54,7 +54,12 @@ docker compose pull
 docker compose up -d
 ```
 
-Tout l'état est dans `/config` : c'est le seul dossier à sauvegarder.
+Pour sauvegarder ou restaurer, arrête Conveyarr et garde ensemble `/config`
+(réglages et file) et `/data/downloads`, y compris `.incomplete` et les
+[fichiers de reprise d’aria2](https://aria2.github.io/manual/en/html/aria2c.html#control-file).
+Au redémarrage, si des fichiers en attente d’import manquent ou ont changé,
+vérifie le volume et la médiathèque avant de relancer le transfert. Une copie
+sur un autre volume peut changer l’identité des fichiers.
 
 Ouvre ensuite http://adresse-du-serveur:8585 :
 
@@ -97,6 +102,18 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 
 ## Bon à savoir
 
+- **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
+  en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
+  l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
+- **Reprise** — Rajouter un torrent en échec relance le transfert avec ses fichiers.
+  Les dossiers sans transfert connu sont conservés et signalés dans le journal.
+  Après une panne de courant, vérifie aussi les données sur disque.
+- **Catégories** — Choisis un nom sans `\`, sans `//` et sans `/` au début ou à la
+  fin pour [Radarr](https://github.com/Radarr/Radarr/blob/develop/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs)
+  et [Sonarr](https://github.com/Sonarr/Sonarr/blob/develop/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs).
+  Si deux noms donnent le même dossier, Conveyarr ajoute un suffixe.
+- **File** — Les transferts terminés restent en mémoire jusqu’au retrait.
+  La base réutilise la place libérée sans réduire la taille du fichier.
 - **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
   reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
   durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
