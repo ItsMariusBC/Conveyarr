@@ -77,6 +77,7 @@ func (e *Engine) localTick() {
 	}
 
 	var forget []string
+	var pause []ref
 	busy := 0
 	var pending int64
 	e.mu.Lock()
@@ -86,14 +87,18 @@ func (e *Engine) localTick() {
 			continue // deleted meanwhile
 		}
 		st, known := statuses[gid]
+		f.ariaState = st.State
 		if !known {
 			busy++
 			pending += e.missingSpace(it, f)
 			continue
 		}
 		f.speed, f.conns = st.Speed, st.Conns
-		if it.Paused {
+		if st.State == "paused" {
 			f.speed, f.conns = 0, 0 // aria2's average takes a while to drop
+		}
+		if it.Paused == (st.State == "paused") {
+			f.pauseTries = 0
 		}
 		if !st.Missing && st.State != "removed" {
 			f.Completed = st.Completed
@@ -109,26 +114,50 @@ func (e *Engine) localTick() {
 			f.GID, f.speed, f.conns = "", 0, 0
 			forget = append(forget, gid)
 			e.fileFailed(it, f, st.ErrorCode, st.ErrorText)
-		case !it.Paused:
+		case st.State != "paused":
+			if it.Paused {
+				pause = append(pause, r)
+			}
 			busy++
 			pending += e.missingSpace(it, f)
 		}
 	}
-	var finished []*Item
-	for _, it := range e.items {
-		if it.Phase == Local && it.Removing == nil && len(it.Stopping) == 0 && !it.busy && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
-			it.busy = true
-			finished = append(finished, it)
+	// One publication at a time: moving to another volume copies the files.
+	var finished *Item
+	if !e.publishing {
+		for _, it := range e.items {
+			if it.Phase != Local || !it.canStart() || slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
+				continue
+			}
+			if finished == nil || byPriority(it, finished) < 0 {
+				finished = it
+			}
+		}
+		if finished != nil {
+			finished.busy, e.publishing = true, true
 		}
 	}
 	starts := e.nextFiles(set.MaxConcurrent+2-busy, pending)
 	e.mu.Unlock()
 
+	for _, r := range pause {
+		e.mu.Lock()
+		if e.items[r.it.Hash] == r.it && r.it.Paused && r.f.GID != "" {
+			e.changePause(r)
+		}
+		e.mu.Unlock()
+	}
 	for _, gid := range forget {
 		e.Aria.Forget(e.ctx, gid)
 	}
-	for _, it := range finished {
-		e.wg.Go(func() { e.finalize(it) })
+	if finished != nil {
+		e.wg.Go(func() {
+			e.finalize(finished)
+			e.mu.Lock()
+			e.publishing = false
+			e.mu.Unlock()
+			kick(e.kickLocal)
+		})
 	}
 	for _, r := range starts {
 		e.start(r, set)
@@ -162,6 +191,10 @@ func (e *Engine) stopDownloads() {
 	}
 }
 
+func (it *Item) canStart() bool {
+	return !it.Paused && !it.busy && it.Removing == nil && len(it.Stopping) == 0
+}
+
 // nextFiles picks the files to queue, by item priority. aria2 only holds a few
 // more files than it can download at once, so priorities keep their effect.
 func (e *Engine) nextFiles(slots int, pending int64) []ref {
@@ -170,12 +203,12 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 	}
 	var items []*Item
 	for _, it := range e.items {
-		if (it.Phase == Remote || it.Phase == Local) && it.Removing == nil && !it.Paused && len(it.Stopping) == 0 && !it.busy {
+		if (it.Phase == Remote || it.Phase == Local) && it.canStart() {
 			items = append(items, it)
 		}
 	}
 	slices.SortFunc(items, byPriority)
-	free, _ := diskSpace(e.root)
+	free, _ := e.downloadSpace()
 	now := time.Now()
 	var out []ref
 	for _, it := range items {
@@ -186,11 +219,14 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			if len(out) >= slots {
 				return out
 			}
-			if !f.ready() || f.GID != "" || f.url == "" || now.Before(f.next) {
+			if !f.ready() || now.Before(f.next) {
+				continue
+			}
+			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && f.url == "" {
 				continue
 			}
 			left := e.missingSpace(it, f)
-			if free >= 0 && free-pending < left+diskReserve {
+			if left > 0 && free >= 0 && free-pending-diskReserve < left {
 				it.notice = "espace disque insuffisant"
 				f.next = now.Add(30 * time.Second)
 				continue
@@ -206,6 +242,14 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 	return out
 }
 
+func (e *Engine) downloadSpace() (free, total int64) {
+	dir := filepath.Join(e.root, incompleteDir)
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		dir = e.root
+	}
+	return diskSpace(dir)
+}
+
 // missingSpace returns what a file will still take from the disk. aria2 may
 // have reserved its full size already, whatever was downloaded.
 func (e *Engine) missingSpace(it *Item, f *File) int64 {
@@ -218,8 +262,17 @@ func (e *Engine) start(r ref, set Settings) {
 	defer it.diskMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.items[it.Hash] != it || !slices.Contains(it.Files, f) || len(it.Stopping) != 0 ||
-		it.Paused || it.Phase != Local && it.Phase != Remote || !f.ready() || f.url == "" || f.GID != "" {
+	if e.items[it.Hash] != it || !slices.Contains(it.Files, f) || !it.canStart() ||
+		it.Phase != Local && it.Phase != Remote || !f.ready() {
+		return
+	}
+	if f.GID != "" {
+		if f.ariaState == "paused" {
+			e.changePause(r)
+		}
+		return
+	}
+	if f.url == "" {
 		return
 	}
 	err := e.checkPart(it)
@@ -238,7 +291,7 @@ func (e *Engine) start(r ref, set Settings) {
 		return
 	}
 	gid, path, url := RandomToken(8), e.partPath(it, f), f.url
-	f.GID, f.SourceID = gid, partial
+	f.GID, f.SourceID, f.ariaState, f.pauseTries = gid, partial, "", 0
 	if err := e.save(it); err != nil {
 		f.GID = ""
 		it.setFailed(FailLocal, "sauvegarde du téléchargement impossible : "+err.Error())
@@ -258,6 +311,41 @@ func (e *Engine) start(r ref, set Settings) {
 		// The request may have succeeded. Check its GID on the next tick.
 		f.next = time.Now().Add(5 * time.Second)
 		slog.Warn("ajout aria2 à vérifier", "fichier", f.Path, "err", err)
+	default:
+		f.ariaState = "paused"
+		if !it.Paused {
+			e.changePause(r)
+		}
+	}
+}
+
+// Called with mu held. Only tellStatus confirms the change.
+func (e *Engine) changePause(r ref) {
+	it, f := r.it, r.f
+	gid, paused := f.GID, it.Paused
+	action, label := e.Aria.Resume, "la reprise"
+	if paused {
+		action, label = e.Aria.Pause, "la pause"
+	}
+	if f.pauseTries >= 3 {
+		it.setFailed(FailLocal, "aria2 ne confirme pas "+label+" du téléchargement")
+		e.save(it)
+		return
+	}
+	e.mu.Unlock()
+	err := action(e.ctx, gid)
+	e.mu.Lock()
+	if f.GID != gid || it.Paused != paused {
+		return
+	}
+	if err == nil && !paused {
+		f.ariaState = "waiting"
+	}
+	if err == nil || aria2.Rejected(err) {
+		f.pauseTries++
+	}
+	if err != nil {
+		slog.Warn("commande aria2 à reprendre", "err", err)
 	}
 }
 
@@ -337,12 +425,15 @@ func (e *Engine) fileFailed(it *Item, f *File, code, msg string) {
 	e.save(it)
 }
 
+var errPaused = errors.New("publication en pause")
+
 // finalize publishes a complete inventory with one rename.
 func (e *Engine) finalize(it *Item) {
 	it.diskMu.Lock()
 	defer it.diskMu.Unlock()
 	e.mu.Lock()
-	if e.items[it.Hash] != it || it.Phase != Local {
+	if e.items[it.Hash] != it || it.Phase != Local || it.Paused {
+		it.busy = false
 		e.mu.Unlock()
 		return
 	}
@@ -352,8 +443,10 @@ func (e *Engine) finalize(it *Item) {
 		if cleanErr := e.cleanStage(it); cleanErr != nil {
 			slog.Warn("copie interrompue conservée", "err", cleanErr)
 		}
-		it.setFailed(FailLocal, "publication impossible : "+err.Error())
-		slog.Error("publication impossible", "nom", it.Name, "err", err)
+		if err != errPaused {
+			it.setFailed(FailLocal, "publication impossible : "+err.Error())
+			slog.Error("publication impossible", "nom", it.Name, "err", err)
+		}
 		e.save(it)
 		e.mu.Unlock()
 		return
@@ -442,6 +535,9 @@ func (e *Engine) publish(it *Item) error {
 	if len(copies) != 0 {
 		plan := slices.Clone(it.Files)
 		for _, f := range copies {
+			if it.Paused {
+				return errPaused
+			}
 			copy := *f
 			e.mu.Unlock()
 			err := copyFile(filepath.Join(src, copy.Path), filepath.Join(tmp, copy.Path), &copy)
@@ -467,6 +563,9 @@ func (e *Engine) publish(it *Item) error {
 	}
 	if !found {
 		return errors.New("aucun fichier terminé")
+	}
+	if it.Paused {
+		return errPaused
 	}
 	return os.Rename(tmp, filepath.Join(base, name))
 }

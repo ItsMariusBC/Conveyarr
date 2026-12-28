@@ -369,6 +369,7 @@ func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
 func (c *Client) Add(ctx context.Context, gid, url, dir, out string, t Tuning) error {
 	opt := map[string]string{
 		"gid":                       gid,
+		"pause":                     "true", // the user may pause the item during addUri
 		"dir":                       dir,
 		"out":                       out,
 		"split":                     strconv.Itoa(t.Connections),

@@ -68,29 +68,35 @@ func (e *Engine) change(hash string, fn func(*Item)) error {
 
 // SetPaused pauses or resumes an item. A paused item keeps its partial files.
 func (e *Engine) SetPaused(hash string, paused bool) error {
-	var gids []string
-	err := e.change(hash, func(it *Item) {
-		if it.Phase == Done || it.Paused == paused {
-			return
-		}
-		it.Paused = paused
-		it.advancedAt = time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	it := e.items[strings.ToLower(hash)]
+	if it == nil {
+		return ErrNotFound
+	}
+	if it.Removing != nil {
+		return errors.New("suppression à reprendre")
+	}
+	if it.Phase == Done {
+		return nil
+	}
+	before := it.Paused
+	it.Paused = paused
+	if err := e.save(it); err != nil {
+		it.Paused = before
+		return err
+	}
+	if paused != before {
+		it.advancedAt, it.noURLSince = time.Now(), time.Time{}
+		it.remoteSpeed, it.peers = 0, 0
 		for _, f := range it.Files {
-			f.speed = 0
-			if f.GID != "" {
-				gids = append(gids, f.GID)
-			}
-		}
-	})
-	for _, g := range gids {
-		if paused {
-			e.Aria.Pause(e.ctx, g)
-		} else {
-			e.Aria.Resume(e.ctx, g)
+			f.pauseTries = 0
 		}
 	}
+	// The local loop checks space before resuming and follows the actual state.
+	kick(e.kickLocal)
 	kick(e.kickSubmit)
-	return err
+	return nil
 }
 
 // Retry starts a failed or waiting item again, keeping what was downloaded.
@@ -411,7 +417,7 @@ type Status struct {
 
 // Status returns the health summary.
 func (e *Engine) Status() Status {
-	free, total := diskSpace(e.root)
+	free, total := e.downloadSpace()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return Status{DebridError: e.debridErr, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}

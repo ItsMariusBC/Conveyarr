@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -283,4 +284,165 @@ func TestRestoreWaitsForPurgeBeforeRemoval(t *testing.T) {
 	if err := e.syncAria(); err != nil || e.item(it.Hash) != nil {
 		t.Fatal("pending removal not recovered", err)
 	}
+}
+
+func TestPauseBlocksStartAndPublication(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		if m == "aria2.addUri" {
+			t.Error("started after a pause")
+		}
+		return `{"result":"OK"}`
+	})
+	starts := e.nextFiles(1, 0)
+	it.remoteSpeed = 123
+	if err := e.SetPaused(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	e.start(starts[0], Settings{})
+	writeFile(t, e.partPath(it, f), strings.Repeat("x", 100))
+	e.fileComplete(it, f)
+	e.localTick()
+	e.wg.Wait()
+	e.finalize(it)
+	if v, _ := e.Item(it.Hash); v.Phase != Local || !v.Paused || v.RemoteSpeed != 0 || it.busy {
+		t.Fatalf("pause ignored: %+v", v)
+	}
+	if err := e.SetPaused(it.Hash, false); err != nil {
+		t.Fatal(err)
+	}
+	e.localTick()
+	e.wg.Wait()
+	if it.Phase != Done {
+		t.Fatal("did not publish after resume")
+	}
+}
+
+func TestPauseFollowsAria(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID = "a"
+	state := "active"
+	var pauses, resumes int
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		switch m {
+		case "aria2.forcePause":
+			pauses++
+		case "aria2.unpause":
+			resumes++
+		case "system.multicall":
+			return fmt.Sprintf(`{"result":[[{"status":%q,"downloadSpeed":"100"}]]}`, state)
+		}
+		return `{"error":{"code":1,"message":"busy"}}`
+	})
+	for _, pause := range []bool{true, false} {
+		if err := e.SetPaused(it.Hash, pause); err != nil {
+			t.Fatal(err)
+		}
+		e.localTick()
+		if v, _ := e.Item(it.Hash); v.Paused == pause || v.Notice == "" {
+			t.Fatalf("refusal hidden: %+v", v)
+		}
+		e.localTick()
+		if pause {
+			state = "paused"
+		} else {
+			state = "active"
+		}
+		e.localTick()
+		if v, _ := e.Item(it.Hash); v.Paused != pause || v.Notice != "" {
+			t.Fatalf("stale pause: %+v", v)
+		}
+	}
+	if pauses != 2 || resumes != 2 {
+		t.Fatalf("commands not retried: %d pauses, %d resumes", pauses, resumes)
+	}
+}
+
+func TestPauseDuringAdd(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	fakeAria(t, e, func(m string, args []json.RawMessage) string {
+		if m != "aria2.addUri" {
+			t.Errorf("unexpected command %s", m)
+			return ""
+		}
+		var options map[string]string
+		json.Unmarshal(args[2], &options)
+		if options["pause"] != "true" {
+			t.Error("could start before addUri returns")
+		}
+		if err := e.SetPaused(it.Hash, true); err != nil {
+			t.Error(err)
+		}
+		return fmt.Sprintf(`{"result":%q}`, options["gid"])
+	})
+	e.localTick()
+	if !it.Paused || f.GID == "" {
+		t.Fatal("lost the pause or the download")
+	}
+}
+
+func TestBlockedResumeReleasesSlot(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID = "a"
+	var stopped bool
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		switch m {
+		case "aria2.forceRemove":
+			stopped = true
+		case "system.multicall":
+			if stopped {
+				return `{"result":[[{"status":"removed"}]]}`
+			}
+			return `{"result":[[{"status":"paused"}]]}`
+		}
+		return `{"error":{"code":1,"message":"busy"}}`
+	})
+	for range 5 {
+		e.localTick()
+	}
+	if !stopped || it.ErrorKind != FailLocal || !strings.Contains(it.Error, "reprise") || f.GID != "" {
+		t.Fatal("blocked resume still occupies a slot")
+	}
+}
+
+func TestOnePublicationAtATime(t *testing.T) {
+	e := fileEngine(t)
+	first := readyItem(t, e)
+	first.busy = false
+	other := &Item{Hash: strings.Repeat("b", 40), Name: "other", Phase: Local, Files: []*File{{Path: "other", Size: 4, Done: true}}}
+	e.items[other.Hash] = other
+	writeFile(t, e.partPath(other, other.Files[0]), "data")
+	first.diskMu.Lock()
+	e.localTick()
+	e.mu.Lock()
+	if !first.busy || other.busy || other.Phase != Local {
+		t.Error("started two publications")
+	}
+	e.mu.Unlock()
+	first.diskMu.Unlock()
+	e.wg.Wait()
+	e.localTick()
+	e.wg.Wait()
+	if first.Phase != Done || other.Phase != Done {
+		t.Fatal("publication did not continue")
+	}
+}
+
+func TestPauseBeforeRename(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	link = func(from, to string) error {
+		it.Paused = true // a pause recorded while copying
+		return os.Link(from, to)
+	}
+	defer func() { link = os.Link }()
+	e.finalize(it)
+	if it.Phase != Local || it.busy || it.Stage != "" || it.Folder != "" {
+		t.Fatal("published or failed during a pause")
+	}
+	checkFile(t, e.partPath(it, it.Files[0]), "data")
 }

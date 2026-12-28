@@ -48,6 +48,7 @@ type Engine struct {
 	pollFails  int
 
 	ariaSession string
+	publishing  bool
 
 	nextRemoval time.Time // after a failed deletion
 
@@ -57,7 +58,7 @@ type Engine struct {
 	seedbox   map[string]string
 	seedboxAt time.Time
 
-	kickSubmit, kickRemote, kickArr chan struct{}
+	kickSubmit, kickRemote, kickLocal, kickArr chan struct{}
 }
 
 // RejectError means that the torrent will never work, so the caller should
@@ -89,7 +90,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 	e := &Engine{
 		Config: cfg, Debrid: dl, Aria: aria, db: db, root: root,
 		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
-		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
+		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickLocal: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
 	}
 	var cats []string
 	if found, err := db.GetMeta("categoryDirs", &e.categories); err != nil {
@@ -219,7 +220,7 @@ func (e *Engine) Start(ctx context.Context) {
 			}
 		})
 	}
-	loop(time.Second, nil, func() {
+	loop(time.Second, e.kickLocal, func() {
 		if !e.Aria.Ready() {
 			return
 		}

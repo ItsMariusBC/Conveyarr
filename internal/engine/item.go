@@ -52,6 +52,8 @@ type File struct {
 
 	received    string // stamp pending a fresh size from Debrid-Link
 	sizeRetried bool
+	ariaState   string
+	pauseTries  int
 	url         string
 	speed       int64
 	conns       int
@@ -229,7 +231,19 @@ func (e *Engine) view(it *Item) View {
 	if !it.DoneAt.IsZero() {
 		v.DoneAt = it.DoneAt.Unix()
 	}
+	if it.Paused {
+		v.RemoteSpeed, v.Peers = 0, 0
+	}
+	var active, paused bool
 	for _, f := range it.Files {
+		if f.GID != "" {
+			switch f.ariaState {
+			case "active", "waiting":
+				active = true
+			case "paused":
+				paused = true
+			}
+		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {
 			fv.Completed = f.Size
@@ -237,6 +251,15 @@ func (e *Engine) view(it *Item) View {
 		v.Speed += f.speed
 		v.Conns += f.conns
 		v.Files = append(v.Files, fv)
+	}
+
+	if active || paused {
+		v.Paused = !active
+		if it.Paused && active {
+			v.Notice = "aria2 n’a pas encore confirmé la pause"
+		} else if !it.Paused && paused && v.Notice == "" {
+			v.Notice = "aria2 n’a pas encore confirmé la reprise"
+		}
 	}
 
 	local := 0.0
@@ -262,7 +285,7 @@ func (e *Engine) view(it *Item) View {
 		v.ETA = 0
 	case v.Speed > 0:
 		v.ETA = int64(left / float64(v.Speed))
-	case it.Phase == Remote && it.remoteSpeed > 0:
+	case it.Phase == Remote && v.RemoteSpeed > 0:
 		v.ETA = int64(float64(it.TotalSize) * (1 - it.RemotePercent/100) / float64(it.remoteSpeed))
 	}
 	v.Stalled = it.Phase == Remote && !it.advancedAt.IsZero() && time.Since(it.advancedAt) > 2*time.Minute

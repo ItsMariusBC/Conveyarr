@@ -644,15 +644,15 @@ func TestStartPreservesUnknownFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := e.item(hash)
-	it.Phase = Local
-	f := &File{Path: "file.nfo"}
+	it.Phase, it.Paused = Local, false
+	f := &File{Path: "file.nfo", Percent: 100, url: "http://test/file"}
 	it.Files = []*File{f}
 	name := e.partPath(it, f)
 	writeFile(t, name, "mine")
 	e.start(ref{it, f}, Settings{})
 	checkFile(t, name, "mine")
-	if f.Done {
-		t.Fatal("foreign file counted as downloaded")
+	if f.Done || it.ErrorKind != FailLocal {
+		t.Fatal("foreign file counted as downloaded or failure not reported")
 	}
 }
 
