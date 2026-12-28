@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
@@ -489,6 +492,99 @@ func TestMagnetReplacesOrphanSource(t *testing.T) {
 	}
 	if old := e.db.GetTorrent(hash); old != nil {
 		t.Fatalf("magnet retained a stale .torrent: %q", old)
+	}
+}
+
+type addTransport func(*http.Request) (*http.Response, error)
+
+func (f addTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSimultaneousAdds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := fileEngine(t)
+		e.Debrid = debridlink.New("http://test", func() string { return "test" })
+		release := make(chan struct{})
+		calls := 0
+		e.Debrid.HTTP.Transport = addTransport(func(r *http.Request) (*http.Response, error) {
+			body := `{"success":true,"value":[]}`
+			if r.Method == "POST" {
+				calls++
+				<-release
+				body = `{"success":false,"error":"badTorrentFile"}`
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		results := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40)})
+				results <- err
+			}()
+			synctest.Wait()
+		}
+		if len(results) != 0 || len(e.List()) != 1 {
+			t.Error("premature response or missing transfer")
+		}
+		close(release)
+		first, second := <-results, <-results
+		if calls != 1 || first == nil || first != second || len(e.List()) != 0 {
+			t.Errorf("%d submissions, got %v and %v", calls, first, second)
+		}
+	})
+}
+
+func TestDuplicateCategory(t *testing.T) {
+	e := fileEngine(t)
+	req := AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true, Category: "manual"}
+	hash, err := e.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.items[hash]
+	it.Imported, it.Reported, it.arrCheckedAt = true, true, time.Now()
+	it.arrState, it.arrReasons = "imported", []string{"old"}
+	req.Automatic, req.Category = true, "films"
+	if _, err := e.Add(req); err != nil || it.Category != "films" || it.Imported || it.Reported || !it.arrCheckedAt.IsZero() || it.arrState != "" || len(it.arrReasons) > 0 {
+		t.Fatalf("manual transfer not taken over: %+v, %v", it, err)
+	}
+	it.Imported = true
+	req.Tags, req.Paused = []string{"new"}, false
+	if _, err := e.Add(req); err != nil || !it.Imported || !it.Paused || len(it.Tags) != 0 {
+		t.Errorf("same category changed the item: %+v, %v", it, err)
+	}
+	for _, category := range []string{"series", ""} {
+		req.Category = category
+		if _, err := e.Add(req); err == nil || !strings.Contains(err.Error(), "films") {
+			t.Errorf("unexpected result for %q: %v", category, err)
+		}
+	}
+	if it.Category != "films" || !it.Imported || slices.Contains(e.Categories(), "series") {
+		t.Errorf("changed owner or created unwanted category: %s %v", it.Category, e.Categories())
+	}
+}
+
+func TestBatchTags(t *testing.T) {
+	e := fileEngine(t)
+	req := AddRequest{Tags: []string{"red", "blue"}, Paused: true}
+	for _, c := range []string{"a", "b"} {
+		req.Magnet = "magnet:?xt=urn:btih:" + strings.Repeat(c, 40)
+		if _, err := e.Add(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.SetTags(strings.Repeat("a", 40), []string{"red"}, false); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, eng := range []*Engine{e, restart} {
+		a, _ := eng.Item(strings.Repeat("a", 40))
+		b, _ := eng.Item(strings.Repeat("b", 40))
+		if !slices.Equal(a.Tags, []string{"blue"}) || !slices.Equal(b.Tags, []string{"red", "blue"}) {
+			t.Errorf("got tags %q and %q", a.Tags, b.Tags)
+		}
 	}
 }
 

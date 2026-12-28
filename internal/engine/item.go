@@ -64,6 +64,7 @@ type Item struct {
 	Hash     string    `json:"hash"`
 	Name     string    `json:"name"`
 	Category string    `json:"category"`
+	Manual   bool      `json:"manual,omitempty"` // added outside the qBittorrent API
 	Tags     []string  `json:"tags,omitempty"`
 	Magnet   string    `json:"magnet,omitempty"`
 	Private  bool      `json:"private,omitempty"`
@@ -109,6 +110,8 @@ type Item struct {
 	attempts     int       // failed submissions, then failed reports
 	noURLSince   time.Time // finished on Debrid-Link, but without a link
 	nextTry      time.Time
+	adding       chan struct{} // closed when the first Add has its answer
+	addErr       error
 	busy         bool // a goroutine is submitting or finalizing it
 	arrState     string
 	arrReasons   []string

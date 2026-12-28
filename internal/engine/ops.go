@@ -179,12 +179,21 @@ func (e *Engine) SetCategory(hash, category string) error {
 	if err := e.addCategory(category); err != nil {
 		return err
 	}
-	old := it.Category
-	it.Category = category
+	return e.saveCategory(it, category, false)
+}
+
+func (e *Engine) saveCategory(it *Item, category string, manual bool) error {
+	if it.Category == category {
+		return e.save(it)
+	}
+	old, wasManual, imported, reported := it.Category, it.Manual, it.Imported, it.Reported
+	it.Category, it.Manual, it.Imported, it.Reported = category, manual, false, false
 	if err := e.save(it); err != nil {
-		it.Category = old
+		it.Category, it.Manual, it.Imported, it.Reported = old, wasManual, imported, reported
 		return err
 	}
+	it.arrState, it.arrReasons, it.arrCheckedAt = "", nil, time.Time{}
+	kick(e.kickArr)
 	return nil
 }
 
