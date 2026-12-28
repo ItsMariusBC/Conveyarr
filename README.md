@@ -30,7 +30,8 @@ brew install go node aria2
 ./run.sh
 ```
 
-L'interface s'ouvre sur http://localhost:8585. `./run.sh --demo` la lance avec un
+Le lanceur vise http://localhost:8585. Si tu limites l’écoute à une autre
+adresse, ouvre-la toi-même. `./run.sh --demo` lance l’interface avec un
 faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
 coller s'affichent dans le terminal.
 
@@ -105,6 +106,9 @@ La sonde Docker `conveyarr healthcheck` interroge `/health` sur l’adresse
 d’écoute. Si aria2 reste indisponible pendant 45 secondes, elle échoue
 jusqu’à son retour. Si aria2 refuse de nouvelles limites, Conveyarr te le
 signale dans les réglages et réessaie automatiquement.
+
+À l’arrêt, Conveyarr attend la fin des requêtes puis sauvegarde la progression.
+Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 
 ## Bon à savoir
 
