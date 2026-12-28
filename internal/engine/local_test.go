@@ -232,3 +232,55 @@ func TestPlanChangeKeepsPendingStop(t *testing.T) {
 		t.Fatal("replaced a plan without stopping its downloads")
 	}
 }
+
+func TestNewAriaSession(t *testing.T) {
+	e := fileEngine(t)
+	id := "first"
+	var purges, limits int
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		switch m {
+		case "aria2.getSessionInfo":
+			return fmt.Sprintf(`{"result":{"sessionId":%q}}`, id)
+		case "aria2.tellWaiting":
+			purges++
+			if purges == 1 {
+				return `{"error":{"code":1,"message":"busy"}}`
+			}
+		case "aria2.changeGlobalOption":
+			limits++
+		}
+		return `{"result":[]}`
+	})
+	if e.syncAria() == nil || limits != 0 {
+		t.Fatal("ignored failed purge")
+	}
+	for _, id = range []string{"first", "first", "second", "second"} {
+		if err := e.syncAria(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if purges != 3 || limits != 2 {
+		t.Fatalf("%d purges, %d limits", purges, limits)
+	}
+}
+
+func TestRestoreWaitsForPurgeBeforeRemoval(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	it.LocalStartAt = time.Now()
+	f.SourceID = partial
+	writeFile(t, e.partPath(it, f), "keep")
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		if m == "aria2.getSessionInfo" {
+			return `{"result":{"sessionId":"new"}}`
+		}
+		return `{"result":[]}`
+	})
+	if err := e.Delete(it.Hash, true); err == nil || it.Removing == nil {
+		t.Fatal("did not defer removal")
+	}
+	checkFile(t, e.partPath(it, f), "keep")
+	if err := e.syncAria(); err != nil || e.item(it.Hash) != nil {
+		t.Fatal("pending removal not recovered", err)
+	}
+}

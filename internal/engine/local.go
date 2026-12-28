@@ -25,6 +25,35 @@ type ref struct {
 	f  *File
 }
 
+// syncAria runs before scheduling: an external aria2 may restore its own queue.
+func (e *Engine) syncAria() error {
+	session, err := e.Aria.Session(e.ctx)
+	if err != nil || session == e.ariaSession {
+		return err
+	}
+	if err := e.Aria.PurgeUnder(e.ctx, filepath.Join(e.root, incompleteDir)); err != nil {
+		return err
+	}
+	if err := e.Aria.ApplyTuning(e.ctx, e.Config.Get().Tuning()); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.ariaSession = session
+	pending := map[*Item]bool{}
+	for _, it := range e.items {
+		if it.Removing != nil {
+			pending[it] = *it.Removing
+		}
+	}
+	e.mu.Unlock()
+	for it, files := range pending {
+		if err := e.deleteItem(it, files); err != nil {
+			slog.Error("retrait à reprendre", "err", err)
+		}
+	}
+	return nil
+}
+
 // localTick follows aria2 and feeds it.
 func (e *Engine) localTick() {
 	set := e.Config.Get()
@@ -87,7 +116,7 @@ func (e *Engine) localTick() {
 	}
 	var finished []*Item
 	for _, it := range e.items {
-		if it.Phase == Local && len(it.Stopping) == 0 && !it.busy && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
+		if it.Phase == Local && it.Removing == nil && len(it.Stopping) == 0 && !it.busy && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
 			it.busy = true
 			finished = append(finished, it)
 		}
@@ -141,7 +170,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 	}
 	var items []*Item
 	for _, it := range e.items {
-		if (it.Phase == Remote || it.Phase == Local) && !it.Paused && len(it.Stopping) == 0 && !it.busy {
+		if (it.Phase == Remote || it.Phase == Local) && it.Removing == nil && !it.Paused && len(it.Stopping) == 0 && !it.busy {
 			items = append(items, it)
 		}
 	}

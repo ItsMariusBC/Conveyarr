@@ -345,6 +345,18 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	return v.Version, err
 }
 
+// Session identifies a restart even if both probes succeeded.
+func (c *Client) Session(ctx context.Context) (string, error) {
+	var info struct{ SessionID string }
+	if err := c.call(ctx, &info, "aria2.getSessionInfo"); err != nil {
+		return "", err
+	}
+	if info.SessionID == "" {
+		return "", errors.New("identifiant de session aria2 absent")
+	}
+	return info.SessionID, nil
+}
+
 // ApplyTuning changes the global limits of a running aria2.
 func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
 	return c.call(ctx, nil, "aria2.changeGlobalOption", map[string]string{

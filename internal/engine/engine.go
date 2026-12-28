@@ -47,6 +47,8 @@ type Engine struct {
 	nextPoll   time.Time
 	pollFails  int
 
+	ariaSession string
+
 	nextRemoval time.Time // after a failed deletion
 
 	// seedbox is what the account held shortly before the last additions. It
@@ -189,6 +191,10 @@ func (e *Engine) Start(ctx context.Context) {
 	e.ctx = ctx
 	for _, it := range e.items {
 		if it.Removing != nil {
+			if it.Phase != Done {
+				it.busy = true // wait for the first aria2 purge
+				continue
+			}
 			if err := e.Delete(it.Hash, *it.Removing); err != nil {
 				slog.Error("retrait à reprendre", "nom", it.Name, "err", err)
 			}
@@ -213,20 +219,13 @@ func (e *Engine) Start(ctx context.Context) {
 			}
 		})
 	}
-	purged, known := false, false
 	loop(time.Second, nil, func() {
 		if !e.Aria.Ready() {
-			known = false
 			return
 		}
-		if !purged {
-			// Downloads left in an external aria2 by a previous run.
-			e.Aria.PurgeUnder(ctx, filepath.Join(e.root, incompleteDir))
-			purged = true
-		}
-		if !known {
-			// An external aria2 has its own limits every time it starts.
-			known = e.Aria.ApplyTuning(ctx, e.Config.Get().Tuning()) == nil
+		if err := e.syncAria(); err != nil {
+			slog.Warn("préparation d’aria2 à reprendre", "err", err)
+			return
 		}
 		e.localTick()
 	})

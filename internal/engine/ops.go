@@ -298,11 +298,14 @@ func (e *Engine) Categories() []string {
 // Delete records the user's choice before stopping downloads or removing data.
 // A failed cleanup stays in the queue and can be retried after a restart.
 func (e *Engine) Delete(hash string, deleteFiles bool) error {
-	hash = strings.ToLower(hash)
-	it := e.item(hash)
+	return e.deleteItem(e.item(strings.ToLower(hash)), deleteFiles)
+}
+
+func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	if it == nil {
 		return ErrNotFound
 	}
+	hash := it.Hash
 	it.diskMu.Lock()
 	defer it.diskMu.Unlock()
 	set := e.Config.Get()
@@ -319,6 +322,11 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 			e.mu.Unlock()
 			return err
 		}
+	}
+	if e.ariaSession == "" && it.Phase != Done && !it.LocalStartAt.IsZero() {
+		it.busy = true // syncAria will finish this removal
+		e.mu.Unlock()
+		return errors.New("suppression en attente du démarrage d’aria2")
 	}
 	e.deleting[hash] = true
 	delete(e.items, hash)
