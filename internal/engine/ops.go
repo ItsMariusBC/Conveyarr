@@ -124,7 +124,7 @@ func retry(it *Item) {
 	}
 	it.RetriedAt = time.Now()
 	it.arrCheckedAt, it.arrState, it.arrReasons, it.arrError = time.Time{}, "", nil, ""
-	replan := it.ErrorKind == FailNoFiles
+	replan := it.ErrorKind == FailNoFiles || it.ErrorKind == FailExcluded
 	local := it.ErrorKind == FailLocal && it.RemoteID != ""
 	it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
 	it.advancedAt = time.Now()

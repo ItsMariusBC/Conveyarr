@@ -848,13 +848,20 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 		}
 		if !it.Incomplete && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
 			var excluded []string
+			video := false
 			for _, f := range it.Files {
 				ext := strings.ToLower(filepath.Ext(f.Path))
+				video = video || videoExt[ext]
 				if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
 					excluded = append(excluded, ext)
 				}
 			}
-			it.setFailed(FailNoFiles, "Tous les fichiers sont exclus. Vérifie les extensions dans tes réglages ("+strings.Join(excluded, ", ")+"), puis réessaie.")
+			if list := strings.Join(excluded, ", "); video {
+				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent ("+list+"). Corrige les extensions, puis réessaie.")
+			} else {
+				it.setFailed(FailNoFiles, "Ce torrent ne contient aucune vidéo, seulement des fichiers exclus ("+list+").")
+				kick(e.kickArr)
+			}
 			return
 		}
 		// A size check can fail the item and stop every other file.
@@ -1032,11 +1039,8 @@ func (e *Engine) remoteTick() {
 			}
 			continue
 		}
-		needsURL := it.needsURL()
-		if !needsURL {
-			it.noURLSince = time.Time{}
-		}
-		if needsURL || it.Phase == Remote && it.needsDetails() {
+		stuck := it.stuck()
+		if stuck || it.Phase == Remote && it.needsDetails() {
 			if !listDue {
 				continue
 			}
@@ -1047,12 +1051,9 @@ func (e *Engine) remoteTick() {
 			continue
 		}
 		byID[id] = it
-		if needsURL {
-			if it.noURLSince.IsZero() {
-				it.noURLSince = now
-			}
+		if stuck {
 			switch wait := now.Sub(it.noURLSince); {
-			case wait < time.Minute:
+			case it.noURLSince.IsZero() || wait < time.Minute:
 				pace = min(pace, 5*time.Second)
 			case wait < 10*time.Minute:
 				pace = min(pace, 30*time.Second)
@@ -1151,9 +1152,11 @@ func (e *Engine) remoteTick() {
 			}
 			it.missing = 0
 			e.applyTorrent(it, t, set)
-			if !it.needsURL() {
+			if !it.stuck() {
 				it.noURLSince = time.Time{}
-			} else if !it.noURLSince.IsZero() && time.Since(it.noURLSince) >= 10*time.Minute {
+			} else if it.noURLSince.IsZero() {
+				it.noURLSince = time.Now()
+			} else if time.Since(it.noURLSince) >= 10*time.Minute {
 				it.setFailed(FailLocal, "Debrid-Link ne fournit pas de lien de téléchargement depuis 10 minutes")
 			}
 			e.save(it)
@@ -1170,16 +1173,14 @@ func (e *Engine) remoteTick() {
 		return
 	}
 	if len(active) > 0 {
-		if debridlink.Code(activityErr) == "badId" {
-			activityErr = nil // /list handles the lookup
+		wait := pace
+		switch debridlink.Code(activityErr) {
+		case "badId": // /list handles the lookup
+			activityErr = nil
+		case "floodDetected": // blocked until RetryAt: /list takes over, slowly
+			activityErr, wait = nil, 2*time.Minute
 		}
-		e.activityPoll.schedule(activityErr, pace)
-		if debridlink.Code(activityErr) == "floodDetected" {
-			// The client blocks HTTP until RetryAt. Fall back to /list slowly.
-			if fallback := time.Now().Add(2 * time.Minute); fallback.Before(e.activityPoll.next) {
-				e.activityPoll.next = fallback
-			}
-		}
+		e.activityPoll.schedule(activityErr, wait)
 	}
 	if listDue && (len(details) > 0 || len(missing) > 0) {
 		e.listPoll.schedule(listErr, pace)

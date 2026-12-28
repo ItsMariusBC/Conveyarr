@@ -23,14 +23,15 @@ const (
 	FailSubmission = "submission" // no evidence against this release
 	FailRejected   = "rejected"   // Debrid-Link refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
-	FailNoFiles    = "nofiles"    // all files were filtered out
+	FailNoFiles    = "nofiles"    // only junk inside
+	FailExcluded   = "excluded"   // the user's settings drop every video
 	FailGone       = "gone"       // deleted from the seedbox
 	FailLocal      = "local"      // download or disk problem on this side
 )
 
 // badRelease reports whether another release could succeed.
 func badRelease(kind string) bool {
-	return kind == FailRejected || kind == FailStalled
+	return kind == FailRejected || kind == FailStalled || kind == FailNoFiles
 }
 
 // File is one file of a torrent.
@@ -63,7 +64,7 @@ type File struct {
 	next        time.Time
 }
 
-func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
+func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent >= 100) }
 
 // Item is a torrent handled by Conveyarr.
 type Item struct {
@@ -183,11 +184,17 @@ func (it *Item) size() (total, have int64) {
 
 func (it *Item) remoteReady() bool {
 	for _, f := range it.Files {
-		if !f.Skip && !f.Done && f.Percent < 100 {
+		if !f.Skip && !f.Done && !f.ready() {
 			return false
 		}
 	}
 	return !it.Incomplete && len(it.Files) > 0
+}
+
+// stuck reports whether Debrid-Link has not delivered what it announced: a
+// ready file without its link, or a finished torrent whose files are not ready.
+func (it *Item) stuck() bool {
+	return it.needsURL() || it.Phase == Remote && !it.maint && remoteComplete(it.remoteStatus, it.RemotePercent)
 }
 
 func (it *Item) needsURL() bool {

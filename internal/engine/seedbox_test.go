@@ -1276,3 +1276,64 @@ func TestPartialListsKeepFinishedEpisodes(t *testing.T) {
 		t.Fatal("a temporary omission lost a finished download")
 	}
 }
+
+func TestJunkOnlyRelease(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	e.items[it.Hash] = it
+	var tor debridlink.Torrent
+	if err := json.Unmarshal([]byte(`{"id":"s","status":100,"downloadPercent":100,"totalSize":3,"files":[
+		{"id":"a","i":0,"name":"Film.2024.exe","size":2,"downloadPercent":100,"downloadUrl":"a"},
+		{"id":"b","i":1,"name":"readme.txt","size":1,"downloadPercent":100,"downloadUrl":"b"}]}`), &tor); err != nil {
+		t.Fatal(err)
+	}
+	e.applyTorrent(it, tor, defaults())
+	if it.Phase != Failed || !badRelease(it.ErrorKind) {
+		t.Errorf("fake release not reported: %s (%s)", it.Error, it.ErrorKind)
+	}
+}
+
+func TestFinishedButNotDelivered(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		want Phase
+	}{
+		{`"name":"empty.srt","size":0,"downloadPercent":0`, Local},
+		{`"name":"extra.mkv","size":1,"downloadPercent":99`, Failed},
+	} {
+		e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","status":100,"downloadPercent":100,"files":[
+				{"id":"a","i":0,"name":"film.mkv","size":2,"downloadPercent":100,"downloadUrl":"a"},{"id":"b","i":1,%s}]}]}`, tc.file)
+		})
+		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, RemoteID: "s"}
+		e.items[it.Hash] = it
+		for range 2 {
+			e.RetryAll()
+			e.remoteTick()
+		}
+		if it.Phase == Remote && !it.noURLSince.IsZero() {
+			it.noURLSince = time.Now().Add(-11 * time.Minute)
+			e.RetryAll()
+			e.remoteTick()
+		}
+		if it.Phase != tc.want || badRelease(it.ErrorKind) {
+			t.Errorf("%s: %s %s", tc.file, it.Phase, it.Error)
+		}
+	}
+}
+
+func TestBlockedActivity(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/activity") {
+			fmt.Fprint(w, `{"success":false,"error":"floodDetected"}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","status":4,"totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1,"downloadPercent":30}]}]}`)
+	})
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, RemoteID: "s", Files: []*File{{ID: "f", Path: "A", Size: 1}}}
+	e.items[it.Hash] = it
+	e.remoteTick()
+	if e.debridErr != "" || it.Files[0].Percent != 30 {
+		t.Errorf("/list did not take over: %q, %v %%", e.debridErr, it.Files[0].Percent)
+	}
+}
