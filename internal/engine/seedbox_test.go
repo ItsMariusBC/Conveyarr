@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
 func seedboxEngine(t *testing.T, h http.HandlerFunc) *Engine {
@@ -30,7 +32,11 @@ func TestRemovalConfirmation(t *testing.T) {
 			if r.Method == "DELETE" {
 				fmt.Fprint(w, reply)
 			} else {
-				fmt.Fprint(w, `{"success":true,"value":[{"id":"b"}]}`)
+				if r.URL.Query().Get("ids") != "" {
+					fmt.Fprint(w, `{"success":true,"value":[{"id":"a","hashString":"first"},{"id":"b","hashString":"second"}]}`)
+				} else {
+					fmt.Fprint(w, `{"success":true,"value":[{"id":"b"}]}`)
+				}
 			}
 		})
 		e.removals = []removal{{Account: e.account, Hash: "first", ID: "a"}, {Account: e.account, Hash: "second", ID: "b"}}
@@ -404,5 +410,122 @@ func TestRestartKeepsIdleButNotOfflineTime(t *testing.T) {
 	restart.applyProgress(got, 4, 0, 0, 0)
 	if got.Idle != 30*time.Second || got.Resubmits != 2 {
 		t.Fatal(got)
+	}
+}
+
+func TestFullTorrentStartsRetention(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Phase: Remote, Private: true}
+	var tor debridlink.Torrent
+	if err := json.Unmarshal([]byte(`{"id":"s","status":4,"downloadPercent":30,"files":[{"id":"f","name":"film.mkv","downloadPercent":100},{"id":"t","name":"note.txt","downloadPercent":0}]}`), &tor); err != nil {
+		t.Fatal(err)
+	}
+	e.applyTorrent(it, tor, defaults())
+	if it.Phase != Local || !it.RemoteDoneAt.IsZero() {
+		t.Fatal("retained files started the clock", it)
+	}
+	e.applyProgress(it, 8, 100, 0, 0)
+	if it.RemoteDoneAt.IsZero() {
+		t.Fatal("completion missed during local download")
+	}
+}
+
+func TestPrivateMagnetAndLaterDeadlines(t *testing.T) {
+	file := []byte("d4:infod6:lengthi12e4:name8:film.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1eee")
+	meta, err := torrent.ParseFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posts := 0
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			t.Error("early removal", r.URL)
+			return
+		}
+		posts++
+		if posts == 1 {
+			w.WriteHeader(201)
+		}
+		fmt.Fprintf(w, `{"success":true,"value":{"id":"s","hashString":%q,"status":8,"downloadPercent":100}}`, meta.Hash)
+	})
+	e.Config.s.SeedPrivateHours = 72
+	magnet := "magnet:?xt=urn:btih:" + meta.Hash
+	h, err := e.Add(AddRequest{Magnet: magnet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Add(AddRequest{File: file, SeedMinutes: 7220}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.item(h).Private {
+		t.Fatal("duplicate did not mark private")
+	}
+	if err := e.Delete(h, true); err != nil {
+		t.Fatal(err)
+	}
+	want := e.removals[0].After
+	if time.Until(want) < 7219*time.Minute {
+		t.Fatal("lost requested duration", want)
+	}
+	e.Config.s.SeedPrivateHours = 0
+	if _, err := e.Add(AddRequest{Magnet: magnet}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.item(h).Private || !e.item(h).Owned || len(e.removals) > 0 {
+		t.Fatal("did not readopt", e.item(h), e.removals)
+	}
+	if err := e.Delete(h, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.removals[0].After.Before(want) {
+		t.Fatal("shortened deadline")
+	}
+	e.Config.s.SeedPrivateHours = 144
+	e.runRemovals()
+	if time.Until(e.removals[0].After) < 143*time.Hour {
+		t.Fatal("longer setting ignored")
+	}
+}
+
+func TestCheckCompletionAtRemoval(t *testing.T) {
+	for _, finished := range []bool{false, true} {
+		calls := 0
+		e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "DELETE" {
+				calls++
+				fmt.Fprint(w, `{"success":true,"value":["s"]}`)
+				return
+			}
+			status, pct := 4, 30
+			if finished {
+				status, pct = 100, 100
+			}
+			fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","hashString":"a","status":%d,"downloadPercent":%d}]}`, status, pct)
+		})
+		e.Config.s.SeedPrivateHours = 72
+		e.queueRemoval(removalFor(&Item{Account: e.account, Hash: "a", RemoteID: "s", Owned: true, Private: true}, e.Config.Get()))
+		e.Config.s.RemoveRemote = false
+		e.runRemovals()
+		if calls != 0 {
+			t.Fatal("disabled deletion")
+		}
+		e.Config.s.RemoveRemote = true
+		e.runRemovals()
+		if finished && (calls != 0 || len(e.removals) != 1 || time.Until(e.removals[0].After) < 71*time.Hour) || !finished && (calls != 1 || len(e.removals) != 0) {
+			t.Fatal(finished, calls, e.removals)
+		}
+	}
+}
+
+func TestObserveEndAfterLocalCompletion(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"success":true,"value":{"s":{"status":8,"downloadPercent":100}}}`)
+	})
+	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
+	it := e.item(h)
+	it.Paused, it.Phase, it.Owned, it.Private, it.RemoteID = false, Done, true, true, "s"
+	e.remoteTick()
+	if it.Phase != Done || it.RemoteDoneAt.IsZero() {
+		t.Fatal(it)
 	}
 }

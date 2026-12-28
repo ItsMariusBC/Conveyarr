@@ -80,6 +80,8 @@ type Item struct {
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`
+	SeedMinutes   int           `json:"seedMinutes,omitempty"`
+	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
 	RemoteDoneAt  time.Time     `json:"remoteDoneAt,omitzero"`
 	LocalStartAt  time.Time     `json:"localStartAt,omitzero"`
 	DoneAt        time.Time     `json:"doneAt,omitzero"`

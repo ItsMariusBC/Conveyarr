@@ -305,6 +305,12 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 		e.mu.Unlock()
 		return ErrNotFound
 	}
+	if it.Private || it.SeedMinutes > 0 {
+		if err := e.db.PutMeta("sharing:"+hash, sharing{it.Private, it.SeedMinutes}); err != nil {
+			e.mu.Unlock()
+			return err
+		}
+	}
 	if it.Removing == nil || *it.Removing != deleteFiles {
 		previous := it.Removing
 		it.Removing = &deleteFiles
@@ -334,10 +340,7 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.deleting, hash)
-	queue := e.removals
-	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID && o.Account == r.Account }) {
-		queue = append(queue, r)
-	}
+	queue := withRemoval(e.removals, removalFor(it, e.Config.Get()))
 	var seq uint64
 	if err == nil {
 		seq, err = e.db.FinishRemoval(hash, queue, rec)

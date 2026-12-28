@@ -1,0 +1,205 @@
+package engine
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+)
+
+type sharing struct {
+	Private bool
+	Minutes int
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+func (r *removal) extend(set Settings) {
+	if r.Private {
+		r.SeedMinutes = max(r.SeedMinutes, set.SeedPrivateHours*60)
+	}
+	if r.SeedMinutes > 0 && !r.DoneAt.IsZero() {
+		const maxMinutes = (1<<63 - 1) / time.Minute
+		r.After = later(r.After, r.DoneAt.Add(min(time.Duration(r.SeedMinutes), maxMinutes)*time.Minute))
+	}
+}
+
+func removalFor(it *Item, set Settings) removal {
+	if !it.Owned || it.Account == "" || !set.RemoveRemote {
+		return removal{}
+	}
+	r := removal{ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
+	r.extend(set)
+	return r
+}
+
+func withRemoval(queue []removal, r removal) []removal {
+	if r.ID == "" {
+		return queue
+	}
+	for i, old := range queue {
+		if old.ID == r.ID && old.Account == r.Account {
+			r.After = later(r.After, old.After)
+			r.DoneAt = later(r.DoneAt, old.DoneAt)
+			r.Private = r.Private || old.Private
+			r.SeedMinutes = max(r.SeedMinutes, old.SeedMinutes)
+			queue = slices.Clone(queue)
+			queue[i] = r
+			return queue
+		}
+	}
+	return append(queue, r)
+}
+
+func (e *Engine) queueRemoval(r removal) bool {
+	if r.ID == "" {
+		return false
+	}
+	e.removals = withRemoval(e.removals, r)
+	if !e.saveRemovals() {
+		return false
+	}
+	kick(e.kickRemote)
+	return true
+}
+
+func (e *Engine) releaseRemote(it *Item, set Settings) {
+	if e.items[it.Hash] == it && e.queueRemoval(removalFor(it, set)) {
+		it.RemoteID, it.Owned = "", false
+	}
+}
+
+func (e *Engine) saveRemovals() bool {
+	if err := e.db.PutMeta("removalQueue", e.removals); err != nil {
+		slog.Error("sauvegarde des retraits impossible", "err", err)
+		return false
+	}
+	return true
+}
+
+func (e *Engine) needed(r removal) bool {
+	for _, it := range e.items {
+		if it.RemoteID == r.ID || it.Hash == r.Hash && !it.Imported {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) runRemovals() {
+	e.mu.Lock()
+	set := e.Config.Get()
+	if e.mutating || !set.RemoveRemote || time.Now().Before(e.nextRemoval) {
+		e.mu.Unlock()
+		return
+	}
+	var ids []string
+	sent := map[string]removal{}
+	changed := false
+	for i, r := range e.removals {
+		if r.Account == "" || r.Account != e.account || r.Hash == "" {
+			continue
+		}
+		e.removals[i].extend(set)
+		changed = changed || r != e.removals[i]
+		if time.Now().After(e.removals[i].After) && !e.needed(r) {
+			ids = append(ids, r.ID)
+			sent[r.ID] = e.removals[i]
+		}
+	}
+	if changed {
+		e.saveRemovals()
+	}
+	if len(ids) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	e.mutating = true
+	dl, account := e.Debrid, e.account
+	e.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+	defer cancel()
+	// The last wanted file may have arrived long before the whole torrent.
+	ts, err := dl.List(ctx, ids)
+	var confirmed []string
+	if err == nil {
+		e.mu.Lock()
+		if e.account != account {
+			e.mu.Unlock()
+			return
+		}
+		set = e.Config.Get()
+		ids = ids[:0]
+		for i, r := range e.removals {
+			if sent[r.ID] != r {
+				continue
+			}
+			delete(sent, r.ID)
+			if !set.RemoveRemote || e.needed(r) {
+				continue
+			}
+			t := ts[r.ID]
+			if !strings.EqualFold(t.Hash, r.Hash) || r.Hash == "" {
+				slog.Warn("torrent conservé sur Debrid-Link, empreinte non confirmée", "id", r.ID)
+				e.nextRemoval = time.Now().Add(time.Minute)
+				continue
+			}
+			if r.DoneAt.IsZero() && remoteComplete(t.Status, t.Percent) {
+				r.DoneAt = time.Now()
+			}
+			r.extend(set)
+			e.removals[i] = r
+			if time.Now().Before(r.After) {
+				continue
+			}
+			if r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debridlink.StatusDownloading && t.Status != debridlink.StatusQueued && t.Status != debridlink.StatusVerifying) {
+				e.nextRemoval = time.Now().Add(time.Minute)
+				continue
+			}
+			sent[r.ID] = r
+			ids = append(ids, r.ID)
+		}
+		saved := e.saveRemovals()
+		e.mu.Unlock()
+		if saved && len(ids) > 0 {
+			confirmed, err = dl.Remove(ctx, ids...)
+		}
+	}
+	if debridlink.Code(err) == "badId" {
+		var present map[string]string
+		if present, err = dl.Seedbox(ctx); err == nil {
+			for _, id := range ids {
+				if _, ok := present[id]; !ok {
+					confirmed = append(confirmed, id)
+				}
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.account != account {
+		return
+	}
+	e.mutating = false
+	e.removals = slices.DeleteFunc(e.removals, func(r removal) bool {
+		if sent[r.ID] != r || !slices.Contains(confirmed, r.ID) {
+			return false
+		}
+		delete(sent, r.ID)
+		return true
+	})
+	if err != nil || len(sent) > 0 {
+		slog.Warn("retraits sur Debrid-Link non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
+		e.nextRemoval = time.Now().Add(time.Minute)
+	}
+	e.saveRemovals()
+}

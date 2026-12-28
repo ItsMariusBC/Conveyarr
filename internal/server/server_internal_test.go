@@ -129,3 +129,32 @@ func TestExpiredResult(t *testing.T) {
 		t.Errorf("got %d, want 410", w.Code)
 	}
 }
+
+func TestSeedingTimeLimitOnAdd(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cfg, err := engine.LoadConfig(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Update(func(s *engine.Settings) error { s.DebridKey = "test"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.New(db, cfg, nil, nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/api/v2/torrents/add", strings.NewReader("paused=true&seedingTimeLimit=7220&urls=magnet:?xt=urn:btih:"+strings.Repeat("a", 40)))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	(&Server{Engine: eng}).qbitAdd(w, r)
+	var saved struct{ SeedMinutes int }
+	err = db.EachItem(func(_ string, raw []byte) error { return json.Unmarshal(raw, &saved) })
+	if err != nil || saved.SeedMinutes != 7220 {
+		t.Fatal(saved, err, w.Body)
+	}
+}
