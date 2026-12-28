@@ -151,7 +151,10 @@ func (i Instance) do(ctx context.Context, method, path string, query url.Values,
 		return &StatusError{res.StatusCode, i.Name + " : " + m.Message}
 	}
 	if out == nil {
-		return nil
+		if len(bytes.TrimSpace(raw)) == 0 || json.Valid(raw) {
+			return nil
+		}
+		return fmt.Errorf("%s : réponse inattendue de l’application", i.Name)
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("%s : la réponse n'est pas celle d'une API %s, vérifie l'adresse", i.Name, i.Kind)

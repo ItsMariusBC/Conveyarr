@@ -260,6 +260,13 @@ func TestApplicationSettings(t *testing.T) {
 	if !strings.Contains(string(client), "[2001:db8::1]") || s.Engine.Config.Get().Arrs[0].ClientID != 8 {
 		t.Errorf("client: %s", client)
 	}
+	if err := s.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got = call(s.apiArrConnect, id, `{"publicURL":"http://changed"}`, 500)
+	if !strings.Contains(got, "client enregistré") || !strings.Contains(got, "sauvegarde impossible") {
+		t.Errorf("local save failed: %s", got)
+	}
 }
 
 func TestAppURL(t *testing.T) {

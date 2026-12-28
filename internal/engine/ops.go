@@ -374,8 +374,7 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 			if err != nil {
 				return
 			}
-			q, queued := queue[hash]
-			if ok, err := checkImport(ctx, inst, hash, it.AddedAt, it.DoneAt, q, queued); err == nil && ok {
+			if ok, err := checkImport(ctx, inst, hash, it.AddedAt, it.DoneAt, queue, true); err == nil && ok {
 				rec.Result = "imported"
 				if err := e.db.UpdateHistory(seq, rec); err != nil {
 					slog.Error("historique non mis à jour", "err", err)
@@ -551,7 +550,7 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 			for n := part; n < len(imports) && history.Err() == nil; n += 2 {
 				j := imports[n]
 				q, queued := queue[j.it.Hash]
-				imported, err := checkImport(history, inst, j.it.Hash, j.it.AddedAt, j.done, q, queued)
+				imported, err := checkImport(history, inst, j.it.Hash, j.it.AddedAt, j.done, queue, false)
 				if refreshErr != nil && !queued && !imported && err == nil {
 					err = refreshErr
 				}
@@ -562,14 +561,17 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 	wg.Wait()
 }
 
-func checkImport(ctx context.Context, inst arr.Instance, hash string, added, done time.Time, q arr.QueueItem, queued bool) (bool, error) {
-	if !queued {
-		return inst.Imported(ctx, hash, added, done)
+func checkImport(ctx context.Context, inst arr.Instance, hash string, added, done time.Time, queue map[string]arr.QueueItem, removed bool) (bool, error) {
+	if q, queued := queue[hash]; queued {
+		if !q.Current(added) {
+			return false, errors.New("transfert non identifié dans la file de " + inst.Name)
+		}
+		// During a removal callback the queue can still show the import in progress.
+		if !removed || q.State == "importBlocked" || q.State == "imported" {
+			return q.State == "imported", nil
+		}
 	}
-	if !q.Current(added) {
-		return false, errors.New("transfert non identifié dans la file de " + inst.Name)
-	}
-	return q.State == "imported", nil
+	return inst.Imported(ctx, hash, added, done)
 }
 
 func (e *Engine) updateImport(inst arr.Instance, j arrJob, q arr.QueueItem, imported bool, err error) {

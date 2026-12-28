@@ -210,6 +210,16 @@ func TestImportedIgnoresOlderDownloads(t *testing.T) {
 	}
 }
 
+func TestUnexpectedAcknowledgement(t *testing.T) {
+	i := serve(t, Radarr, map[string]http.HandlerFunc{
+		"DELETE /base/api/v3/queue/1": body("<html>sign in</html>"),
+		"POST /base/api/v3/command":   body("<html>sign in</html>"),
+	})
+	if i.Blocklist(t.Context(), 1) == nil || i.Refresh(t.Context()) == nil {
+		t.Error("accepted a web page as confirmation")
+	}
+}
+
 func TestBlocklistAndSearch(t *testing.T) {
 	i := serve(t, Radarr, map[string]http.HandlerFunc{"DELETE /base/api/v3/queue/12": func(_ http.ResponseWriter, r *http.Request) {
 		if q := r.URL.Query(); q.Get("blocklist") != "true" || q.Get("removeFromClient") != "true" || q.Get("skipRedownload") != "false" {

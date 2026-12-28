@@ -166,6 +166,11 @@ func TestPostImportCategory(t *testing.T) {
 		t.Run(fmt.Sprint(remove), func(t *testing.T) {
 			e, it := arrEngine(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/queue") {
+					if remove {
+						// The callback can arrive before the application's next queue update.
+						fmt.Fprintf(w, `{"totalRecords":1,"records":[%s]}`, strings.Replace(ownRow, `"id":73`, `"id":73,"trackedDownloadState":"importing"`, 1))
+						return
+					}
 					fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
 					return
 				}
