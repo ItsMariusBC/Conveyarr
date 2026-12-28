@@ -1,9 +1,11 @@
-import { X } from 'lucide-react'
+import { ArrowLeft01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   createContext,
   Fragment,
   useCallback,
   useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -13,52 +15,37 @@ import {
   type ReactNode,
 } from 'react'
 
-const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(' ')
+export const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(' ')
 
-type Tone = 'strong' | 'plain' | 'danger'
+export function Icon({ icon, size = 18, className }: { icon: IconSvgElement; size?: number; className?: string }) {
+  return <HugeiconsIcon icon={icon} size={size} strokeWidth={1.8} aria-hidden className={cx('shrink-0', className)} />
+}
 
-export function Button({ tone = 'plain', busy, className, children, disabled, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: Tone; busy?: boolean }) {
+const tones = { strong: 'btn-neutral', plain: 'border-base-300', danger: 'btn-error' }
+
+export function Button({ tone = 'plain', busy, className, children, disabled, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: keyof typeof tones; busy?: boolean }) {
   return (
-    <button
-      type="button"
-      disabled={disabled || busy}
-      aria-busy={busy || undefined}
-      className={cx(
-        'inline-flex min-h-10 items-center justify-center gap-2 rounded-md px-4 font-medium transition-colors disabled:bg-raised disabled:text-muted',
-        tone === 'strong' && 'bg-strong text-on-strong enabled:hover:opacity-88',
-        tone === 'plain' && 'border border-line bg-surface enabled:hover:bg-raised',
-        tone === 'danger' && 'bg-bad text-white enabled:hover:underline',
-        className,
-      )}
-      {...rest}
-    >
+    <button type="button" disabled={disabled || busy} aria-busy={busy || undefined} className={cx('btn disabled:text-muted', tones[tone], className)} {...rest}>
+      {busy && <span aria-hidden className="loading loading-spinner loading-xs" />}
       {children}
     </button>
   )
 }
 
-export function IconButton({ label, className, children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+export function IconButton({ label, icon, className, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { label: string; icon: IconSvgElement }) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className={cx('inline-grid size-10 shrink-0 place-items-center rounded-md text-muted transition-colors enabled:hover:bg-raised enabled:hover:text-ink disabled:bg-raised', className)}
-      {...rest}
-    >
-      {children}
+    <button type="button" aria-label={label} title={label} className={cx('btn btn-ghost btn-square', className)} {...rest}>
+      <Icon icon={icon} />
     </button>
   )
 }
-
-export const control = 'min-h-10 w-full min-w-0 rounded-md border border-field bg-surface px-3 text-ink placeholder:text-muted'
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string, hintId?: string) => ReactNode }) {
   const id = useId()
   const hintId = hint ? id + 'h' : undefined
   return (
     <div>
-      <label htmlFor={id} className="mb-1.5 block font-medium">
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
         {label}
       </label>
       {children(id, hintId)}
@@ -75,31 +62,12 @@ export function TextField({ label, hint, suffix, className, ...rest }: InputHTML
   return (
     <Field label={label} hint={hint}>
       {(id, hintId) => (
-        <div className={cx('relative', className)}>
-          <input id={id} aria-describedby={suffix ? [id + 'u', hintId].filter(Boolean).join(' ') : hintId} className={cx(control, suffix && 'pr-16')} {...rest} />
-          {suffix && <span id={id + 'u'} className="pointer-events-none absolute inset-y-0 right-3 grid place-items-center text-sm text-muted">{suffix}</span>}
+        <div className={cx('input w-full', className)}>
+          <input id={id} aria-describedby={suffix ? [id + 'u', hintId].filter(Boolean).join(' ') : hintId} className="grow" {...rest} />
+          {suffix && <span id={id + 'u'} className="text-sm text-muted">{suffix}</span>}
         </div>
       )}
     </Field>
-  )
-}
-
-export function Check({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
-  const id = useId()
-  return (
-    <div className="flex gap-3">
-      <input id={id} type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-describedby={hint && id + 'h'} className="mt-1 size-4.5 shrink-0 accent-(--strong)" />
-      <div>
-        <label htmlFor={id} className="cursor-pointer font-medium">
-          {label}
-        </label>
-        {hint && (
-          <p id={id + 'h'} className="text-sm text-pretty text-muted">
-            {hint}
-          </p>
-        )}
-      </div>
-    </div>
   )
 }
 
@@ -107,12 +75,7 @@ export function Note({ tone = 'info', children }: { tone?: 'info' | 'bad' | 'goo
   return (
     <div
       role={tone === 'bad' ? 'alert' : undefined}
-      className={cx(
-        'rounded-md border px-3.5 py-2.5 text-sm text-pretty [overflow-wrap:anywhere]',
-        tone === 'info' && 'border-line bg-raised',
-        tone === 'bad' && 'border-bad/40 bg-bad/8 text-bad-ink',
-        tone === 'good' && 'border-done/40 bg-done/8 text-done-ink',
-      )}
+      className={cx('alert block px-3.5 py-2.5 text-sm text-pretty wrap-anywhere', tone === 'bad' && 'alert-soft alert-error', tone === 'good' && 'alert-soft alert-success')}
     >
       {children}
     </div>
@@ -120,7 +83,14 @@ export function Note({ tone = 'info', children }: { tone?: 'info' | 'bad' | 'goo
 }
 
 export function Loading({ error, retry }: { error?: string; retry: () => void }) {
-  if (!error) return <p role="status">Chargement…</p>
+  if (!error) {
+    return (
+      <div role="status" className="space-y-2">
+        <span className="sr-only">Chargement…</span>
+        {[1, 2, 3].map((i) => <div key={i} className="skeleton h-11 w-full" />)}
+      </div>
+    )
+  }
   return (
     <div className="space-y-3">
       <Note tone="bad">{error}</Note>
@@ -129,16 +99,16 @@ export function Loading({ error, retry }: { error?: string; retry: () => void })
   )
 }
 
-export function Dialog({ title, onClose, busy, children }: { title: string; onClose: () => void; busy?: boolean; children: ReactNode }) {
+export function Dialog({ title, onClose, busy, children }: { title: ReactNode; onClose: () => void; busy?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   useLayoutEffect(() => {
     const d = ref.current!
     const trigger = document.activeElement
-    const row = trigger?.closest('li')
+    const row = trigger?.closest('li, tr')
     const neighbor = row?.nextElementSibling ?? row?.previousElementSibling
     d.showModal()
-    d.querySelector<HTMLElement>('textarea, input:not([type="checkbox"])')?.focus()
+    d.querySelector<HTMLElement>('textarea, input:not([type="checkbox"], [type="file"])')?.focus()
     return () => {
       d.close()
       // The same render may also remove the triggering row.
@@ -153,21 +123,19 @@ export function Dialog({ title, onClose, busy, children }: { title: string; onCl
     <dialog
       ref={ref}
       aria-labelledby={id}
+      className="modal modal-bottom sm:modal-middle"
       onCancel={(e) => {
         e.preventDefault()
         if (!busy) onClose()
       }}
       onMouseDown={(e) => !busy && e.target === ref.current && onClose()}
-      className="w-[min(34rem,calc(100vw-2rem))] rounded-lg border border-line bg-surface text-ink shadow-xl"
     >
-      <div className="p-5 sm:p-6">
+      <div className="modal-box border border-base-300">
         <div className="mb-4 flex items-start justify-between gap-4">
-          <h2 id={id} className="text-lg font-semibold">
+          <h2 id={id} className="min-w-0 text-lg font-semibold wrap-anywhere">
             {title}
           </h2>
-          <IconButton label="Fermer" disabled={busy} onClick={onClose} className="-mt-1.5">
-            <X size={18} />
-          </IconButton>
+          <IconButton label="Fermer" icon={Cancel01Icon} disabled={busy} onClick={onClose} className="btn-sm -mt-0.5 -mr-1" />
         </div>
         {children}
       </div>
@@ -199,9 +167,9 @@ export function Toasts({ children }: { children: ReactNode }) {
   return (
     <ToastContext value={show}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col items-center gap-2">
+      <div aria-live="polite" className="toast toast-center pointer-events-none z-50 max-w-full max-md:bottom-24 md:bottom-10">
         {list.map((t) => (
-          <p key={t.id} className={cx('w-fit max-w-full rounded-md sm:max-w-lg px-4 py-2.5 text-sm font-medium shadow-lg [overflow-wrap:anywhere]', t.tone === 'bad' ? 'bg-bad text-white' : 'bg-strong text-on-strong')}>
+          <p key={t.id} className={cx('alert justify-self-center py-2.5 text-sm font-medium whitespace-normal shadow-lg wrap-anywhere', t.tone === 'bad' ? 'alert-error' : 'border-neutral bg-neutral text-neutral-content')}>
             {t.text}
           </p>
         ))}
@@ -212,23 +180,41 @@ export function Toasts({ children }: { children: ReactNode }) {
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="rounded-lg border border-dashed border-line px-6 py-12 text-center">
+    <div className="px-6 py-16 text-center">
       <p className="font-semibold">{title}</p>
-      {children && <div className="mx-auto mt-1 max-w-md text-pretty text-muted">{children}</div>}
+      {children && <div className="mx-auto mt-1 max-w-md text-sm text-pretty text-muted">{children}</div>}
     </div>
   )
 }
 
-export function Page({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+/** A header that stays in place, above a content that scrolls. With `flush`,
+    the content takes care of its own margins and scrolling. `back` is the page
+    above this one on a phone. */
+export function Page({ title, actions, back, flush, children }: { title: string; actions?: ReactNode; back?: string; flush?: boolean; children: ReactNode }) {
   return (
     <>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-        {aside}
-      </div>
-      {children}
+      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-base-300 px-4 md:px-5">
+        {back && (
+          <a href={back} aria-label="Retour" className="btn btn-ghost btn-square -ml-3 md:hidden">
+            <Icon icon={ArrowLeft01Icon} size={20} />
+          </a>
+        )}
+        <h1 className="mr-2 text-base font-semibold">{title}</h1>
+        {actions}
+      </header>
+      {flush ? children : <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">{children}</div>}
     </>
   )
 }
 
-export { cx }
+export function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches)
+  useEffect(() => {
+    const media = matchMedia(query)
+    const sync = () => setMatches(media.matches)
+    sync()
+    media.addEventListener('change', sync)
+    return () => media.removeEventListener('change', sync)
+  }, [query])
+  return matches
+}

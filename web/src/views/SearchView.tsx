@@ -1,9 +1,10 @@
-import { ArrowDown, Download, Search } from 'lucide-react'
+import { ArrowDown01Icon, Download04Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, message, type Addition, type RefreshState, type Release, type State } from '../api'
 import { CategorySelect, useDestination } from '../AddDialog'
 import { bytes, count, day, when } from '../format'
-import { Button, control, cx, Empty, Name, Note, Page, useToast } from '../ui'
+import { Segment } from '../Segment'
+import { Button, cx, Empty, Icon, Name, Note, Page, useToast } from '../ui'
 
 const kinds = [
   { id: '2000', label: 'Films', app: 'radarr' },
@@ -46,7 +47,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
       <Page title="Recherche">
         <Empty title="Prowlarr n'est pas connecté">
           <p>Ajoute-le dans les réglages pour chercher sur tous tes indexeurs depuis ici.</p>
-          <a href="#/reglages" className="mt-4 inline-flex min-h-10 items-center rounded-md border border-line bg-surface px-4 font-medium text-ink hover:bg-raised">
+          <a href="#/reglages/applications" className="btn mt-4">
             Ouvrir les réglages
           </a>
         </Empty>
@@ -85,16 +86,28 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     }
   }
 
+  const sortHead = (k: keyof typeof sorts, className: string) => (
+    <th aria-sort={sort === k ? 'descending' : undefined} className={cx('font-medium text-muted max-md:hidden', className)}>
+      <button type="button" onClick={() => setSort(k)} className={cx('inline-flex min-h-8 cursor-pointer items-center gap-1 rounded hover:text-base-content', sort === k && 'text-base-content')}>
+        {sorts[k]}
+        {sort === k && <Icon icon={ArrowDown01Icon} size={14} />}
+      </button>
+    </th>
+  )
+
   return (
-    <Page title="Recherche">
+    <Page title="Recherche" flush>
       <form
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_9rem_14rem_auto]"
+        className="grid grid-cols-2 gap-2 border-b border-base-300 p-4 md:px-5 lg:grid-cols-[1fr_8rem_15rem_auto]"
         onSubmit={(e) => {
           e.preventDefault()
           search()
         }}
       >
-        <input type="search" aria-label="Titre à chercher" placeholder="Titre à chercher" autoFocus required value={query} onChange={(e) => setQuery(e.target.value)} className={control} />
+        <label className="input col-span-2 w-full lg:col-span-1">
+          <Icon icon={Search01Icon} className="text-muted" />
+          <input type="search" aria-label="Titre à chercher" placeholder="Titre à chercher" autoFocus required value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
         <select
           aria-label="Type de contenu"
           value={kind}
@@ -103,7 +116,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
             setKind(e.target.value)
             select.reset(kinds.find((k) => k.id === e.target.value)!.app)
           }}
-          className={control}
+          className="select w-full"
         >
           {kinds.map((k) => (
             <option key={k.id} value={k.id}>
@@ -112,58 +125,79 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
           ))}
         </select>
         <CategorySelect {...select} />
-        <Button type="submit" tone="strong" busy={busy} disabled={!destination}>
-          <Search size={18} aria-hidden="true" />
+        <Button type="submit" tone="strong" busy={busy} disabled={!destination} className="max-lg:col-span-2">
           {busy ? 'Recherche…' : 'Chercher'}
         </Button>
       </form>
 
       <p className="sr-only" role="status">{results && (results.length ? count(results.length, 'résultat') : 'Aucun résultat')}</p>
-      <div className="mt-6" aria-busy={busy}>
-        {!destination && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
-        {error && <Note tone="bad">{error}</Note>}
+      <div className="min-h-0 flex-1 overflow-y-auto" aria-busy={busy}>
+        {(!destination || error) && (
+          <div className="space-y-2 p-4 md:px-5">
+            {!destination && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
+            {error && <Note tone="bad">{error}</Note>}
+          </div>
+        )}
+        {!results && !error && destination && (
+          <Empty title={busy ? 'Recherche en cours…' : 'Cherche un film ou une série'}>
+            {busy ? 'Prowlarr interroge tes indexeurs.' : 'Les résultats de tous tes indexeurs Prowlarr s’affichent ici.'}
+          </Empty>
+        )}
         {results?.length === 0 && <Empty title="Aucun résultat">Essaie un titre plus court, ou une autre catégorie.</Empty>}
         {destination && !!sorted?.length && (
           <>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-              <p className="text-muted">{count(sorted.length, 'résultat')} · Destination : {destination.name}</p>
-              <div role="group" aria-label="Trier par" className="flex gap-1">
-                {(Object.keys(sorts) as (keyof typeof sorts)[]).map((k) => (
-                  <button key={k} type="button" aria-pressed={sort === k} onClick={() => setSort(k)} className={cx('flex min-h-9 items-center gap-1 rounded-md px-3 font-medium', sort === k ? 'bg-strong text-on-strong' : 'text-muted hover:text-ink')}>
-                    {sorts[k]}
-                    {sort === k && <ArrowDown size={14} aria-hidden="true" />}
-                  </button>
-                ))}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm text-muted md:px-5">
+              <p>{count(sorted.length, 'résultat')} · Destination : {destination.name}</p>
+              <div className="text-base-content max-md:w-full md:hidden">
+                <Segment label="Trier par" value={sort} onChange={setSort} items={(Object.keys(sorts) as (keyof typeof sorts)[]).map((value) => ({ value, label: sorts[value] }))} />
               </div>
             </div>
-            <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
-              {sorted.map((r) => {
-                const result = sent[r.token]
-                let status = result === 'busy' ? result : result?.status
-                if (result !== 'busy' && status === 'queued' && ['remote', 'local', 'done'].includes(queued.get(result.hash) ?? '')) status = 'added'
-                const label = status ? actions[status] : 'Télécharger'
-                return (
-                  <li key={r.token} className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
-                    <div className="min-w-0 flex-1 basis-44">
-                      {r.infoUrl ? (
-                        <a href={r.infoUrl} target="_blank" rel="noreferrer" className="font-medium underline-offset-3 [overflow-wrap:anywhere] hover:underline">
-                          <Name>{r.title}</Name>
-                        </a>
-                      ) : (
-                        <p className="font-medium [overflow-wrap:anywhere]"><Name>{r.title}</Name></p>
-                      )}
-                      <p className="text-sm text-muted tabular-nums">
-                        {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
-                      </p>
-                    </div>
-                    <Button onClick={() => grab(r)} busy={status === 'busy'} disabled={!!status} aria-label={`${label} · ${r.title}`} className="px-3">
-                      {!status && <Download size={18} aria-hidden="true" />}
-                      <span className={status ? undefined : 'max-sm:hidden'}>{label}</span>
-                    </Button>
-                  </li>
-                )
-              })}
-            </ul>
+            <table className="table table-pin-rows table-sm md:table-fixed">
+              <thead className="max-md:hidden">
+                <tr>
+                  <th className="pl-5 font-medium text-muted">Titre</th>
+                  {sortHead('size', 'w-24 text-right')}
+                  {sortHead('seeders', 'w-26 text-right')}
+                  <th className="w-36 font-medium text-muted max-lg:hidden">Indexeur</th>
+                  {sortHead('date', 'w-32 max-xl:hidden')}
+                  <th className="w-38"><span className="sr-only">Action</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map((r) => {
+                  const result = sent[r.token]
+                  let status = result === 'busy' ? result : result?.status
+                  if (result !== 'busy' && status === 'queued' && ['remote', 'local', 'done'].includes(queued.get(result.hash) ?? '')) status = 'added'
+                  const label = status ? actions[status] : 'Télécharger'
+                  return (
+                    <tr key={r.token} className="hover:bg-base-200">
+                      <td className="pl-4 wrap-anywhere md:pl-5">
+                        {r.infoUrl ? (
+                          <a href={r.infoUrl} target="_blank" rel="noreferrer" className="link-hover font-medium">
+                            <Name>{r.title}</Name>
+                          </a>
+                        ) : (
+                          <p className="font-medium"><Name>{r.title}</Name></p>
+                        )}
+                        <p className="text-xs text-muted tabular-nums md:hidden">
+                          {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
+                        </p>
+                      </td>
+                      <td className="text-right tabular-nums max-md:hidden">{bytes(r.size)}</td>
+                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.seeders > 0 ? r.seeders : 'Aucune'}</td>
+                      <td className="truncate max-lg:hidden">{r.indexer}</td>
+                      <td className="text-muted tabular-nums max-xl:hidden">{r.date > 0 && day(r.date)}</td>
+                      <td className="pr-4 text-right md:pr-5">
+                        <Button onClick={() => grab(r)} busy={status === 'busy'} disabled={!!status} aria-label={`${label} · ${r.title}`} className="btn-sm">
+                          {!status && <Icon icon={Download04Icon} size={16} />}
+                          <span className={status ? undefined : 'max-md:hidden'}>{label}</span>
+                        </Button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </>
         )}
       </div>

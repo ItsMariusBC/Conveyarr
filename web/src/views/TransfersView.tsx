@@ -1,128 +1,220 @@
-import { ArrowUpToLine, ChevronDown, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
-import { api, message, useApi, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
-import { Belt, eta } from '../Belt'
-import { bytes, clock, count, percent, speed, when } from '../format'
-import { Button, Check, cx, Dialog, Empty, IconButton, Loading, Name, Note, Page, useToast } from '../ui'
+import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, Film01Icon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon, Tv01Icon } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
+import { useEffect, useMemo, useState } from 'react'
+import { api, message, type AppRef, type RefreshState, type State, type Transfer } from '../api'
+import { statusOf } from '../Belt'
+import { bytes, count } from '../format'
+import { Segment } from '../Segment'
+import { Button, cx, Dialog, Empty, Icon, IconButton, Name, Note, Page, useMedia, useToast } from '../ui'
+import { ActionButtons, allows, ContextMenu, DeleteDialog, type Action } from './TransferActions'
+import { Files, General } from './TransferDetails'
+import { sortRows, TransferCards, TransferTable, type Row, type Sort } from './TransferTable'
 
 function importer(t: Transfer, apps: AppRef[]) {
   return apps.find((a) => a.id === t.appId) ?? apps.find((a) => t.category && a.category === t.category)
 }
 
-const filters = [
-  { id: 'all', label: 'Tous', match: () => true },
-  { id: 'active', label: 'En cours', match: (t: Transfer) => !t.paused && ['pending', 'remote', 'local'].includes(t.phase) },
-  { id: 'done', label: 'À importer', match: (t: Transfer, apps: AppRef[]) => t.phase === 'done' && !t.imported && !!importer(t, apps) },
-  { id: 'failed', label: 'En échec', match: (t: Transfer) => t.phase === 'failed' },
-] as const
+const filters: { id: 'all' | 'active' | 'paused' | 'done' | 'failed'; label: string; icon: IconSvgElement; match: (r: Row) => boolean }[] = [
+  { id: 'all', label: 'Tous', icon: LeftToRightListBulletIcon, match: () => true },
+  { id: 'active', label: 'En cours', icon: CloudDownloadIcon, match: ({ t }) => !t.paused && ['pending', 'remote', 'local'].includes(t.phase) },
+  { id: 'paused', label: 'En pause', icon: PauseCircleIcon, match: ({ t }) => t.paused && ['pending', 'remote', 'local'].includes(t.phase) },
+  { id: 'done', label: 'À importer', icon: InboxDownloadIcon, match: ({ t, app }) => t.phase === 'done' && !t.imported && !!app },
+  { id: 'failed', label: 'En échec', icon: Alert02Icon, match: ({ t }) => t.phase === 'failed' },
+]
 
 export function TransfersView({ state, refresh, onAdd }: { state: State; refresh: RefreshState; onAdd: () => void }) {
+  const wide = useMedia('(min-width: 48rem)')
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
-  const [deleting, setDeleting] = useState<Pick<Transfer, 'hash' | 'addedAt'>>()
-  const [pending, setPending] = useState<Record<string, string>>({})
+  const [appId, setAppId] = useState<string>()
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<Sort>()
+  const [selected, setSelected] = useState(new Set<string>())
+  const [opened, setOpened] = useState<string>()
+  const [tab, setTab] = useState<'general' | 'files'>('general')
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; hashes: string[] }>()
+  const [deleting, setDeleting] = useState<Transfer[]>()
+  const [busy, setBusy] = useState(false)
   const toast = useToast()
-  const { items, apps } = state
-  const importers = apps.filter((a) => a.kind !== 'prowlarr')
-  const ready = state.hasKey && importers.some((a) => a.connected)
-  const selected = filters.find((f) => f.id === filter)!
-  const shown = items.filter((t) => selected.match(t, importers))
-  const prioritizing = Object.values(pending).includes('top')
-  const target = deleting && items.find((t) => t.hash === deleting.hash && t.addedAt === deleting.addedAt)
-  useEffect(() => {
-    if (!target) setDeleting(undefined)
-  }, [target])
 
-  const act = async (t: Transfer, action: string) => {
-    setPending((p) => ({ ...p, [t.hash]: action }))
+  const { items } = state
+  const importers = state.apps.filter((a) => a.kind !== 'prowlarr')
+  const ready = state.hasKey && importers.some((a) => a.connected)
+  const all = useMemo(() => items.map((t): Row => {
+    const app = importer(t, importers)
+    return { t, app, name: t.name || t.hash, status: statusOf(t, app) }
+  }), [state])
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const shown = sortRows(all.filter((r) => filters.find((f) => f.id === filter)!.match(r)
+    && (!appId || r.app?.id === appId)
+    && words.every((w) => r.name.toLowerCase().includes(w))), sort)
+
+  // Only what is on screen can be changed, whatever was selected before.
+  const targets = shown.filter((r) => selected.has(r.t.hash)).map((r) => r.t)
+  const current = all.find((r) => r.t.hash === opened)
+  const doomed = deleting && items.filter((t) => deleting.some((d) => d.hash === t.hash && d.addedAt === t.addedAt))
+  useEffect(() => {
+    if (deleting && !doomed?.length) setDeleting(undefined)
+    if (opened && !current) setOpened(undefined)
+  })
+
+  const act = async (list: Transfer[], action: Action) => {
+    if (action === 'delete') return setDeleting(list)
+    setBusy(true)
     try {
-      await api('POST', `/items/${t.hash}/${action}`)
-      await refresh()
+      for (const t of list) if (allows(t, action)) await api('POST', `/items/${t.hash}/${action}`)
     } catch (e) {
       toast(message(e), 'bad')
-    } finally {
-      setPending(({ [t.hash]: _, ...rest }) => rest)
     }
+    await refresh()
+    setBusy(false)
   }
 
+  const counted = (f: (typeof filters)[number]) => all.filter(f.match).length
+  const details = current && (
+    <>
+      <div className="px-4 md:px-5">
+        <Segment
+          label="Détail à afficher"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'general', label: 'Général' },
+            { value: 'files', label: <>Fichiers <span className="tabular-nums">{current.t.fileCount}</span></> },
+          ]}
+        />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5">
+        {tab === 'general' ? <General transfer={current.t} app={current.app} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} /> : <p className="text-sm text-muted">Debrid-Link n’a pas encore donné la liste des fichiers.</p>}
+      </div>
+    </>
+  )
+
   return (
-    <Page title="Transferts" aside={<Summary state={state} />}>
-      <Warnings state={state} />
-      {!ready && <FirstSteps state={state} />}
-
-      {items.length > 0 && (
-        <div role="group" aria-label="Filtrer les transferts" className="mb-3 flex flex-wrap gap-1">
-          {filters.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              aria-pressed={filter === f.id}
-              onClick={() => setFilter(f.id)}
-              className={cx('min-h-9 rounded-md px-2.5 text-sm sm:px-3 font-medium transition-colors', filter === f.id ? 'bg-strong text-on-strong' : 'text-muted hover:text-ink')}
-            >
-              {f.label} <span className="tabular-nums">{items.filter((t) => f.match(t, importers)).length}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {shown.length > 0 ? (
-        <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
-          {shown.map((t) => (
-            <Row
-              key={t.hash}
-              transfer={t}
-              app={importer(t, importers)}
-              busy={!!pending[t.hash]}
-              prioritizing={prioritizing}
-              act={(a) => act(t, a)}
-              onDelete={() => setDeleting({ hash: t.hash, addedAt: t.addedAt })}
-            />
-          ))}
-        </ul>
-      ) : items.length > 0 ? (
-        <Empty title="Rien dans cette liste" />
-      ) : ready ? (
-        <Empty title="Aucun transfert en cours">
-          <p>Radarr et Sonarr enverront leurs torrents ici. Tu peux aussi en ajouter un toi-même.</p>
-          <Button onClick={onAdd} className="mt-4">
-            Ajouter un torrent
+    <Page
+      title="Transferts"
+      flush
+      actions={
+        <>
+          <Button tone="strong" onClick={onAdd} className="btn-sm max-md:btn-square">
+            <Icon icon={PlusSignIcon} size={17} />
+            <span className="max-md:sr-only">Ajouter</span>
           </Button>
-        </Empty>
-      ) : null}
-
-      {state.account?.ok && <Quotas state={state} />}
-      {target && <DeleteDialog transfer={target} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
+          {wide && targets.length > 0 && (
+            <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
+              <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
+              <ActionButtons targets={targets} busy={busy} act={act} />
+              <IconButton label="Vider la sélection" icon={Cancel01Icon} onClick={() => setSelected(new Set())} className="btn-sm" />
+            </div>
+          )}
+          {items.length > 0 && (
+            <label className="input input-sm ml-auto min-w-0 max-md:flex-1 md:w-64">
+              <Icon icon={Search01Icon} size={16} className="text-muted" />
+              <input type="search" aria-label="Filtrer par nom" placeholder="Filtrer" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+          )}
+        </>
+      }
+    >
+      <div className="flex min-h-0 flex-1">
+        {items.length > 0 && (
+          <aside aria-label="Filtres" className="w-56 shrink-0 space-y-5 overflow-y-auto border-r border-base-300 p-3 max-lg:hidden">
+            <FilterList title="Statut" value={filter} onChange={setFilter} items={filters.map((f) => ({ ...f, count: counted(f) }))} />
+            {importers.length > 0 && (
+              <FilterList
+                title="Application"
+                value={appId}
+                onChange={(id) => setAppId(id === appId ? undefined : id)}
+                items={importers.map((a) => ({ id: a.id, label: a.name, icon: a.kind === 'radarr' ? Film01Icon : Tv01Icon, count: all.filter((r) => r.app?.id === a.id).length }))}
+              />
+            )}
+          </aside>
+        )}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {items.length > 0 && (
+            <div className="border-b border-base-300 px-4 py-2.5 md:px-5 lg:hidden">
+              <Segment
+                label="Filtrer les transferts"
+                value={filter}
+                onChange={setFilter}
+                items={filters.map((f) => ({ value: f.id, label: <>{f.label} <span className="tabular-nums">{counted(f)}</span></> }))}
+              />
+            </div>
+          )}
+          <div className="@container min-h-0 flex-1 overflow-y-auto">
+            <Warnings state={state} />
+            {!ready && <FirstSteps state={state} />}
+            {shown.length > 0 ? (
+              wide ? (
+                <TransferTable
+                  rows={shown}
+                  opened={opened}
+                  open={(hash) => setOpened(hash === opened ? undefined : hash)}
+                  sort={sort}
+                  setSort={setSort}
+                  selected={selected}
+                  setSelected={setSelected}
+                  onMenu={(e, hash) => {
+                    e.preventDefault()
+                    const hashes = targets.map((t) => t.hash)
+                    setMenu({ at: { x: e.clientX, y: e.clientY }, hashes: hashes.includes(hash) ? hashes : [hash] })
+                  }}
+                />
+              ) : (
+                <TransferCards rows={shown} open={setOpened} />
+              )
+            ) : items.length > 0 ? (
+              <Empty title="Aucun transfert ne correspond">
+                <Button className="btn-sm mt-3" onClick={() => { setFilter('all'); setAppId(undefined); setQuery('') }}>Effacer les filtres</Button>
+              </Empty>
+            ) : ready ? (
+              <Empty title="Aucun transfert en cours">
+                <p>Radarr et Sonarr enverront leurs torrents ici. Tu peux aussi en ajouter un toi-même.</p>
+                <Button onClick={onAdd} className="mt-4">Ajouter un torrent</Button>
+              </Empty>
+            ) : null}
+          </div>
+          {wide && current && (
+            <section aria-label={`Détail de ${current.name}`} className="flex h-[44%] min-h-64 shrink-0 flex-col border-t border-base-300">
+              <div className="flex items-center gap-2 px-5 pt-2 pb-1">
+                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
+                <ActionButtons targets={[current.t]} busy={busy} act={act} />
+                <IconButton label="Fermer le détail" icon={Cancel01Icon} onClick={() => setOpened(undefined)} className="btn-sm" />
+              </div>
+              {details}
+            </section>
+          )}
+        </div>
+      </div>
+      {!wide && current && !doomed?.length && (
+        <Dialog title={<Name>{current.name}</Name>} onClose={() => setOpened(undefined)}>
+          <div className="-mx-4 flex flex-col">
+            <div className="flex flex-wrap px-2 pb-3"><ActionButtons targets={[current.t]} busy={busy} act={act} /></div>
+            {details}
+          </div>
+        </Dialog>
+      )}
+      {menu && <ContextMenu at={menu.at} targets={items.filter((t) => menu.hashes.includes(t.hash))} busy={busy} act={act} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {!!doomed?.length && <DeleteDialog targets={doomed} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
     </Page>
   )
 }
 
-function Summary({ state }: { state: State }) {
-  const rate = state.items.reduce((n, i) => n + i.speed, 0)
-  const facts: [string, ReactNode][] = [['Vers ton serveur', rate > 0 ? <span className="text-move-ink">{speed(rate)}</span> : 'à l’arrêt']]
-  if (state.status.diskTotal > 0) facts.push(['Disque libre', bytes(state.status.diskFree)])
+function FilterList<T extends string>({ title, items, value, onChange }: { title: string; items: { id: T; label: string; count: number; icon: IconSvgElement }[]; value?: T; onChange: (id: T) => void }) {
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-      {facts.map(([k, v]) => (
-        <div key={k}>
-          <dt className="text-muted">{k}</dt>
-          <dd className="font-semibold tabular-nums">{v}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-function Quotas({ state }: { state: State }) {
-  const { dayCount, daySize } = state.account?.limits ?? {}
-  const at = state.account?.limitsAt
-  const facts = [
-    dayCount && `${dayCount.current} sur ${dayCount.value} torrents`,
-    daySize && `${bytes(daySize.current)} sur ${bytes(daySize.value)}`,
-  ].filter(Boolean)
-  return (
-    <p className="mt-4 text-sm text-muted tabular-nums">
-      {at && facts.length ? `Quotas Debrid-Link du jour à ${clock(at)} · ${facts.join(' · ')}` : 'Quotas Debrid-Link indisponibles'}
-    </p>
+    <section>
+      <h2 className="mb-1.5 px-2 text-xs font-semibold text-muted">{title}</h2>
+      <ul className="menu w-full gap-0.5 p-0">
+        {items.map((f) => (
+          <li key={f.id}>
+            <button type="button" aria-pressed={value === f.id} onClick={() => onChange(f.id)} className={cx('px-2', value === f.id ? 'bg-base-300 font-medium' : 'text-muted')}>
+              <Icon icon={f.icon} size={17} />
+              <span className="truncate">{f.label}</span>
+              <span className="text-xs tabular-nums">{f.count}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -135,7 +227,7 @@ function Warnings({ state }: { state: State }) {
   if (status.diskTotal > 0 && status.diskFree < 5e9) list.push(`Il ne reste que ${bytes(status.diskFree)} sur le disque de téléchargement.`)
   if (!list.length) return null
   return (
-    <div className="mb-5 space-y-2">
+    <div className="space-y-2 p-4 md:px-5">
       {list.map((w) => (
         <Note key={w} tone="bad">
           {w}
@@ -148,16 +240,16 @@ function Warnings({ state }: { state: State }) {
 function FirstSteps({ state }: { state: State }) {
   const steps = [
     { done: state.hasKey && state.account?.ok, title: 'Enregistre ta clé Debrid-Link', text: state.hasKey && !state.account ? 'Vérification en cours…' : 'Conveyarr vérifie ta clé dans les réglages.' },
-    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur « Connecter ».' },
+    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur «\u00a0Connecter\u00a0».' },
     { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
   ]
   return (
-    <section className="mb-6 rounded-lg border border-line bg-surface p-5 sm:p-6">
+    <section className="m-4 max-w-2xl rounded-box border border-base-300 p-5 md:m-5">
       <h2 className="text-lg font-semibold">Mise en route</h2>
       <ol className="mt-4 space-y-4">
         {steps.map((s, i) => (
           <li key={s.title} className="flex gap-3.5">
-            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-done text-surface' : 'bg-belt')}>{s.done ? '✓' : i + 1}</span>
+            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-success text-success-content' : 'bg-base-300')}>{s.done ? <Icon icon={Tick02Icon} size={16} /> : i + 1}</span>
             <div>
               <p className={cx('font-medium', s.done && 'text-muted')}>
                 {s.title}
@@ -168,136 +260,9 @@ function FirstSteps({ state }: { state: State }) {
           </li>
         ))}
       </ol>
-      <a href="#/reglages" className="mt-5 inline-flex min-h-10 items-center rounded-md bg-strong px-4 font-medium text-on-strong hover:opacity-88">
+      <a href={`#/reglages/${steps[0].done ? 'applications' : 'debrid-link'}`} className="btn btn-neutral mt-5">
         Ouvrir les réglages
       </a>
     </section>
-  )
-}
-
-function Row({ transfer: t, app, busy, prioritizing, act, onDelete }: { transfer: Transfer; app?: AppRef; busy: boolean; prioritizing: boolean; act: (a: string) => void; onDelete: () => void }) {
-  const [expanded, setExpanded] = useState(false)
-  const open = expanded && t.fileCount > 0
-  const name = t.name || t.hash
-  const Chevron = open ? ChevronDown : ChevronRight
-  const active = t.phase === 'remote' || t.phase === 'local' || t.phase === 'pending'
-  const facts = [t.size > 0 && bytes(t.size), t.wanted > 1 && count(t.wanted, 'fichier'), eta(t), t.retryAt && `nouvel essai le ${when(t.retryAt)}`, t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
-  const reason = t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
-
-  return (
-    <li className="p-4 [content-visibility:auto] [contain-intrinsic-size:auto_10rem] sm:px-5">
-      <div className="flex flex-wrap items-start gap-2">
-        <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} disabled={!t.fileCount} className="flex min-h-10 min-w-0 flex-1 basis-52 items-start gap-1.5 rounded text-left">
-          <Chevron size={18} aria-hidden="true" className={cx('mt-0.5 shrink-0 text-muted', !t.fileCount && 'opacity-0')} />
-          <span className="min-w-0">
-            <span className="block font-semibold [overflow-wrap:anywhere]"><Name>{name}</Name></span>
-            <span className="block text-sm text-muted tabular-nums">{facts.join(' · ')}</span>
-          </span>
-        </button>
-        <div className="-my-1 ml-auto flex shrink-0">
-          {t.phase === 'failed' && (
-            <IconButton label={`Réessayer · ${name}`} disabled={busy} onClick={() => act('retry')}>
-              <RotateCcw size={18} />
-            </IconButton>
-          )}
-          {active && (
-            <>
-              <IconButton label={`Mettre en tête de file · ${name}`} disabled={busy || prioritizing} onClick={() => act('top')}>
-                <ArrowUpToLine size={18} />
-              </IconButton>
-              <IconButton label={`${t.paused ? 'Reprendre' : 'Mettre en pause'} · ${name}`} disabled={busy} onClick={() => act(t.paused ? 'resume' : 'pause')}>
-                {t.paused ? <Play size={18} /> : <Pause size={18} />}
-              </IconButton>
-            </>
-          )}
-          <IconButton label={`Supprimer · ${name}`} disabled={busy} onClick={onDelete}>
-            <Trash2 size={18} />
-          </IconButton>
-        </div>
-      </div>
-      <div className="mt-3 sm:pl-6">
-        <Belt transfer={t} app={app} />
-        {reason && <p className={cx('mt-2.5 text-sm text-pretty [overflow-wrap:anywhere]', t.phase === 'local' || t.phase === 'pending' || t.phase === 'remote' ? 'text-muted' : 'text-bad-ink')}>{reason}</p>}
-        {open && <Files transfer={t} />}
-      </div>
-    </li>
-  )
-}
-
-function Files({ transfer: t }: { transfer: Transfer }) {
-  const { data: files, error, refresh } = useApi<TransferFile[]>(`/items/${t.hash}/files`, 1500)
-  if (!files) return <Loading error={error} retry={refresh} />
-  const status = (f: TransferFile) => {
-    if (f.skip) return 'ignoré'
-    if (f.done) return 'téléchargé'
-    if (f.completed > 0) return 'aria2 ' + percent(f.completed / f.size) + (f.speed > 0 ? ` · ${speed(f.speed)}` : '')
-    if (f.remote >= 100) return 'en attente'
-    return `Debrid-Link ${percent(f.remote / 100)}`
-  }
-  return (
-    <div className="mt-4 text-sm">
-      {error && <Note tone="bad">{error}</Note>}
-      <ul className="max-h-96 divide-y divide-line overflow-y-auto border-y border-line">
-        {files.map((f) => (
-          <li key={f.path} className={cx('flex flex-wrap justify-between gap-x-4 py-2', f.skip && 'text-muted')}>
-            <span className="min-w-0 flex-1 basis-60 [overflow-wrap:anywhere]"><Name>{f.path}</Name></span>
-            <span className="text-muted tabular-nums">
-              {bytes(f.size)} · {status(f)}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-2 text-muted [overflow-wrap:anywhere]">
-        {t.phase === 'done' ? 'Dossier' : 'Dossier final'} : {t.contentPath}
-      </p>
-    </div>
-  )
-}
-
-function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; onClose: () => void; refresh: RefreshState }) {
-  const [files, setFiles] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
-  const toast = useToast()
-  const done = t.phase === 'done'
-  const remove = async () => {
-    setBusy(true)
-    setError(undefined)
-    const latest = await refresh()
-    const current = latest?.items.find((item) => item.hash === t.hash && item.addedAt === t.addedAt)
-    if (!current || (current.phase === 'done') !== done) {
-      setError(latest ? 'Le transfert a changé. Vérifie ton choix avant de confirmer.' : 'Impossible de vérifier le transfert. Réessaie.')
-      setBusy(false)
-      return
-    }
-    try {
-      await api('DELETE', `/items/${t.hash}?files=${done && files ? 1 : 0}`)
-      toast(done && files ? 'Transfert supprimé' : 'Transfert retiré, fichiers gardés')
-      await refresh()
-      onClose()
-    } catch (e) {
-      setError(message(e))
-      await refresh()
-      setBusy(false)
-    }
-  }
-  return (
-    <Dialog title="Supprimer ce transfert ?" onClose={onClose} busy={busy}>
-      <p className="[overflow-wrap:anywhere]"><Name>{t.name || t.hash}</Name></p>
-      <fieldset className="mt-4" disabled={busy}>
-        {done ? (
-          <Check label="Supprimer aussi les fichiers téléchargés" checked={files} onChange={setFiles} />
-        ) : (
-          <p className="text-sm text-muted">Les fichiers terminés restent sur ton serveur, les autres sont effacés.</p>
-        )}
-      </fieldset>
-      {error && <div className="mt-4"><Note tone="bad">{error}</Note></div>}
-      <div className="mt-6 flex justify-end gap-2">
-        <Button onClick={onClose} disabled={busy}>Annuler</Button>
-        <Button tone="danger" busy={busy} onClick={remove}>
-          Supprimer
-        </Button>
-      </div>
-    </Dialog>
   )
 }
