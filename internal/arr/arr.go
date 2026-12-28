@@ -336,12 +336,12 @@ func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, [
 	return target, others, nil
 }
 
-// ClientStatus returns the name of our client in the application, empty if
-// there is none, and whether it has the requested settings.
-func (i Instance) ClientStatus(ctx context.Context, ep Endpoint) (name string, connected bool, err error) {
+// ClientStatus returns the ID and name of our client in the application, empty
+// if there is none, and whether it has the requested settings.
+func (i Instance) ClientStatus(ctx context.Context, ep Endpoint) (id int, name string, connected bool, err error) {
 	c, _, err := i.client(ctx, ep.URL)
 	name, _ = c["name"].(string)
-	return name, c.matches(ep, i), err
+	return c.id(), name, c.matches(ep, i), err
 }
 
 type Connection struct {

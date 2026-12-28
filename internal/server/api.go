@@ -72,6 +72,14 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 
 	private("GET /api/state", s.apiState)
+	private("GET /api/items/{hash}/files", func(w http.ResponseWriter, r *http.Request) {
+		v, ok := s.Engine.Item(r.PathValue("hash"))
+		if !ok {
+			fail(w, http.StatusNotFound, engine.ErrNotFound.Error())
+			return
+		}
+		writeJSON(w, 200, v.Files)
+	})
 	private("POST /api/add", s.apiAdd)
 	private("POST /api/items/{hash}/pause", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) }))
 	private("POST /api/items/{hash}/resume", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) }))
@@ -228,17 +236,18 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	type app struct {
-		ID       string `json:"id"`
-		Kind     string `json:"kind"`
-		Name     string `json:"name"`
-		Category string `json:"category"`
+		ID        string `json:"id"`
+		Kind      string `json:"kind"`
+		Name      string `json:"name"`
+		Category  string `json:"category"`
+		Connected bool   `json:"connected"`
 	}
 	apps := []app{}
 	for _, i := range set.Arrs {
-		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category})
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0})
 	}
 	out := map[string]any{
-		"items": s.Engine.List(), "status": s.Engine.Status(), "apps": apps,
+		"items": s.Engine.Summaries(), "status": s.Engine.Status(), "apps": apps,
 		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
 	}
 	if set.DebridKey != "" {
@@ -254,16 +263,55 @@ func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "formulaire illisible")
 		return
 	}
-	added, err := s.addAll(r, "torrents", engine.AddRequest{Category: r.FormValue("category"), Paused: r.FormValue("paused") == "1"})
-	out := map[string]any{"added": added}
+	req := engine.AddRequest{Category: r.FormValue("category"), Paused: r.FormValue("paused") == "1"}
+	known := s.knownTorrents()
+	var results []addResult
+	added := 0
+	s.eachTorrent(r, "torrents", req, func(hash string, err error) {
+		result := s.addResult(known, hash, err)
+		results = append(results, result)
+		if result.Status == "added" || result.Status == "queued" {
+			added++
+		}
+	})
+	if len(results) == 0 {
+		fail(w, http.StatusBadRequest, "aucun torrent fourni")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"added": added, "results": results})
+}
+
+type addResult struct {
+	Status  string `json:"status"`
+	Hash    string `json:"hash,omitempty"`
+	RetryAt int64  `json:"retryAt,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// knownTorrents leaves out the failed ones: adding them again restarts them.
+func (s *Server) knownTorrents() map[string]bool {
+	known := make(map[string]bool)
+	for _, v := range s.Engine.Summaries() {
+		if v.Phase != engine.Failed {
+			known[v.Hash] = true
+		}
+	}
+	return known
+}
+
+func (s *Server) addResult(known map[string]bool, hash string, err error) addResult {
 	if err != nil {
-		out["error"] = err.Error()
+		return addResult{Status: "rejected", Error: err.Error()}
 	}
-	code := 200
-	if added == 0 {
-		code = http.StatusUnprocessableEntity
+	v, ok := s.Engine.Item(hash)
+	result := addResult{Status: "added", Hash: hash, RetryAt: v.RetryAt}
+	if known[hash] {
+		result.Status = "duplicate"
+	} else if !ok || v.Phase == engine.Pending {
+		result.Status = "queued"
 	}
-	writeJSON(w, code, out)
+	known[hash] = true
+	return result
 }
 
 // publicSettings is what the interface may see and change. Secrets are write
@@ -493,10 +541,20 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.Engine.Config.Get()
-	client, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
-	out := map[string]any{"version": version, "connected": connected, "configured": client != ""}
+	id, _, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+	out := map[string]any{"version": version, "connected": connected, "configured": id != 0}
 	if err != nil {
 		out["error"] = err.Error()
+	} else if (connected || id == 0) && id != inst.ClientID {
+		// The client may have been declared by hand, or deleted since.
+		if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+			if n := slices.Index(set.Arrs, inst); n >= 0 {
+				set.Arrs[n].ClientID = id
+			}
+			return nil
+		}); err != nil {
+			slog.Error("client de l’application non enregistré", "app", inst.Name, "err", err)
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -674,8 +732,11 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	if c.download == "" || err != nil && c.magnet != "" && c.magnet != c.download {
 		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.magnet)
 	}
-	if err == nil {
-		_, err = s.Engine.Add(req)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	s.reply(w, err, map[string]bool{"ok": true})
+	known := s.knownTorrents()
+	hash, err := s.Engine.Add(req)
+	s.reply(w, err, s.addResult(known, hash, err))
 }

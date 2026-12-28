@@ -1,9 +1,13 @@
 package engine
 
 import (
+	"maps"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 )
 
 // Phase is a step on the way from the magnet to Radarr/Sonarr.
@@ -218,6 +222,8 @@ type View struct {
 	Paused        bool       `json:"paused"`
 	Cached        bool       `json:"cached"`
 	Stalled       bool       `json:"stalled"`
+	IdleSeconds   int64      `json:"idleSeconds,omitempty"`
+	RemoteWait    string     `json:"remoteWait,omitempty"`
 	Priority      int64      `json:"-"`
 	Size          int64      `json:"size"`
 	Completed     int64      `json:"completed"`
@@ -239,7 +245,10 @@ type View struct {
 	ContentPath   string     `json:"contentPath"`
 	AddedAt       int64      `json:"addedAt"`
 	DoneAt        int64      `json:"doneAt"`
-	Files         []FileView `json:"files"`
+	RetryAt       int64      `json:"retryAt,omitempty"`
+	FileCount     int        `json:"fileCount"`
+	Wanted        int        `json:"wanted"`
+	Files         []FileView `json:"files,omitempty"`
 }
 
 // FileView is a read-only snapshot of a file.
@@ -253,7 +262,23 @@ type FileView struct {
 	Done      bool    `json:"done"`
 }
 
+// Summaries keeps the queue light even for torrents with thousands of files.
+func (e *Engine) Summaries() []View {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	items := slices.SortedFunc(maps.Values(e.items), byPriority)
+	out := make([]View, len(items))
+	for i, it := range items {
+		out[i] = e.itemView(it, false)
+	}
+	return out
+}
+
 func (e *Engine) view(it *Item) View {
+	return e.itemView(it, true)
+}
+
+func (e *Engine) itemView(it *Item, details bool) View {
 	total, have := it.size()
 	v := View{
 		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
@@ -261,11 +286,17 @@ func (e *Engine) view(it *Item) View {
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
 		AppID: it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
-		AddedAt: it.AddedAt.Unix(), ETA: -1, Files: make([]FileView, 0, len(it.Files)),
+		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files),
+	}
+	if details {
+		v.Files = make([]FileView, 0, len(it.Files))
 	}
 	if it.arrError != "" {
 		v.ArrState = "unknown"
 		v.ArrReasons = append([]string{it.arrError}, v.ArrReasons...)
+	}
+	if it.Phase == Pending && !it.Paused && !it.nextTry.IsZero() {
+		v.RetryAt = it.nextTry.Unix()
 	}
 	if !it.DoneAt.IsZero() {
 		v.DoneAt = it.DoneAt.Unix()
@@ -280,12 +311,18 @@ func (e *Engine) view(it *Item) View {
 				v.Notice = "aria2 n’a pas encore confirmé la pause"
 			}
 		}
+		v.Speed += f.speed
+		v.Conns += f.conns
+		if !f.Skip {
+			v.Wanted++
+		}
+		if !details {
+			continue
+		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {
 			fv.Completed = f.Size
 		}
-		v.Speed += f.speed
-		v.Conns += f.conns
 		v.Files = append(v.Files, fv)
 	}
 
@@ -315,7 +352,23 @@ func (e *Engine) view(it *Item) View {
 	case it.Phase == Remote && v.RemoteSpeed > 0:
 		v.ETA = int64(float64(it.TotalSize) * (1 - it.RemotePercent/100) / float64(it.remoteSpeed))
 	}
-	v.Stalled = it.Phase == Remote && !it.Paused && !it.observedAt.IsZero() && it.Idle > 2*time.Minute
+	if it.Phase == Remote && !it.Paused {
+		switch {
+		case !it.observedAt.IsZero():
+			v.IdleSeconds = int64(it.Idle.Seconds())
+			v.Stalled = it.Idle > 2*time.Minute
+		case it.advancedAt.IsZero():
+			v.RemoteWait = "suivi indisponible"
+		case it.remoteStatus == debridlink.StatusQueued:
+			v.RemoteWait = "en file"
+		case it.remoteStatus == debridlink.StatusVerifying:
+			v.RemoteWait = "vérification"
+		case it.remoteStatus == debridlink.StatusPaused:
+			v.RemoteWait = "en pause"
+		default:
+			v.RemoteWait = "en attente"
+		}
+	}
 
 	if it.Phase == Done {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)

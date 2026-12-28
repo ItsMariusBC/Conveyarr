@@ -1,5 +1,5 @@
 const KEY = 'conveyarr-theme'
-const system = matchMedia('(prefers-color-scheme: dark)')
+export const systemTheme = matchMedia('(prefers-color-scheme: dark)')
 
 let preference: string | null = null
 try {
@@ -8,7 +8,7 @@ try {
   // Storage is optional.
 }
 
-export const isDark = () => preference === null ? system.matches : preference === 'dark'
+export const isDark = () => preference === null ? systemTheme.matches : preference === 'dark'
 
 export function applyTheme() {
   document.documentElement.dataset.theme = isDark() ? 'dark' : 'light'
@@ -17,7 +17,7 @@ export function applyTheme() {
 /** Follows the system again as soon as the choice matches it. */
 export function toggleTheme() {
   const next = isDark() ? 'light' : 'dark'
-  preference = (next === 'dark') === system.matches ? null : next
+  preference = (next === 'dark') === systemTheme.matches ? null : next
   try {
     if (preference === null) localStorage.removeItem(KEY)
     else localStorage.setItem(KEY, preference)
@@ -27,4 +27,4 @@ export function toggleTheme() {
   applyTheme()
 }
 
-system.addEventListener('change', applyTheme)
+systemTheme.addEventListener('change', applyTheme)

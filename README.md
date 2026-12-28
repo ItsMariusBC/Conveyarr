@@ -153,8 +153,11 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 ## Bon à savoir
 
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
-  en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
+  en cours dans `.incomplete`. Le journal indique le dossier. Les morceaux
+  inachevés sont effacés. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
+- **Historique** : tu y retrouves les transferts retirés de la file. Si Radarr
+  ou Sonarr ne répond pas au retrait, vérifie l’import dans l’application.
 - **Pause** : elle arrête le transfert vers ton serveur et l’import. Debrid-Link
   continue de son côté.
 - **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers
@@ -193,7 +196,7 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Torrent refusé dès l’ajout** par Debrid-Link : il n’est pas mis en liste
   noire, mais Radarr et Sonarr ne peuvent pas le redemander pendant 1 h ou 24 h
   selon la raison. Un ajout depuis Conveyarr redemande toujours.
-- **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
+- **Limites de Debrid-Link** : les compteurs sous la file sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.

@@ -327,13 +327,21 @@ func TestDeleteKeepsCompletedEpisodes(t *testing.T) {
 			e := fileEngine(t)
 			it := readyItem(t, e)
 			it.Phase = phase
-			it.Files = append(it.Files, &File{Path: "later.mkv", Size: 10})
+			later := &File{Path: "later.mkv", Size: 10, SourceID: partial}
+			it.Files = append(it.Files, later)
+			writeFile(t, e.partPath(it, later), "piece")
+			writeFile(t, e.partPath(it, later)+".aria2", "control")
 			if err := e.Delete(it.Hash, false); err != nil {
 				t.Fatal(err)
 			}
 			e.wg.Wait()
 			e.finalize(it) // already scheduled by the local loop
 			checkFile(t, e.partPath(it, it.Files[0]), "data")
+			for _, name := range []string{e.partPath(it, later), e.partPath(it, later) + ".aria2"} {
+				if _, err := os.Stat(name); !os.IsNotExist(err) {
+					t.Errorf("unfinished piece left behind: %s", name)
+				}
+			}
 		})
 	}
 }
@@ -984,4 +992,25 @@ func TestTemporaryControlIsReserved(t *testing.T) {
 	if prepareFile(dir, "film", false) == nil {
 		t.Fatal("aria2 could overwrite the existing temporary file")
 	}
+}
+
+func TestTransferMeasurements(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Hash: "a", Phase: Remote, RemotePercent: 29, Idle: 3 * time.Minute, peers: 5, observedAt: time.Now(), remoteStatus: debridlink.StatusDownloading}
+	e.items[it.Hash] = it
+	check := func(want string) {
+		t.Helper()
+		raw, _ := json.Marshal(e.Summaries()[0])
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("missing %s in %s", want, raw)
+		}
+	}
+	check(`"idleSeconds":180`)
+	e.applyProgress(it, debridlink.StatusVerifying, 29, 0, 0)
+	check(`"remoteWait":"vérification"`)
+	if e.view(it).Stalled {
+		t.Error("verification reported as stalled")
+	}
+	e.applyProgress(it, debridlink.StatusQueued, 29, 0, 0)
+	check(`"remoteWait":"en file"`)
 }

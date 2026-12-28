@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
@@ -379,5 +381,112 @@ func TestLocalProgress(t *testing.T) {
 	}
 	if compareAny(false, true) >= 0 || compareAny(true, false) <= 0 {
 		t.Error("wrong boolean order")
+	}
+}
+
+func TestStateAndFiles(t *testing.T) {
+	s := appServer(t)
+	const hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	it := engine.Item{Hash: hash, Phase: engine.Remote, Files: []*engine.File{
+		{Path: "episode.mkv", Size: 400, Completed: 80}, {Path: "sample.mkv", Size: 10, Skip: true},
+	}}
+	failed := engine.Item{Hash: strings.Repeat("b", 40), Phase: engine.Failed}
+	if err := errors.Join(s.DB.PutItem(hash, &it), s.DB.PutItem(failed.Hash, &failed)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := s.Engine.Config
+	if err := cfg.Update(func(set *engine.Settings) error {
+		set.Arrs = []arr.Instance{{ID: "a", ClientID: 8}, {ID: "b"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	s.Engine, err = engine.New(s.DB, cfg, nil, &aria2.Client{}, s.Engine.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	get := func(path string, code int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		setSession(w, httptest.NewRequest("GET", "/", nil), cfg.Get().SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
+		req := httptest.NewRequest("GET", path, nil)
+		req.AddCookie(w.Result().Cookies()[0])
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != code {
+			t.Errorf("%s: got %d, want %d", path, w.Code, code)
+		}
+		return w.Body.String()
+	}
+	state := get("/api/state", 200)
+	if strings.Contains(state, `"files"`) || !strings.Contains(state, `"fileCount":2`) || !strings.Contains(state, `"wanted":1`) ||
+		!strings.Contains(state, `"connected":true`) || !strings.Contains(state, `"connected":false`) {
+		t.Error(state)
+	}
+	var files []engine.FileView
+	if err := json.Unmarshal([]byte(get("/api/items/"+hash+"/files", 200)), &files); err != nil || len(files) != 2 || files[0].Path != "episode.mkv" || !files[1].Skip {
+		t.Errorf("files: %+v, %v", files, err)
+	}
+	get("/api/items/absent/files", 404)
+	// Adding a failed torrent again restarts it: it is not a duplicate.
+	if known := s.knownTorrents(); !known[hash] || known[failed.Hash] {
+		t.Error(known)
+	}
+}
+
+func TestDownloadRate(t *testing.T) {
+	s := appServer(t)
+	s.Engine.Aria = &aria2.Client{}
+	if err := s.Engine.Config.Update(func(set *engine.Settings) error { set.LimitKB = 1000; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	for path, want := range map[string]string{
+		"transfer/downloadLimit": "1000000", "transfer/info": `"dl_rate_limit":1000000`, "app/preferences": `"dl_limit":1000000`,
+	} {
+		req := httptest.NewRequest("GET", "/api/v2/"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+s.Engine.Config.Get().ClientPass)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: %s", path, w.Body)
+		}
+	}
+}
+
+func TestExistingClientIsRecognized(t *testing.T) {
+	s := appServer(t)
+	const own = `[{"id":7,"name":"Conveyarr","implementation":"QBittorrent","enable":true,"protocol":"torrent","fields":[
+		{"name":"host","value":"conveyarr"},{"name":"port","value":8585},{"name":"useSsl","value":false},{"name":"movieCategory","value":"films"}]}]`
+	clients := strings.Replace(own, "films", "autre", 1)
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/downloadclient") {
+			fmt.Fprint(w, clients)
+			return
+		}
+		fmt.Fprint(w, `{"appName":"Radarr","version":"5.0"}`)
+	}))
+	defer app.Close()
+	if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		set.PublicURL = "http://conveyarr:8585"
+		set.Arrs = []arr.Instance{{ID: "r", Kind: arr.Radarr, Name: "Radarr", URL: app.URL, Category: "films"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		clients string
+		want    int
+	}{{clients, 0}, {own, 7}, {`[]`, 0}} {
+		clients = step.clients
+		req := httptest.NewRequest("GET", "/", nil)
+		req.SetPathValue("id", "r")
+		w := httptest.NewRecorder()
+		s.apiArrStatus(w, req)
+		if got := s.Engine.Config.Get().Arrs[0].ClientID; got != step.want {
+			t.Errorf("client %d, want %d: %s", got, step.want, w.Body)
+		}
 	}
 }

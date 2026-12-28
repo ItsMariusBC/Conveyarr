@@ -30,7 +30,7 @@ type Tuning struct {
 	MaxConcurrent int // files downloaded at the same time
 	Connections   int // connections per file, 16 at most
 	MinSplitMB    int
-	LimitKB       int // global speed limit in KiB/s, 0 = unlimited
+	LimitKB       int // global speed limit in kB/s, 0 = unlimited
 }
 
 // Client is an aria2 JSON-RPC client.
@@ -226,6 +226,9 @@ func (t *tail) String() string {
 	return strings.TrimSpace(linkRe.ReplaceAllString(string(t.b), "[lien]"))
 }
 
+// LimitBytes returns the rate in bytes/s without aria2's binary K suffix.
+func (t Tuning) LimitBytes() int64 { return int64(t.LimitKB) * 1000 }
+
 func (c *Client) config(port int, dir string, t Tuning) string {
 	lines := []string{
 		"enable-rpc=true",
@@ -233,7 +236,7 @@ func (c *Client) config(port int, dir string, t Tuning) string {
 		"rpc-listen-port=" + strconv.Itoa(port),
 		"rpc-secret=" + c.secret,
 		"dir=" + dir,
-		"max-overall-download-limit=" + strconv.Itoa(t.LimitKB) + "K",
+		"max-overall-download-limit=" + strconv.FormatInt(t.LimitBytes(), 10),
 		"max-concurrent-downloads=" + strconv.Itoa(t.MaxConcurrent),
 		"disk-cache=64M",
 		"auto-save-interval=10",
@@ -356,7 +359,7 @@ func (c *Client) Session(ctx context.Context) (string, error) {
 // ApplyTuning changes the global limits of a running aria2.
 func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
 	return c.call(ctx, nil, "aria2.changeGlobalOption", map[string]string{
-		"max-overall-download-limit": strconv.Itoa(t.LimitKB) + "K",
+		"max-overall-download-limit": strconv.FormatInt(t.LimitBytes(), 10),
 		"max-concurrent-downloads":   strconv.Itoa(t.MaxConcurrent),
 	})
 }

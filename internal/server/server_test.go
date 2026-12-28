@@ -497,6 +497,55 @@ func TestQbitFiles(t *testing.T) {
 	}
 }
 
+func TestAdditionResults(t *testing.T) {
+	r := testRig(t, &fakedebrid.Server{Dir: t.TempDir(), Fault: func(*http.Request) (int, string) { return 401, "badToken" }}, false)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `[{"protocol":"torrent","magnetUrl":"`+film+`"}]`)
+	}))
+	defer prowlarr.Close()
+	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Arrs = []arr.Instance{{ID: "p", Kind: arr.Prowlarr, URL: prowlarr.URL}}
+		return nil
+	})
+	_, body := r.api(c, "GET", "/search?q=Film", nil)
+	var found []struct{ Token string }
+	if err := json.Unmarshal([]byte(body), &found); err != nil || len(found) != 1 {
+		t.Fatal(body)
+	}
+	for _, status := range []string{"queued", "duplicate"} {
+		code, body := r.api(c, "POST", "/grab", found[0])
+		r.want("grab", code, body, 200, `"status":"`+status+`"`)
+		if !strings.Contains(body, hash) || !strings.Contains(body, `"retryAt":`) {
+			t.Error(body)
+		}
+	}
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	other := strings.Repeat("c", 40)
+	w.WriteField("urls", film+"\r\n bogus \n\n"+other+"\n"+other)
+	w.CreateFormFile("torrents", "empty.torrent")
+	w.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/add", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("X-Conveyarr", "1")
+	code, body := r.do(c, req)
+	var out struct {
+		Added   int
+		Results []struct{ Status, Error string }
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || code != 200 || out.Added != 1 || len(out.Results) != 5 {
+		t.Fatal(body)
+	}
+	for i, want := range []string{"duplicate", "rejected", "queued", "duplicate", "rejected"} {
+		if got := out.Results[i]; got.Status != want || (got.Error != "") != (want == "rejected") {
+			t.Errorf("entry %d: %+v", i, got)
+		}
+	}
+}
+
 func TestUploadAndSecrets(t *testing.T) {
 	r := newRig(t)
 	c := client()
@@ -513,7 +562,7 @@ func TestUploadAndSecrets(t *testing.T) {
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	req.Header.Set("X-Conveyarr", "1")
 	code, body := r.do(c, req)
-	r.want("one good, one bad", code, body, 200, `"added":1,"error":"lien non reconnu`)
+	r.want("one good, one bad", code, body, 200, `"added":1,"results":[{"status":"rejected","error":"lien non reconnu`)
 
 	// A saved key must not leave for another host.
 	leak := make(chan string, 10)
@@ -802,7 +851,7 @@ func TestSearchDownloads(t *testing.T) {
 	}
 	for i, result := range found {
 		code, body := r.api(c, "POST", "/grab", result)
-		r.want("grab", code, body, 200, "")
+		r.want("grab", code, body, 200, `"status":"added"`)
 		if i == 0 && !r.eng.List()[0].Private {
 			t.Error("private flag lost")
 		}

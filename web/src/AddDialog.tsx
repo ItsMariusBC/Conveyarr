@@ -1,6 +1,6 @@
 import { FileUp, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api, message, type AppKind, type State } from './api'
+import { api, message, type AddResult, type AppKind, type State } from './api'
 import { count } from './format'
 import { Button, control, Dialog, Field, IconButton, Note, useToast } from './ui'
 
@@ -80,11 +80,13 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const destination = useDestination(state)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [report, setReport] = useState<{ summary: string; errors: string[] }>()
   const toast = useToast()
 
   const append = (more: File[]) => {
     if (busy) return setError("Attends la fin de l'ajout avant de déposer d'autres fichiers.")
     setError(undefined)
+    setReport(undefined)
     setFiles((list) => [...list, ...more])
   }
   useTorrentDrop(append, setError)
@@ -93,18 +95,39 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     if (!destination.value) return
     setBusy(true)
     setError(undefined)
+    setReport(undefined)
     const form = new FormData()
-    form.set('urls', links)
+    const lines = links.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean)
+    form.set('urls', lines.join('\n'))
     form.set('category', destination.value.category)
     for (const f of files) form.append('torrents', f)
     try {
-      const r = await api<{ added: number; error?: string }>('POST', '/add', form)
-      toast(count(r.added, 'torrent ajouté', 'torrents ajoutés'))
+      const { results } = await api<{ results: AddResult[] }>('POST', '/add', form)
+      if (results.length !== lines.length + files.length) throw new Error('Bilan incomplet. Vérifie les transferts.')
+      const added = results.filter((r) => r.status === 'added').length
+      const queued = results.filter((r) => r.status === 'queued').length
+      const duplicates = results.filter((r) => r.status === 'duplicate').length
+      const summary = [
+        added && count(added, 'torrent ajouté', 'torrents ajoutés'),
+        queued && count(queued, 'en file', 'en file'),
+        duplicates && count(duplicates, 'déjà présent', 'déjà présents'),
+      ].filter(Boolean).join(' · ')
       refresh()
-      if (r.error) {
-        setError(`Les autres ont été ajoutés, mais un torrent a été refusé : ${r.error}`)
-        setBusy(false)
-      } else onClose()
+      const errors: string[] = []
+      let fileNumber = 0
+      results.forEach((r, i) => {
+        if (r.status !== 'rejected') return
+        const item = i < lines.length ? `Lien ${errors.length + 1}` : `Fichier ${++fileNumber}`
+        errors.push(`${item} : ${r.error}`)
+      })
+      if (!errors.length) {
+        toast(summary)
+        return onClose()
+      }
+      setLinks(lines.filter((_, i) => results[i].status === 'rejected').join('\n'))
+      setFiles(files.filter((_, i) => results[lines.length + i].status === 'rejected'))
+      setReport({ summary, errors })
+      setBusy(false)
     } catch (e) {
       setError(message(e))
       setBusy(false)
@@ -124,11 +147,11 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <Field label="Magnets ou liens" hint="Un par ligne. Tu peux aussi coller un magnet ou déposer un .torrent n'importe où dans Conveyarr.">
             {(id, hint) => (
-              <textarea id={id} aria-describedby={hint} rows={4} autoFocus value={links} onChange={(e) => setLinks(e.target.value)} placeholder="magnet:?xt=urn:btih:…" className={control + ' py-2 [overflow-wrap:anywhere]'} />
+              <textarea id={id} aria-describedby={hint} rows={4} autoFocus value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=urn:btih:…" className={control + ' py-2 [overflow-wrap:anywhere]'} />
             )}
           </Field>
           <div>
-            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-md border border-line px-4 font-medium transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-move hover:bg-raised">
+            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-md border border-field px-4 font-medium transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-move hover:bg-raised">
               <FileUp size={18} aria-hidden="true" />
               Choisir des fichiers .torrent
               <input type="file" multiple accept=".torrent,application/x-bittorrent" className="sr-only" onChange={(e) => {
@@ -141,7 +164,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
                 {files.map((f, i) => (
                   <li key={i} className="flex items-center justify-between gap-2 [overflow-wrap:anywhere]">
                     {f.name}
-                    <IconButton label={`Retirer ${f.name}`} onClick={() => setFiles(files.filter((_, n) => n !== i))}>
+                    <IconButton label={`Retirer ${f.name}`} onClick={() => { setFiles(files.filter((_, n) => n !== i)); setReport(undefined) }}>
                       <X size={16} />
                     </IconButton>
                   </li>
@@ -153,6 +176,13 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         </fieldset>
         {busy && <Note>L’ajout continue si tu fermes cette fenêtre.</Note>}
         {!destination.value && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
+        {report?.summary && <p role="status">{report.summary}</p>}
+        {report && (
+          <Note tone="bad">
+            <p>À corriger</p>
+            <ul>{report.errors.map((line, i) => <li key={i}>{line}</li>)}</ul>
+          </Note>
+        )}
         {error && <Note tone="bad">{error}</Note>}
         <div className="flex justify-end gap-2 pt-1">
           <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>

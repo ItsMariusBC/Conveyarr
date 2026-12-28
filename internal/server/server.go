@@ -395,13 +395,21 @@ func fetchTorrent(ctx context.Context, link string) (magnet string, file []byte,
 // addAll adds links (one per line) and uploaded .torrent files from a form. It
 // returns the number of torrents accepted and the first error.
 func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest) (added int, first error) {
-	note := func(err error) {
-		if err != nil && first == nil {
-			first = err
-		} else if err == nil {
+	s.eachTorrent(r, filesKey, base, func(_ string, err error) {
+		if err == nil {
 			added++
+		} else if first == nil {
+			first = err
 		}
+	})
+	if added == 0 && first == nil {
+		first = &engine.RejectError{Msg: "aucun torrent fourni"}
 	}
+	return added, first
+}
+
+// eachTorrent reports one result per non-empty line, then per uploaded file.
+func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRequest, note func(string, error)) {
 	for _, link := range strings.FieldsFunc(r.FormValue("urls"), func(c rune) bool { return c == '\n' || c == '\r' }) {
 		if link = strings.TrimSpace(link); link == "" {
 			continue
@@ -409,15 +417,16 @@ func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest
 		req := base
 		var err error
 		if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
-			_, err = s.Engine.Add(req)
+			note(s.Engine.Add(req))
+		} else {
+			note("", err)
 		}
-		note(err)
 	}
 	if r.MultipartForm != nil {
 		for _, fh := range r.MultipartForm.File[filesKey] {
 			f, err := fh.Open()
 			if err != nil {
-				note(err)
+				note("", err)
 				continue
 			}
 			data, err := io.ReadAll(io.LimitReader(f, maxTorrent+1))
@@ -428,15 +437,12 @@ func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest
 			if err == nil {
 				req := base
 				req.File = data
-				_, err = s.Engine.Add(req)
+				note(s.Engine.Add(req))
+			} else {
+				note("", err)
 			}
-			note(err)
 		}
 	}
-	if added == 0 && first == nil {
-		first = &engine.RejectError{Msg: "aucun torrent fourni"}
-	}
-	return added, first
 }
 
 type accountInfo struct {

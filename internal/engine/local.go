@@ -474,7 +474,7 @@ func (e *Engine) finalize(it *Item) {
 		slog.Warn("synchronisation impossible, source conservée", "err", err)
 		return
 	}
-	if err := e.cleanPart(it); err != nil {
+	if err := e.cleanPart(it, true); err != nil {
 		slog.Warn("source conservée après publication", "err", err)
 	}
 }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, LOGGED_OUT, message, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { speed } from './format'
-import { isDark, toggleTheme } from './theme'
+import { isDark, systemTheme, toggleTheme } from './theme'
 import { Button, cx, IconButton, Loading, Note, Toasts, useToast } from './ui'
 import { HistoryView } from './views/HistoryView'
 import { LoginView } from './views/LoginView'
@@ -83,6 +83,11 @@ export function App() {
 function Shell({ version, onLogout }: { version: string; onLogout: () => void }) {
   const [tab, setTab] = useState(currentTab)
   const [dark, setDark] = useState(isDark)
+  useEffect(() => {
+    const sync = () => setDark(isDark())
+    systemTheme.addEventListener('change', sync)
+    return () => systemTheme.removeEventListener('change', sync)
+  }, [])
   const [adding, setAdding] = useState<Prefill>()
   const [loggingOut, setLoggingOut] = useState(false)
   const { data: state, error, refresh } = useApi<State>('/state', 1500)
@@ -99,7 +104,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
 
   const rate = state?.items.reduce((n, i) => n + i.speed, 0) ?? 0
   useEffect(() => {
-    document.title = rate > 0 ? `${speed(rate)} · Conveyarr` : 'Conveyarr'
+    document.title = rate > 0 ? `${speed(rate)} vers ton serveur · Conveyarr` : 'Conveyarr'
     return () => { document.title = 'Conveyarr' }
   }, [rate])
 
@@ -150,14 +155,14 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
               <LogOut size={18} />
             </IconButton>
           </div>
-          <nav aria-label="Navigation principale" className="-mx-4 flex w-screen overflow-x-auto px-2 [scrollbar-width:none] sm:mx-0 sm:w-full sm:px-0 lg:order-2 lg:w-auto">
+          <nav aria-label="Navigation principale" className="flex w-full flex-wrap max-sm:justify-around lg:order-2 lg:w-auto">
             {tabs.map(({ id, label, icon: Icon }) => (
               <a
                 key={id}
                 href={`#/${id}`}
                 aria-current={tab === id ? 'page' : undefined}
                 className={cx(
-                  'flex min-h-12 items-center gap-2 border-b-2 px-3 text-sm font-medium transition-colors lg:min-h-16',
+                  'flex min-h-10 items-center gap-2 border-b-2 text-[13px] font-medium transition-colors sm:min-h-12 sm:px-3 sm:text-sm lg:min-h-16',
                   tab === id ? 'border-ink' : 'border-transparent text-muted hover:text-ink',
                 )}
               >

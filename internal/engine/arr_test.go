@@ -344,3 +344,40 @@ func TestGrabAfterImportCategory(t *testing.T) {
 		t.Errorf("its own application cannot ask for it again: %v", err)
 	}
 }
+
+func TestRemovalHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name, result string
+		remove       bool
+	}{
+		{"kept", "removed", false}, {"deleted", "removed", true},
+		{"unavailable", "unverified", true}, {"imported", "imported", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, it := arrEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "unavailable" {
+					w.WriteHeader(503)
+					return
+				}
+				fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+			})
+			it.Phase, it.DoneAt, it.Imported = Done, time.Unix(200, 0), tc.name == "imported"
+			if tc.name == "kept" {
+				it.Category = ""
+			}
+			if err := e.Delete(it.Hash, tc.remove); err != nil {
+				t.Fatal(err)
+			}
+			e.wg.Wait()
+			var r struct {
+				Result         string
+				DeleteFiles    *bool
+				ElapsedSeconds int64
+			}
+			raw := e.db.History()[0]
+			if err := json.Unmarshal(raw, &r); err != nil || r.Result != tc.result || r.DeleteFiles == nil || *r.DeleteFiles != tc.remove || r.ElapsedSeconds != 100 {
+				t.Errorf("history: %s (%v)", raw, err)
+			}
+		})
+	}
+}
