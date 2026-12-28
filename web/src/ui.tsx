@@ -4,8 +4,8 @@ import {
   Fragment,
   useCallback,
   useContext,
-  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -119,13 +119,25 @@ export function Note({ tone = 'info', children }: { tone?: 'info' | 'bad' | 'goo
   )
 }
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, onClose, busy, children }: { title: string; onClose: () => void; busy?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
-  useEffect(() => {
-    const d = ref.current
-    d?.showModal()
-    return () => d?.close()
+  useLayoutEffect(() => {
+    const d = ref.current!
+    const trigger = document.activeElement
+    const row = trigger?.closest('li')
+    const neighbor = row?.nextElementSibling ?? row?.previousElementSibling
+    d.showModal()
+    d.querySelector<HTMLElement>('textarea, input:not([type="checkbox"])')?.focus()
+    return () => {
+      d.close()
+      // The same render may also remove the triggering row.
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return
+        if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
+        else (neighbor?.querySelector<HTMLElement>('button:enabled') ?? document.querySelector<HTMLElement>('nav [aria-current]'))?.focus()
+      })
+    }
   }, [])
   return (
     <dialog
@@ -133,9 +145,9 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
       aria-labelledby={id}
       onCancel={(e) => {
         e.preventDefault()
-        onClose()
+        if (!busy) onClose()
       }}
-      onMouseDown={(e) => e.target === ref.current && onClose()}
+      onMouseDown={(e) => !busy && e.target === ref.current && onClose()}
       className="w-[min(34rem,calc(100vw-2rem))] rounded-lg border border-line bg-surface text-ink shadow-xl"
     >
       <div className="p-5 sm:p-6">
@@ -143,7 +155,7 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
           <h2 id={id} className="text-lg font-semibold">
             {title}
           </h2>
-          <IconButton label="Fermer" onClick={onClose} className="-mt-1.5 -mr-2">
+          <IconButton label="Fermer" disabled={busy} onClick={onClose} className="-mt-1.5 -mr-2">
             <X size={18} />
           </IconButton>
         </div>
