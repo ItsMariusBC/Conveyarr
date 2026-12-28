@@ -24,10 +24,10 @@ export function Button({ tone = 'plain', busy, className, children, disabled, ..
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       className={cx(
-        'inline-flex min-h-10 items-center justify-center gap-2 rounded-md px-4 font-medium whitespace-nowrap transition-colors disabled:opacity-55',
+        'inline-flex min-h-10 items-center justify-center gap-2 rounded-md px-4 font-medium transition-colors disabled:bg-raised disabled:text-muted',
         tone === 'strong' && 'bg-strong text-on-strong enabled:hover:opacity-88',
         tone === 'plain' && 'border border-line bg-surface enabled:hover:bg-raised',
-        tone === 'danger' && 'bg-bad text-white enabled:hover:opacity-90',
+        tone === 'danger' && 'bg-bad text-white enabled:hover:underline',
         className,
       )}
       {...rest}
@@ -43,7 +43,7 @@ export function IconButton({ label, className, children, ...rest }: ButtonHTMLAt
       type="button"
       aria-label={label}
       title={label}
-      className={cx('inline-grid size-10 shrink-0 place-items-center rounded-md text-muted transition-colors enabled:hover:bg-raised enabled:hover:text-ink disabled:opacity-40', className)}
+      className={cx('inline-grid size-10 shrink-0 place-items-center rounded-md text-muted transition-colors enabled:hover:bg-raised enabled:hover:text-ink disabled:bg-raised', className)}
       {...rest}
     >
       {children}
@@ -51,7 +51,7 @@ export function IconButton({ label, className, children, ...rest }: ButtonHTMLAt
   )
 }
 
-export const control = 'min-h-10 w-full rounded-md border border-line bg-surface px-3 text-ink placeholder:text-muted/80'
+export const control = 'min-h-10 w-full min-w-0 rounded-md border border-field bg-surface px-3 text-ink placeholder:text-muted'
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string, hintId?: string) => ReactNode }) {
   const id = useId()
@@ -165,7 +165,7 @@ export function Dialog({ title, onClose, busy, children }: { title: string; onCl
           <h2 id={id} className="text-lg font-semibold">
             {title}
           </h2>
-          <IconButton label="Fermer" disabled={busy} onClick={onClose} className="-mt-1.5 -mr-2">
+          <IconButton label="Fermer" disabled={busy} onClick={onClose} className="-mt-1.5">
             <X size={18} />
           </IconButton>
         </div>
@@ -201,7 +201,7 @@ export function Toasts({ children }: { children: ReactNode }) {
       {children}
       <div aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col items-center gap-2">
         {list.map((t) => (
-          <p key={t.id} className={cx('max-w-lg rounded-md px-4 py-2.5 text-sm font-medium shadow-lg [overflow-wrap:anywhere]', t.tone === 'bad' ? 'bg-bad text-white' : 'bg-strong text-on-strong')}>
+          <p key={t.id} className={cx('w-fit max-w-full rounded-md sm:max-w-lg px-4 py-2.5 text-sm font-medium shadow-lg [overflow-wrap:anywhere]', t.tone === 'bad' ? 'bg-bad text-white' : 'bg-strong text-on-strong')}>
             {t.text}
           </p>
         ))}

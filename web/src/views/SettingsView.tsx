@@ -94,7 +94,7 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
           autoComplete="off"
           value={key}
           onChange={(e) => setKey(e.target.value)}
-          placeholder={settings.hasKey ? 'Enregistrée. Colle une autre clé pour la remplacer.' : ''}
+          hint={settings.hasKey ? 'Clé enregistrée. Colle une autre clé pour la remplacer.' : undefined}
         />
         {error && <Note tone="bad">{error}</Note>}
         <Button type="submit" tone="strong" busy={busy} disabled={!key.trim()}>
@@ -298,7 +298,7 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
     }
   }
   return (
-    <Dialog title={app.id ? `Modifier ${app.name}` : `Ajouter ${label}`} onClose={onClose}>
+    <Dialog title={app.id ? `Modifier ${label}` : `Ajouter ${label}`} onClose={onClose}>
       <form
         className="space-y-4"
         onSubmit={(e) => {

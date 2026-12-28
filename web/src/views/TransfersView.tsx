@@ -1,4 +1,4 @@
-import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
+import { ArrowUpToLine, ChevronDown, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, message, useApi, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
 import { Belt, eta } from '../Belt'
@@ -59,7 +59,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
               onClick={() => setFilter(f.id)}
               className={cx('min-h-9 rounded-md px-2.5 text-sm sm:px-3 font-medium transition-colors', filter === f.id ? 'bg-strong text-on-strong' : 'text-muted hover:text-ink')}
             >
-              {f.label} <span className="tabular-nums opacity-75">{items.filter((t) => f.match(t, importers)).length}</span>
+              {f.label} <span className="tabular-nums">{items.filter((t) => f.match(t, importers)).length}</span>
             </button>
           ))}
         </div>
@@ -157,7 +157,7 @@ function FirstSteps({ state }: { state: State }) {
       <ol className="mt-4 space-y-4">
         {steps.map((s, i) => (
           <li key={s.title} className="flex gap-3.5">
-            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-done text-white' : 'bg-belt')}>{s.done ? '✓' : i + 1}</span>
+            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-done text-surface' : 'bg-belt')}>{s.done ? '✓' : i + 1}</span>
             <div>
               <p className={cx('font-medium', s.done && 'text-muted')}>
                 {s.title}
@@ -178,37 +178,39 @@ function FirstSteps({ state }: { state: State }) {
 function Row({ transfer: t, app, busy, prioritizing, act, onDelete }: { transfer: Transfer; app?: AppRef; busy: boolean; prioritizing: boolean; act: (a: string) => void; onDelete: () => void }) {
   const [expanded, setExpanded] = useState(false)
   const open = expanded && t.fileCount > 0
+  const name = t.name || t.hash
+  const Chevron = open ? ChevronDown : ChevronRight
   const active = t.phase === 'remote' || t.phase === 'local' || t.phase === 'pending'
   const facts = [t.size > 0 && bytes(t.size), t.wanted > 1 && count(t.wanted, 'fichier'), eta(t), t.retryAt && `nouvel essai le ${when(t.retryAt)}`, t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
   const reason = t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
 
   return (
     <li className="p-4 [content-visibility:auto] [contain-intrinsic-size:auto_10rem] sm:px-5">
-      <div className="flex items-start gap-2">
-        <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} disabled={!t.fileCount} className="group -m-1 flex min-w-0 flex-1 items-start gap-1.5 rounded p-1 text-left">
-          <ChevronRight size={18} aria-hidden="true" className={cx('mt-0.5 shrink-0 text-muted transition-transform', open && 'rotate-90', !t.fileCount && 'opacity-0')} />
+      <div className="flex flex-wrap items-start gap-2">
+        <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} disabled={!t.fileCount} className="flex min-h-10 min-w-0 flex-1 basis-52 items-start gap-1.5 rounded text-left">
+          <Chevron size={18} aria-hidden="true" className={cx('mt-0.5 shrink-0 text-muted', !t.fileCount && 'opacity-0')} />
           <span className="min-w-0">
-            <span className="block font-semibold [overflow-wrap:anywhere]"><Name>{t.name || t.hash}</Name></span>
+            <span className="block font-semibold [overflow-wrap:anywhere]"><Name>{name}</Name></span>
             <span className="block text-sm text-muted tabular-nums">{facts.join(' · ')}</span>
           </span>
         </button>
-        <div className="-my-1 flex shrink-0 max-sm:-mr-2">
+        <div className="-my-1 ml-auto flex shrink-0">
           {t.phase === 'failed' && (
-            <IconButton label="Réessayer" disabled={busy} onClick={() => act('retry')}>
+            <IconButton label={`Réessayer · ${name}`} disabled={busy} onClick={() => act('retry')}>
               <RotateCcw size={18} />
             </IconButton>
           )}
           {active && (
             <>
-              <IconButton label="Mettre en tête de file" disabled={busy || prioritizing} onClick={() => act('top')} className="max-sm:hidden">
+              <IconButton label={`Mettre en tête de file · ${name}`} disabled={busy || prioritizing} onClick={() => act('top')}>
                 <ArrowUpToLine size={18} />
               </IconButton>
-              <IconButton label={t.paused ? 'Reprendre' : 'Mettre en pause'} disabled={busy} onClick={() => act(t.paused ? 'resume' : 'pause')}>
+              <IconButton label={`${t.paused ? 'Reprendre' : 'Mettre en pause'} · ${name}`} disabled={busy} onClick={() => act(t.paused ? 'resume' : 'pause')}>
                 {t.paused ? <Play size={18} /> : <Pause size={18} />}
               </IconButton>
             </>
           )}
-          <IconButton label="Supprimer" disabled={busy} onClick={onDelete}>
+          <IconButton label={`Supprimer · ${name}`} disabled={busy} onClick={onDelete}>
             <Trash2 size={18} />
           </IconButton>
         </div>
@@ -239,7 +241,7 @@ function Files({ transfer: t }: { transfer: Transfer }) {
         {files.map((f) => (
           <li key={f.path} className={cx('flex flex-wrap justify-between gap-x-4 py-2', f.skip && 'text-muted')}>
             <span className="min-w-0 flex-1 basis-60 [overflow-wrap:anywhere]"><Name>{f.path}</Name></span>
-            <span className="shrink-0 text-muted tabular-nums">
+            <span className="text-muted tabular-nums">
               {bytes(f.size)} · {status(f)}
             </span>
           </li>

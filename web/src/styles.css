@@ -9,6 +9,7 @@
   --surface: #ffffff;
   --raised: #f6f8f9;
   --line: #d6dce1;
+  --field: #788692;
   --ink: #17212b;
   --muted: #566573;
   --belt: #dfe4e8;
@@ -34,7 +35,7 @@
   --move-ink: #ff9a5c;
   --done: #3f9a72;
   --done-ink: #6fc79f;
-  --bad: #d9505a;
+  --bad: #c93440;
   --bad-ink: #ff8f96;
   --strong: #e8edf1;
   --on-strong: #10151a;
@@ -46,6 +47,7 @@
   --color-surface: var(--surface);
   --color-raised: var(--raised);
   --color-line: var(--line);
+  --color-field: var(--field);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-belt: var(--belt);
@@ -62,6 +64,7 @@
 @layer base {
   body {
     @apply bg-bg text-ink text-[15px] leading-normal antialiased;
+    overflow-wrap: anywhere;
   }
   h1, h2, h3 {
     font-stretch: 112%;
