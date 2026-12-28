@@ -1,0 +1,9 @@
+.git
+bin
+demo
+config
+downloads
+data
+**/node_modules
+internal/server/dist/*
+!internal/server/dist/.gitkeep

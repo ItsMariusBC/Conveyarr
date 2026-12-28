@@ -1,6 +1,6 @@
 module github.com/ItsMariusBC/Conveyarr
 
-go 1.27.5
+go 1.27.0
 
 require (
 	go.etcd.io/bbolt v1.5.1

@@ -5,6 +5,7 @@
 # Données locales
 /config/
 /downloads/
+/data/
 *.db
 .env
 

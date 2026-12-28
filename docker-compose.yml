@@ -1,0 +1,50 @@
+# Exemple complet. Si tu as déjà Radarr, Sonarr et Prowlarr, ne garde que le
+# service conveyarr et vérifie que les quatre partagent le même dossier /data.
+x-commun: &commun
+  restart: unless-stopped
+  environment: &env
+    PUID: 1000
+    PGID: 1000
+    UMASK: "002"
+    TZ: Europe/Paris
+
+services:
+  conveyarr:
+    <<: *commun
+    build: .
+    image: conveyarr
+    container_name: conveyarr
+    ports:
+      - 8585:8585
+    volumes:
+      - ./config/conveyarr:/config
+      - ./data:/data
+
+  radarr:
+    <<: *commun
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    ports:
+      - 7878:7878
+    volumes:
+      - ./config/radarr:/config
+      - ./data:/data
+
+  sonarr:
+    <<: *commun
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    ports:
+      - 8989:8989
+    volumes:
+      - ./config/sonarr:/config
+      - ./data:/data
+
+  prowlarr:
+    <<: *commun
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    ports:
+      - 9696:9696
+    volumes:
+      - ./config/prowlarr:/config

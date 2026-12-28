@@ -1,5 +1,115 @@
 # Conveyarr
 
-Remplace qBittorrent pour Radarr, Sonarr et Prowlarr : les torrents passent par Debrid-Link et les fichiers arrivent en HTTPS avec aria2.
+Conveyarr remplace qBittorrent pour Radarr, Sonarr et Prowlarr. Les torrents
+passent par ton compte [Debrid-Link](https://debrid-link.com), puis
+[aria2](https://aria2.github.io) rapatrie les fichiers sur ton serveur avec
+plusieurs connexions, et Radarr ou Sonarr les importe.
 
-Le développement se fait sur la branche `developpement`.
+```
+Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ aria2 ──▸ import
+```
+
+- **Rien à régler dans Radarr et Sonarr** : Conveyarr se déclare lui-même comme
+  client de téléchargement, et vérifie que le dossier est bien partagé.
+- **Rapide** : un torrent déjà en cache démarre aussitôt. Pour une saison,
+  chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres.
+- **Se répare tout seul** : un torrent refusé ou sans source passe en liste
+  noire, et Radarr ou Sonarr cherche une autre version.
+- **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
+  pas ajouté. Un téléchargement coupé reprend où il en était.
+
+## Essayer sur ton ordinateur
+
+Il faut Go, Node et aria2. Sur macOS :
+
+```bash
+brew install go node aria2
+```
+
+```bash
+./run.sh
+```
+
+L'interface s'ouvre sur http://localhost:8585. `./run.sh --demo` la lance avec un
+faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
+coller s'affichent dans le terminal.
+
+## Installer avec Docker
+
+[`docker-compose.yml`](docker-compose.yml) contient un exemple complet.
+
+```bash
+docker compose up -d --build
+```
+
+Ouvre ensuite http://adresse-du-serveur:8585 :
+
+1. Crée ton compte.
+2. Dans les réglages, colle ta
+   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey).
+3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
+   Clique sur « Connecter » pour chacun.
+
+### Le point important : le dossier partagé
+
+Conveyarr, Radarr et Sonarr doivent voir les fichiers **au même chemin**. Le plus
+simple est de monter le même dossier `/data` dans les trois, avec les
+téléchargements et la médiathèque à l'intérieur :
+
+```
+/data
+├── downloads   ← Conveyarr
+├── movies      ← Radarr
+└── tv          ← Sonarr
+```
+
+L'import est alors un simple déplacement, donc instantané. Donne aussi le même
+`PUID` et le même `PGID` à tous les conteneurs.
+
+## Variables d'environnement
+
+| Variable | Par défaut (Docker) | Rôle |
+| --- | --- | --- |
+| `PUID`, `PGID`, `UMASK` | `1000`, `1000`, `002` | Propriétaire et droits des fichiers |
+| `TZ` | | Fuseau horaire |
+| `CONVEYARR_PORT` | `8585` | Port de l'interface |
+| `CONVEYARR_BIND` | toutes | Adresse d'écoute |
+| `CONVEYARR_CONFIG` | `/config` | Réglages et état |
+| `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
+| `DEBRIDLINK_API_KEY` | | Clé utilisée si aucune n'est enregistrée |
+| `ARIA2_RPC_URL`, `ARIA2_RPC_SECRET` | | Utiliser un aria2 existant au lieu de celui fourni. Il doit voir le même dossier, au même chemin |
+| `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
+| `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
+
+## Bon à savoir
+
+- **Trackers privés** : après l'import, le torrent est retiré de Debrid-Link et
+  n'est donc plus partagé. Décoche « Nettoyer Debrid-Link après l'import » si ton
+  tracker impose un temps de partage.
+- **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
+  affichés en haut des transferts.
+- **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
+- **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
+  tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
+
+## Développer
+
+```bash
+go test ./...
+```
+
+Les tests lancent un vrai `aria2c` et un faux Debrid-Link
+(`internal/fakedebrid`). Pour l'interface, lance Conveyarr puis, dans `web` :
+
+```bash
+npm run dev
+```
+
+| Dossier | Contenu |
+| --- | --- |
+| `internal/engine` | File d'attente, suivi, reprise, nettoyage |
+| `internal/debridlink` | Client de l'API Debrid-Link v2 |
+| `internal/aria2` | Lancement et pilotage d'aria2 |
+| `internal/arr` | Radarr, Sonarr et Prowlarr |
+| `internal/server` | API qBittorrent émulée et API de l'interface |
+| `web` | Interface en React et TypeScript |
