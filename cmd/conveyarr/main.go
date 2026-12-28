@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -62,6 +63,15 @@ func main() {
 }
 
 func run(port string, logs *server.Logs) error {
+	var proxy netip.Addr
+	if v := os.Getenv("CONVEYARR_TRUSTED_PROXY"); v != "" {
+		ip, err := netip.ParseAddr(v)
+		if err != nil {
+			return fmt.Errorf("CONVEYARR_TRUSTED_PROXY : %w", err)
+		}
+		proxy = ip.Unmap()
+	}
+
 	config, err := filepath.Abs(env("CONVEYARR_CONFIG", "config"))
 	if err != nil {
 		return err
@@ -121,7 +131,7 @@ func run(port string, logs *server.Logs) error {
 	}
 	eng.Start(ctx)
 
-	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version}
+	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy}
 	srv := &http.Server{Addr: env("CONVEYARR_BIND", "") + ":" + port, Handler: web.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	failed := make(chan error, 1)
 	go func() {

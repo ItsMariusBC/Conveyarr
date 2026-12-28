@@ -41,7 +41,7 @@ export function LoginView({ setup, onDone }: { setup: boolean; onDone: () => voi
           autoComplete={setup ? 'new-password' : 'current-password'}
           minLength={setup ? 8 : undefined}
           required
-          hint={setup ? '8 caractères au minimum.' : undefined}
+          hint={setup ? '8 caractères au minimum, 72 octets UTF-8 au maximum.' : undefined}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />

@@ -166,15 +166,11 @@ func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	ip := clientIP(r)
-	if s.banned(ip) {
+	good, limited := s.login(r, s.Engine.Config.Get(), r.FormValue("username"), r.FormValue("password"), true)
+	if limited {
 		http.Error(w, "User's IP is banned for too many failed login attempts", http.StatusForbidden)
 		return
 	}
-	set := s.Engine.Config.Get()
-	user, pass := r.FormValue("username"), r.FormValue("password")
-	good := same(user, set.ClientUser) && same(pass, set.ClientPass) || checkUser(set, user, pass)
-	s.noteLogin(ip, good)
 	if !good {
 		io.WriteString(w, "Fails.")
 		return

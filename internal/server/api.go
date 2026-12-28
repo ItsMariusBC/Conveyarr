@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -125,11 +127,11 @@ type credentials struct {
 
 func (c credentials) apply(set *engine.Settings) error {
 	c.Username = strings.TrimSpace(c.Username)
-	if c.Username == "" || len(c.Password) < 8 {
+	if c.Username == "" || utf8.RuneCountInString(c.Password) < 8 {
 		return errors.New("il faut un identifiant et un mot de passe d'au moins 8 caractères")
 	}
 	if len(c.Password) > 72 {
-		return errors.New("mot de passe trop long (72 caractères au maximum)")
+		return errors.New("mot de passe trop long (72 octets UTF-8 au maximum)")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(c.Password), bcrypt.DefaultCost)
 	if err != nil {
@@ -140,7 +142,32 @@ func (c credentials) apply(set *engine.Settings) error {
 	return nil
 }
 
+func (s *Server) localSetup(r *http.Request) bool {
+	local := func(ip netip.Addr) bool { return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() }
+	peer := peerIP(r)
+	if !local(peer) || peer == s.TrustedProxy || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" || r.Header.Get("X-Real-IP") != "" {
+		return false
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return false
+	}
+	scheme := "http://"
+	if r.TLS != nil {
+		scheme = "https://"
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !strings.EqualFold(origin, scheme+r.Host) {
+		return false
+	}
+	host := (&url.URL{Host: r.Host}).Hostname()
+	ip, _ := netip.ParseAddr(host)
+	return local(ip.Unmap()) || strings.EqualFold(host, "localhost")
+}
+
 func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.localSetup(r) {
+		fail(w, http.StatusForbidden, "pour créer ton compte, ouvre Conveyarr directement sur localhost ou son adresse IP privée")
+		return
+	}
 	c, ok := decode[credentials](w, r)
 	if !ok {
 		return
@@ -163,13 +190,11 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ip := clientIP(r)
-	if s.banned(ip) {
+	good, limited := s.login(r, s.Engine.Config.Get(), c.Username, c.Password, false)
+	if limited {
 		fail(w, http.StatusTooManyRequests, "trop d'essais, réessaie dans 5 minutes")
 		return
 	}
-	good := checkUser(s.Engine.Config.Get(), c.Username, c.Password)
-	s.noteLogin(ip, good)
 	if !good {
 		fail(w, http.StatusUnauthorized, "identifiant ou mot de passe incorrect")
 		return

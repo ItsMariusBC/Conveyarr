@@ -15,8 +15,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -48,18 +48,25 @@ const (
 
 // Server is the HTTP side of Conveyarr.
 type Server struct {
-	Engine  *engine.Engine
-	DB      *store.Store
-	Logs    *Logs
-	Version string
+	Engine       *engine.Engine
+	DB           *store.Store
+	Logs         *Logs
+	Version      string
+	TrustedProxy netip.Addr
 
 	mu        sync.Mutex
-	fails     map[string]*loginFails
+	fails     map[loginClient]*loginFails
+	checks    chan struct{}
 	releases  map[string]cachedRelease
 	accountMu sync.Mutex
 	account   accountInfo
 	accAt     time.Time
 	tuningMu  sync.Mutex
+}
+
+type loginClient struct {
+	ip   netip.Addr
+	qbit bool
 }
 
 type loginFails struct {
@@ -74,7 +81,8 @@ type cachedRelease struct {
 
 // Handler returns the routes.
 func (s *Server) Handler() http.Handler {
-	s.fails = map[string]*loginFails{}
+	s.fails = map[loginClient]*loginFails{}
+	s.checks = make(chan struct{}, 2)
 	s.releases = map[string]cachedRelease{}
 	mux := http.NewServeMux()
 	s.qbitRoutes(mux)
@@ -145,12 +153,23 @@ func hasSession(r *http.Request, secret, name, scope string) bool {
 	return err == nil && valid(secret, scope, c.Value)
 }
 
-func clientIP(r *http.Request) string {
-	h, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+func peerIP(r *http.Request) netip.Addr {
+	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return addr.Addr().Unmap()
+}
+
+func (s *Server) clientIP(r *http.Request) netip.Addr {
+	ip := peerIP(r)
+	if ip.IsValid() && ip == s.TrustedProxy {
+		// Only the last hop was added by our proxy.
+		if headers := r.Header.Values("X-Forwarded-For"); len(headers) > 0 {
+			last := headers[len(headers)-1]
+			if client, err := netip.ParseAddr(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])); err == nil {
+				return client.Unmap().WithZone("")
+			}
+		}
 	}
-	return h
+	return ip
 }
 
 const (
@@ -159,36 +178,65 @@ const (
 	maxTracked = 1000
 )
 
-func (s *Server) banned(ip string) bool {
+// Reserve before bcrypt so concurrent attempts count towards the same limit.
+func (s *Server) reserve(client loginClient) *loginFails {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f := s.fails[ip]
-	return f != nil && f.n >= maxFails && time.Now().Before(f.until)
-}
-
-func (s *Server) noteLogin(ip string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ok {
-		delete(s.fails, ip)
-		return
-	}
-	f := s.fails[ip]
-	if f == nil || time.Now().After(f.until) {
-		if len(s.fails) > maxTracked {
-			clear(s.fails)
+	now := time.Now()
+	f := s.fails[client]
+	if f == nil || !now.Before(f.until) {
+		if f == nil && len(s.fails) >= maxTracked {
+			var oldest loginClient
+			for c, entry := range s.fails {
+				if !now.Before(entry.until) {
+					delete(s.fails, c)
+				} else if s.fails[oldest] == nil || entry.until.Before(s.fails[oldest].until) {
+					oldest = c
+				}
+			}
+			if len(s.fails) >= maxTracked {
+				delete(s.fails, oldest)
+			}
 		}
 		f = &loginFails{}
-		s.fails[ip] = f
+		s.fails[client] = f
+	}
+	if f.n >= maxFails {
+		return nil
 	}
 	f.n++
-	f.until = time.Now().Add(banTime)
+	f.until = now.Add(banTime)
+	return f
+}
+
+func (s *Server) login(r *http.Request, set engine.Settings, user, pass string, qbit bool) (ok, limited bool) {
+	f := s.reserve(loginClient{s.clientIP(r), qbit})
+	if f == nil {
+		return false, true
+	}
+	user = strings.TrimSpace(user)
+	ok = qbit && same(user, set.ClientUser) && same(pass, set.ClientPass)
+	if !ok {
+		select {
+		case s.checks <- struct{}{}:
+			ok = checkUser(set, user, pass)
+			<-s.checks
+		case <-r.Context().Done():
+			return false, false
+		}
+	}
+	if ok {
+		s.mu.Lock()
+		f.n--
+		s.mu.Unlock()
+	}
+	return ok, false
 }
 
 func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 func checkUser(set engine.Settings, user, pass string) bool {
-	if set.PasswordHash == "" {
+	if set.PasswordHash == "" || len(pass) > 72 {
 		return false
 	}
 	okPass := bcrypt.CompareHashAndPassword([]byte(set.PasswordHash), []byte(pass)) == nil

@@ -10,13 +10,19 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
@@ -125,7 +131,11 @@ func TestAccount(t *testing.T) {
 	r.want("state without session", code, body, 401, "")
 	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "short"})
 	r.want("short password", code, body, 400, "8 caractères")
-	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "éééé"})
+	r.want("short Unicode password", code, body, 400, "8 caractères")
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": strings.Repeat("é", 37)})
+	r.want("long Unicode password", code, body, 400, "72 octets")
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": " me ", "password": "long enough"})
 	r.want("setup", code, body, 200, "")
 	code, body = r.api(other, "POST", "/setup", map[string]string{"username": "evil", "password": "long enough"})
 	r.want("second setup", code, body, 400, "existe déjà")
@@ -134,7 +144,7 @@ func TestAccount(t *testing.T) {
 	code, body = r.do(c, req)
 	r.want("cross-site request", code, body, 403, "")
 
-	r.api(other, "POST", "/login", map[string]string{"username": "me", "password": "long enough"})
+	r.api(other, "POST", "/login", map[string]string{"username": " me ", "password": "long enough"})
 	code, body = r.api(other, "GET", "/state", nil)
 	r.want("other device", code, body, 200, "items")
 	code, body = r.api(c, "POST", "/password", map[string]string{"username": "me", "current": "wrong", "password": "another one"})
@@ -341,5 +351,80 @@ func TestTransferSettings(t *testing.T) {
 	set := r.eng.Config.Get()
 	if set.MaxConcurrent != 4 || set.RemoveRemote || set.LimitKB != 20 || len(set.IgnoreExt) == 0 || set.DebridKey != "secret-debrid-key" {
 		t.Error("partial update lost other settings")
+	}
+}
+
+func TestSetupOrigin(t *testing.T) {
+	r := newRig(t)
+	h := (&server.Server{Engine: r.eng}).Handler()
+	for _, tc := range []struct {
+		peer, host, origin, forwarded string
+		want                          int
+	}{
+		{"192.168.1.3:1234", "192.168.1.2:8585", "http://192.168.1.2:8585", "", 400},
+		{"[::1]:1234", "[::1]", "http://[::1]", "", 400},
+		{"127.0.0.1:1234", "localhost:8585", "https://example.org", "", 403},
+		{"127.0.0.1:1234", "example.org", "http://example.org", "", 403},
+		{"192.0.2.1:1234", "localhost", "", "", 403},
+		{"127.0.0.1:1234", "localhost", "", "192.0.2.1", 403},
+	} {
+		req := httptest.NewRequest("POST", "/api/setup", strings.NewReader("{}"))
+		req.RemoteAddr, req.Host = tc.peer, tc.host
+		req.Header.Set("X-Conveyarr", "1")
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("X-Forwarded-For", tc.forwarded)
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != tc.want {
+			t.Errorf("%+v: got %d", tc, res.Code)
+		}
+	}
+}
+
+func TestLoginAttempts(t *testing.T) {
+	r := newRig(t)
+	password, err := bcrypt.GenerateFromPassword([]byte("long enough"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Username, s.PasswordHash = "me", string(password)
+		return nil
+	})
+	for _, proxy := range []netip.Addr{{}, netip.MustParseAddr("192.0.2.1")} {
+		h := (&server.Server{Engine: r.eng, TrustedProxy: proxy}).Handler()
+		for _, path := range []string{"/api/login", "/api/v2/auth/login"} {
+			login := func(i int, ip, pass string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", path, strings.NewReader(`{"username":"me","password":"`+pass+`"}`))
+				if path == "/api/v2/auth/login" {
+					req = httptest.NewRequest("POST", path, strings.NewReader(url.Values{"username": {"me"}, "password": {pass}}.Encode()))
+					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				}
+				req.Header.Set("X-Conveyarr", "1")
+				req.Header.Add("X-Forwarded-For", "192.0.2."+strconv.Itoa(i))
+				req.Header.Add("X-Forwarded-For", "192.0.2."+strconv.Itoa(i)+", "+ip)
+				res := httptest.NewRecorder()
+				h.ServeHTTP(res, req)
+				return res
+			}
+			var n atomic.Int32
+			var wg sync.WaitGroup
+			for i := range 12 {
+				wg.Go(func() {
+					res := login(i, "192.0.2.2", "nope")
+					if res.Code == 401 || res.Body.String() == "Fails." {
+						n.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			if n.Load() != 10 {
+				t.Errorf("%s checked %d attempts, want 10", path, n.Load())
+			}
+			res := login(20, "192.0.2.3", "long enough")
+			if (res.Code == 200) != proxy.IsValid() {
+				t.Errorf("%s via %s: got %d", path, proxy, res.Code)
+			}
+		}
 	}
 }

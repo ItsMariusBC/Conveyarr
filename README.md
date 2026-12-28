@@ -56,7 +56,11 @@ docker compose up -d
 
 Tout l'état est dans `/config` : c'est le seul dossier à sauvegarder.
 
-Ouvre ensuite http://adresse-du-serveur:8585 :
+Ouvre http://localhost:8585 ou utilise l’adresse IP privée du serveur,
+par exemple http://192.168.1.10:8585. Pour la création du compte, y compris
+après une réinitialisation, connecte-toi directement, sans proxy. Garde le
+port sur un réseau de confiance tant que le compte n’existe pas. Toute
+personne qui y a accès depuis ce réseau peut le créer.
 
 1. Crée ton compte.
 2. Dans les réglages, colle ta
@@ -89,6 +93,7 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 | `TZ` | | Fuseau horaire |
 | `CONVEYARR_PORT` | `8585` | Port de l'interface |
 | `CONVEYARR_BIND` | toutes | Adresse d'écoute |
+| `CONVEYARR_TRUSTED_PROXY` | | Adresse IP du seul proxy autorisé à indiquer l’adresse des visiteurs |
 | `CONVEYARR_CONFIG` | `/config` | Réglages et état |
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
 | `DEBRIDLINK_API_KEY` | | Clé utilisée si aucune n'est enregistrée |
@@ -111,6 +116,9 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
+  Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
+  `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
+  proxy partagent la même limite de dix essais en cinq minutes.
 - **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
   tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
 
