@@ -135,12 +135,13 @@ export class ApiError extends Error {
 
 export const LOGGED_OUT = 'conveyarr:logged-out'
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const form = body instanceof FormData
   let res: Response
   try {
     res = await fetch('/api' + path, {
       method,
+      signal,
       headers: { 'X-Conveyarr': '1', ...(body !== undefined && !form && { 'Content-Type': 'application/json' }) },
       body: form ? body : body === undefined ? undefined : JSON.stringify(body),
     })
