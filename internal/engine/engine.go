@@ -48,13 +48,16 @@ type Engine struct {
 	nextPoll   time.Time
 	pollFails  int
 
+	ariaSession string
+	publishing  bool
+
 	nextRemoval time.Time // after a failed deletion
 
 	// Only one change to the seedbox at a time. Readers never wait on HTTP.
 	mutating bool
 	account  string
 
-	kickSubmit, kickRemote, kickArr chan struct{}
+	kickSubmit, kickRemote, kickLocal, kickArr chan struct{}
 }
 
 // RejectError lets the caller try another release.
@@ -80,6 +83,9 @@ type removal struct {
 
 func (e *RejectError) Error() string { return e.Msg }
 
+// ErrInvalidTorrent distinguishes an unreadable file from a release refusal.
+var ErrInvalidTorrent = errors.New("fichier .torrent illisible")
+
 // ErrNotFound means that no item has the given hash.
 var ErrNotFound = errors.New("torrent inconnu")
 
@@ -88,7 +94,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 	e := &Engine{
 		Config: cfg, Debrid: dl, Aria: aria, db: db, root: root,
 		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
-		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
+		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickLocal: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
 	}
 	if dl != nil {
 		set := cfg.Get()
@@ -133,6 +139,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			slog.Warn("torrent conservé sur Debrid-Link, origine inconnue dans l’ancienne file", "id", r.ID)
 		}
 	}
+	set := cfg.Get()
 	err := db.EachItem(func(hash string, raw []byte) error {
 		it := &Item{}
 		if err := json.Unmarshal(raw, it); err != nil {
@@ -142,6 +149,9 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 		if h, err := torrent.NormalizeHash(hash); err != nil || h != hash || it.Hash != hash || !it.validPaths() {
 			slog.Error("transfert invalide, ignoré", "empreinte", hash)
 			return nil
+		}
+		if inst, ok := it.importer(set); ok {
+			it.AppID = inst.ID
 		}
 		e.restoreFiles(it)
 		if r, ok := e.rejected[hash]; ok && it.Phase == Pending && it.Submitting && time.Now().Before(r.Until) {
@@ -231,6 +241,10 @@ func (e *Engine) Start(ctx context.Context) {
 	e.ctx = ctx
 	for _, it := range e.items {
 		if it.Removing != nil {
+			if it.Phase != Done {
+				it.busy = true // wait for the first aria2 purge
+				continue
+			}
 			if err := e.Delete(it.Hash, *it.Removing); err != nil {
 				slog.Error("retrait à reprendre", "nom", it.Name, "err", err)
 			}
@@ -255,20 +269,13 @@ func (e *Engine) Start(ctx context.Context) {
 			}
 		})
 	}
-	purged, known := false, false
-	loop(time.Second, nil, func() {
+	loop(time.Second, e.kickLocal, func() {
 		if !e.Aria.Ready() {
-			known = false
 			return
 		}
-		if !purged {
-			// Downloads left in an external aria2 by a previous run.
-			e.Aria.PurgeUnder(ctx, filepath.Join(e.root, incompleteDir))
-			purged = true
-		}
-		if !known {
-			// An external aria2 has its own limits every time it starts.
-			known = e.Aria.ApplyTuning(ctx, e.Config.Get().Tuning()) == nil
+		if err := e.syncAria(); err != nil {
+			slog.Warn("préparation d’aria2 à reprendre", "err", err)
+			return
 		}
 		e.localTick()
 	})
@@ -308,11 +315,37 @@ func (e *Engine) save(it *Item) error {
 	if e.items[it.Hash] != it {
 		return ErrNotFound
 	}
+	if it.AppID == "" {
+		if inst, ok := e.Config.Get().InstanceFor(it.Category); ok {
+			it.AppID = inst.ID
+		}
+	}
 	err := e.db.PutItem(it.Hash, it)
 	if err != nil {
 		slog.Error("sauvegarde impossible", "nom", it.Name, "err", err)
 	}
 	return err
+}
+
+// ResolveHash maps the v2 hash of a hybrid to the v1 key used by the apps.
+func (e *Engine) ResolveHash(hash string) string {
+	if len(hash) != 64 {
+		return hash
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.resolveHash(strings.ToLower(hash))
+}
+
+func (e *Engine) resolveHash(hash string) string {
+	if e.items[hash] == nil {
+		for _, it := range e.items {
+			if it.HashV2 == hash {
+				return it.Hash
+			}
+		}
+	}
+	return hash
 }
 
 // AddRequest describes a torrent to add. Set Magnet or File.
@@ -334,8 +367,11 @@ type AddRequest struct {
 func (e *Engine) Add(r AddRequest) (string, error) {
 	var meta torrent.Meta
 	var err error
-	if len(r.File) > 0 {
+	if r.File != nil {
 		meta, err = torrent.ParseFile(r.File)
+		if err != nil {
+			return "", fmt.Errorf("%w : %v", ErrInvalidTorrent, err)
+		}
 	} else {
 		meta, err = torrent.ParseMagnet(r.Magnet)
 	}
@@ -347,7 +383,30 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
-	if it := e.items[meta.Hash]; e.deleting[meta.Hash] || (it != nil && it.Removing != nil) {
+	if meta.HashV2 != "" {
+		key := e.resolveHash(meta.HashV2)
+		if meta.Hash == meta.HashV2 {
+			meta.Hash = key
+		} else if key != meta.Hash && e.items[key] != nil {
+			e.mu.Unlock()
+			return "", &RejectError{Msg: "cette empreinte v2 est déjà associée à un autre transfert"}
+		}
+	}
+	old := e.items[meta.Hash]
+	if old != nil && old.adding != nil {
+		done := old.adding
+		e.mu.Unlock()
+		<-done
+		if old.addErr != nil {
+			return "", old.addErr
+		}
+		e.mu.Lock()
+		if e.items[meta.Hash] != old {
+			e.mu.Unlock()
+			return "", ErrNotFound
+		}
+	}
+	if e.deleting[meta.Hash] || (old != nil && old.Removing != nil) {
 		e.mu.Unlock()
 		return "", errors.New("retrait en cours, réessaie après la suppression")
 	}
@@ -359,52 +418,32 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 	meta.Private = meta.Private || saved.Private
 	r.SeedMinutes = max(r.SeedMinutes, saved.Minutes)
-	if old := e.items[meta.Hash]; old != nil && (meta.Private && !old.Private || r.SeedMinutes > old.SeedMinutes) {
-		old.Private = old.Private || meta.Private
-		old.SeedMinutes = max(old.SeedMinutes, r.SeedMinutes)
-		if err := e.save(old); err != nil {
-			e.mu.Unlock()
+	if refused := e.rejected[meta.Hash]; r.Automatic && (old == nil || old.Phase == Failed) && time.Now().Before(refused.Until) {
+		e.mu.Unlock()
+		return "", &RejectError{Msg: refused.Message}
+	}
+	if old != nil {
+		private, minutes := old.Private || meta.Private, max(old.SeedMinutes, r.SeedMinutes)
+		if private != old.Private || minutes != old.SeedMinutes {
+			old.Private, old.SeedMinutes = private, minutes
+			err = e.save(old)
+		}
+		if err == nil {
+			err = e.duplicate(old, r)
+		}
+		e.mu.Unlock()
+		if err != nil {
 			return "", err
 		}
-	}
-	if old := e.rejected[meta.Hash]; r.Automatic && time.Now().Before(old.Until) {
-		e.mu.Unlock()
-		return "", &RejectError{Msg: old.Message}
+		return meta.Hash, nil
 	}
 	if err := e.addCategory(r.Category); err != nil {
 		e.mu.Unlock()
 		return "", err
 	}
-	if old := e.items[meta.Hash]; old != nil {
-		again := old.Phase == Failed
-		category, paused, reported := old.Category, old.Paused, old.Reported
-		kind, msg, files := old.ErrorKind, old.Error, old.Files
-		if r.Category != "" && old.Category != r.Category {
-			old.Category = r.Category
-		}
-		if again {
-			retry(old)
-			old.Paused = r.Paused
-		}
-		if again || category != old.Category {
-			if err := e.save(old); err != nil {
-				if again {
-					old.setFailed(kind, msg)
-				}
-				old.Category, old.Paused, old.Reported, old.Files = category, paused, reported, files
-				e.mu.Unlock()
-				return "", err
-			}
-		}
-		e.mu.Unlock()
-		if again {
-			e.wakeRetry()
-		}
-		return meta.Hash, nil
-	}
 	now := time.Now()
 	it := &Item{
-		Hash: meta.Hash, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Tags: r.Tags,
+		Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
 		Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 	}
@@ -418,15 +457,70 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		return "", err
 	}
 	e.items[it.Hash] = it
-	e.mu.Unlock()
-
 	if r.Paused {
+		e.mu.Unlock()
 		return it.Hash, nil
 	}
-	if err := e.submit(it, true); err != nil {
+	it.adding = make(chan struct{})
+	e.mu.Unlock()
+
+	err = e.submit(it, true) // a final refusal removes the item
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err == nil && e.items[it.Hash] != it {
+		err = ErrNotFound
+	}
+	it.addErr = err
+	close(it.adding)
+	it.adding = nil
+	if err != nil {
 		return "", err
 	}
 	return it.Hash, nil
+}
+
+// A manual download can be picked up by an application, but a second
+// application must never take it away from the first.
+func (e *Engine) duplicate(it *Item, r AddRequest) error {
+	category, manual, imported, reported, app := it.Category, it.Manual, it.Imported, it.Reported, it.AppID
+	again, paused, kind, msg, files := it.Phase == Failed, it.Paused, it.ErrorKind, it.Error, it.Files
+	if r.Category != it.Category {
+		set := e.Config.Get()
+		owner, tracked := it.importer(set)
+		next, _ := set.InstanceFor(r.Category)
+		// Its own application may ask for it again after changing the category.
+		if it.Category != "" && (!it.Manual || tracked) && !(tracked && owner == next) {
+			return &RejectError{Msg: fmt.Sprintf("ce torrent est déjà suivi dans la catégorie « %s »", it.Category)}
+		}
+		if err := e.addCategory(r.Category); err != nil {
+			return err
+		}
+		if !tracked || owner != next {
+			it.Manual, it.Imported, it.Reported, it.AppID = !r.Automatic, false, false, ""
+		}
+		it.Category = r.Category
+		it.arrState, it.arrReasons, it.arrCheckedAt = "", nil, time.Time{}
+	} else if !again {
+		return nil
+	}
+	if again { // keeps the files already downloaded
+		retry(it)
+		it.Paused = r.Paused
+	}
+	if err := e.save(it); err != nil {
+		if again {
+			it.setFailed(kind, msg)
+		}
+		it.Category, it.Manual, it.Imported, it.Reported, it.AppID, it.Paused, it.Files = category, manual, imported, reported, app, paused, files
+		return err
+	}
+	if again {
+		e.nextPoll = time.Time{}
+	}
+	kick(e.kickArr)
+	kick(e.kickSubmit)
+	kick(e.kickRemote)
+	return nil
 }
 
 // An interrupted POST may already have succeeded. Check before repeating it.
@@ -634,6 +728,9 @@ func (e *Engine) submissionError(it *Item, err error, set Settings, initial bool
 }
 
 func (e *Engine) refuse(it *Item, msg, kind string, keep time.Duration, initial bool) error {
+	if len(it.Hash) == 64 {
+		msg = "Torrent v2 refusé. " + msg
+	}
 	slog.Warn("torrent refusé", "nom", it.Name, "raison", msg)
 	maps.DeleteFunc(e.rejected, func(_ string, r rejection) bool { return time.Now().After(r.Until) })
 	e.rejected[it.Hash] = rejection{msg, time.Now().Add(keep)}
@@ -692,23 +789,28 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			}
 			it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
 			for i, n := range it.Files {
-				if f := old[n.Path]; f != nil && f.Size == n.Size {
-					f.ID, f.Percent, f.url = n.ID, n.Percent, n.url
+				if f := old[n.Path]; f != nil {
 					it.Files[i] = f
+					delete(old, n.Path)
 				}
+			}
+			for _, f := range old {
+				it.stopFile(f)
 			}
 			if !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
 				it.setFailed(FailNoFiles, "aucun fichier utile dans ce torrent")
 				kick(e.kickArr)
 				return
 			}
-		} else {
-			for i, f := range it.Files {
-				f.Percent, f.url = fs[i].Percent, fs[i].URL
-				if !f.Done && fs[i].Size > 0 {
-					f.Size = fs[i].Size
-				}
-			}
+		}
+		var sum int64
+		for _, f := range fs {
+			sum += f.Size
+		}
+		// A size check can fail the item and stop every other file.
+		for i, f := range it.Files {
+			f.empty = fs[i].Size == 0 && sum > 0 && sum == t.TotalSize
+			e.refreshFile(it, f, fs[i])
 		}
 	}
 	e.applyProgress(it, t.Status, t.Percent, t.Speed, t.Peers)
@@ -932,6 +1034,11 @@ func (e *Engine) remoteTick() {
 					}
 					it.missing = 0
 					e.applyTorrent(it, t, set)
+					if !it.needsURL() {
+						it.noURLSince = time.Time{}
+					} else if !it.Paused && !it.noURLSince.IsZero() && time.Since(it.noURLSince) >= 10*time.Minute {
+						it.setFailed(FailLocal, "Debrid-Link ne fournit pas de lien de téléchargement depuis 10 minutes")
+					}
 					e.save(it)
 				} else {
 					e.markMissing(it)

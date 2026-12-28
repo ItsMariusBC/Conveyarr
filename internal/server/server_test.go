@@ -50,9 +50,23 @@ func newRig(t *testing.T) *rig {
 }
 
 func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
+	return testRig(t, dl, true)
+}
+
+func qbitRig(t *testing.T) (*rig, *http.Client) {
+	t.Helper()
+	r := testRig(t, &fakedebrid.Server{Dir: t.TempDir()}, false)
+	c := client()
+	set := r.eng.Config.Get()
+	code, body := r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	r.want("login", code, body, 200, "Ok.")
+	return r, c
+}
+
+func testRig(t *testing.T, dl *fakedebrid.Server, withAria bool) *rig {
 	t.Helper()
 	t.Parallel()
-	if _, err := exec.LookPath("aria2c"); err != nil {
+	if _, err := exec.LookPath("aria2c"); withAria && err != nil {
 		t.Skip("aria2c is not installed")
 	}
 	src, dir := dl.Dir, t.TempDir()
@@ -70,9 +84,12 @@ func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
 	root := filepath.Join(dir, "downloads")
 	os.Mkdir(root, 0o777)
 	ctx, cancel := context.WithCancel(context.Background())
-	aria, err := aria2.Spawn(ctx, "aria2c", dir, root, func() aria2.Tuning { return cfg.Get().Tuning() })
-	if err != nil {
-		t.Fatal(err)
+	aria := &aria2.Client{}
+	if withAria {
+		aria, err = aria2.Spawn(ctx, "aria2c", dir, root, func() aria2.Tuning { return cfg.Get().Tuning() })
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	eng, err := engine.New(db, cfg, debridlink.New(fake.URL+"/api/v2", func() string { return cfg.Get().DebridKey }), aria, root)
 	if err != nil {
@@ -213,10 +230,11 @@ func TestQbittorrent(t *testing.T) {
 	}
 	_, body = r.form(c, "torrents/info", url.Values{"category": {"tv"}})
 	r.want("other category", 200, body, 200, "[]")
+	r.form(c, "torrents/createCategory", url.Values{"category": {"done"}})
 	r.form(c, "torrents/setCategory", url.Values{"hashes": {strings.ToUpper(hash)}, "category": {"done"}})
 	_, body = r.form(c, "torrents/info", url.Values{"category": {"done"}})
 	r.want("category change, upper case hash", 200, body, 200, hash)
-	r.form(c, "torrents/delete", url.Values{"hashes": {hash}, "deleteFiles": {"true"}})
+	r.form(c, "torrents/delete", url.Values{"hashes": {hash}, "deleteFiles": {"True"}})
 	_, body = r.form(c, "torrents/info", nil)
 	r.want("after delete", 200, body, 200, "[]")
 	if _, err := os.Stat(list[0].ContentPath); err == nil {
@@ -227,6 +245,256 @@ func TestQbittorrent(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+set.ClientPass)
 	code, body = r.do(client(), req)
 	r.want("API key", code, body, 200, "v4.6")
+}
+
+func TestStoppedAdds(t *testing.T) {
+	r, c := qbitRig(t)
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {film}, "paused": {"True"}})
+	r.want("paused magnet", code, body, 200, "Ok.")
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	f, _ := w.CreateFormFile("torrents", "x.torrent")
+	io.WriteString(f, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee")
+	w.WriteField("stopped", "TrUe")
+	w.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/v2/torrents/add", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	code, body = r.do(c, req)
+	r.want("stopped file", code, body, 200, "Ok.")
+	list := r.eng.List()
+	if len(list) != 2 {
+		t.Fatalf("got %d torrents", len(list))
+	}
+	for _, v := range list {
+		if !v.Paused || v.Phase != engine.Pending {
+			t.Errorf("%s started: %s", v.Hash, v.Phase)
+		}
+	}
+}
+
+func TestTorrentHashes(t *testing.T) {
+	r, c := qbitRig(t)
+	for _, hybrid := range []bool{false, true} {
+		v1, v2 := "", strings.Repeat("c", 64)
+		link := v2
+		magnet := "magnet:?xt=urn:btmh:1220" + v2
+		if hybrid {
+			v1 = hash
+			magnet = "magnet:?xt=urn:btih:" + v1 + "&xt=urn:btmh:1220" + v2
+			link = magnet
+		}
+		code, body := r.form(c, "torrents/add", url.Values{"urls": {link}, "paused": {"True"}})
+		r.want("add", code, body, 200, "Ok.")
+		id := v2
+		if hybrid {
+			id = v1
+		}
+		code, body = r.form(c, "torrents/info", url.Values{"hashes": {strings.ToUpper(v2)}})
+		var out []struct {
+			Hash   string
+			V1     string `json:"infohash_v1"`
+			V2     string `json:"infohash_v2"`
+			Magnet string `json:"magnet_uri"`
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &out) != nil || len(out) != 1 || out[0].Hash != id || out[0].V1 != v1 || out[0].V2 != v2 || out[0].Magnet != magnet {
+			t.Errorf("unexpected hashes: %d %s", code, body)
+		}
+		code, body = r.form(c, "torrents/properties", url.Values{"hash": {v2}})
+		r.want("properties", code, body, 200, `"infohash_v2":"`+v2+`"`)
+		r.form(c, "torrents/delete", url.Values{"hashes": {v2}})
+		if len(r.eng.List()) != 0 {
+			t.Fatal("delete by v2 hash failed")
+		}
+	}
+	v2 := "magnet:?xt=urn:btmh:1220" + strings.Repeat("d", 64) + "&dn=BANNED"
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {v2}})
+	r.want("v2 refusal", code, body, 409, "Torrent v2")
+	r.want("provider reason", code, body, 409, "infringingFile")
+}
+
+func TestQbitCategories(t *testing.T) {
+	r, c := qbitRig(t)
+	create := func(name string, want int) {
+		t.Helper()
+		code, body := r.form(c, "torrents/createCategory", url.Values{"category": {name}})
+		r.want("create "+name, code, body, want, "")
+	}
+	create("", 400)
+	for _, name := range []string{"a//b", "a/", "/a", `a\b`} {
+		create(name, 409)
+	}
+	create("a/b", 200)
+	create("a/b", 409)
+	code, body := r.form(c, "torrents/createCategory", url.Values{"category": {"new"}, "savePath": {"/other"}})
+	r.want("custom location", code, body, 409, "")
+	code, body = r.form(c, "torrents/add", url.Values{"urls": {film}, "category": {"a/b"}, "paused": {"true"}})
+	r.want("add", code, body, 200, "Ok.")
+	code, body = r.form(c, "torrents/add", url.Values{"urls": {film}, "category": {"new"}})
+	r.want("duplicate", code, body, 409, "a/b")
+	code, body = r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {"new"}})
+	r.want("new category", code, body, 200, "")
+	r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {"a/b"}})
+	r.form(c, "torrents/removeCategories", url.Values{"categories": {"new"}})
+	code, body = r.form(c, "torrents/removeCategories", url.Values{"categories": {"a/b"}})
+	r.want("category in use", code, body, 409, "")
+	if v, _ := r.eng.Item(hash); v.Category != "a/b" || len(r.eng.Categories()) != 1 {
+		t.Fatalf("moved torrent or changed categories: %s %v", v.Category, r.eng.Categories())
+	}
+	code, body = r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {""}})
+	r.want("clear category", code, body, 200, "")
+	code, body = r.form(c, "torrents/removeCategories", url.Values{"categories": {"a/b"}})
+	r.want("remove category", code, body, 200, "")
+	if v, _ := r.eng.Item(hash); v.Category != "" || len(r.eng.Categories()) != 0 {
+		t.Error("category not cleared")
+	}
+}
+
+func TestQbitCommands(t *testing.T) {
+	r, c := qbitRig(t)
+	for _, tc := range []struct {
+		path string
+		form url.Values
+		want int
+	}{
+		{"torrents/add", nil, 400},
+		{"torrents/files", nil, 400},
+		{"torrents/files", url.Values{"hash": {hash}}, 404},
+		{"torrents/delete", nil, 400},
+		{"torrents/setCategory", url.Values{"hashes": {hash}}, 400},
+		{"torrents/addTags", url.Values{"hashes": {hash}}, 400},
+		{"torrents/setForceStart", url.Values{"hashes": {hash}}, 400},
+		{"torrents/removeCategories", nil, 400},
+		{"torrents/delete", url.Values{"hashes": {hash}}, 200},
+		{"torrents/add", url.Values{"urls": {film}, "paused": {"True"}, "sequentialDownload": {"True"}, "firstLastPiecePrio": {"True"}, "contentLayout": {"Original"}}, 200},
+		{"torrents/setShareLimits", url.Values{"hashes": {hash}, "ratioLimit": {"1"}, "seedingTimeLimit": {"30"}}, 200},
+		{"torrents/setForceStart", url.Values{"hashes": {hash}, "value": {"true"}}, 200},
+	} {
+		code, body := r.form(c, tc.path, tc.form)
+		r.want(tc.path, code, body, tc.want, "")
+	}
+	for _, path := range []string{"app/setPreferences", "torrents/editCategory", "torrents/recheck", "torrents/increasePrio", "torrents/setLocation", "torrents/filePrio", "torrents/createTags"} {
+		code, body := r.form(c, path, url.Values{"hashes": {hash}})
+		r.want(path, code, body, 501, "Conveyarr")
+	}
+	for _, method := range []string{"GET", "DELETE"} {
+		req, _ := http.NewRequest(method, r.url+"/api/v2/torrents/delete?hashes=all", nil)
+		code, body := r.do(c, req)
+		r.want(method+" delete", code, body, 405, "")
+	}
+	if v, ok := r.eng.Item(hash); !ok || v.Paused {
+		t.Error("torrent removed or still paused")
+	}
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	f, _ := w.CreateFormFile("torrents", "bad.torrent")
+	io.WriteString(f, "invalid")
+	w.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/v2/torrents/add", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	code, body := r.do(c, req)
+	r.want("bad file", code, body, 415, "")
+}
+
+func TestQbitQueue(t *testing.T) {
+	r, c := qbitRig(t)
+	second := strings.Repeat("b", 40)
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {film + "\n" + banned}, "paused": {"True"}})
+	r.want("add queue", code, body, 200, "Ok.")
+	r.form(c, "torrents/topPrio", url.Values{"hashes": {second}})
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"sort=priority&offset=-1", hash},
+		{"sort=priority&reverse=True&limit=1", hash},
+		{"sort=priority&offset=2&limit=1", second},
+		{"sort=priority&offset=-3&limit=1", second},
+		{"sort=name&limit=1", second},
+	} {
+		code, body = r.form(c, "torrents/info?"+tc.query, nil)
+		var list []struct {
+			Hash     string
+			Priority int
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &list) != nil || len(list) != 1 || list[0].Hash != tc.want || list[0].Priority != map[string]int{hash: 2, second: 1}[tc.want] {
+			t.Errorf("%s: got %d %s", tc.query, code, body)
+		}
+	}
+	code, body = r.form(c, "torrents/info?sort=missing", nil)
+	r.want("unknown sort", code, body, 400, "")
+	code, body = r.form(c, "torrents/bottomPrio", url.Values{"hashes": {second}})
+	r.want("bottom", code, body, 200, "")
+	for i := 1; i <= 2; i++ {
+		_, body = r.form(c, "sync/maindata", nil)
+		var state struct {
+			Rid      int
+			Torrents map[string]struct{ Priority int }
+			Server   struct {
+				Status string `json:"connection_status"`
+			} `json:"server_state"`
+		}
+		if json.Unmarshal([]byte(body), &state) != nil || state.Rid != i || state.Torrents[second].Priority != 2 || state.Server.Status != "disconnected" {
+			t.Errorf("sync: %s", body)
+		}
+	}
+	_, body = r.form(c, "app/buildInfo", nil)
+	if strings.Contains(body, "libtorrent") {
+		t.Errorf("unexpected build info: %s", body)
+	}
+}
+
+func TestQbitFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "Release"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Film.mkv", "setup.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, "Release", name), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := testRig(t, &fakedebrid.Server{Dir: dir}, false)
+	c := client()
+	set := r.eng.Config.Get()
+	r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {"magnet:?xt=urn:btih:" + hash + "&dn=Release"}})
+	r.want("add", code, body, 200, "Ok.")
+	_, body = r.form(c, "torrents/info", nil)
+	r.want("wanted bytes", 200, body, 200, `"size":4`)
+	r.want("all bytes", 200, body, 200, `"total_size":8`)
+	_, body = r.form(c, "torrents/properties", url.Values{"hash": {hash}})
+	r.want("peers", 200, body, 200, `"peers":3`)
+	for _, indexes := range []string{"", "1", "1|0"} {
+		q := url.Values{"hash": {hash}}
+		if indexes != "" {
+			q.Set("indexes", indexes)
+		}
+		code, body = r.form(c, "torrents/files", q)
+		var files []struct {
+			Index, Priority int
+			Name            string
+			Progress        float64
+		}
+		want := strings.Split(indexes, "|")
+		if indexes == "" {
+			want = []string{"0", "1"}
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &files) != nil || len(files) != len(want) {
+			t.Errorf("indexes %q: %d %s", indexes, code, body)
+			continue
+		}
+		for i, f := range files {
+			if strconv.Itoa(f.Index) != want[i] || f.Priority != 1-f.Index || f.Progress != 0 || strings.HasSuffix(f.Name, ".exe") != (f.Priority == 0) {
+				t.Errorf("indexes %q: %+v", indexes, f)
+			}
+		}
+	}
+	for _, bad := range []string{"-1", "2", "0|abc"} {
+		code, body = r.form(c, "torrents/files", url.Values{"hash": {hash}, "indexes": {bad}})
+		r.want("index "+bad, code, body, 409, "")
+	}
 }
 
 func TestUploadAndSecrets(t *testing.T) {

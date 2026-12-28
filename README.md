@@ -3,19 +3,18 @@
 Conveyarr remplace qBittorrent pour Radarr, Sonarr et Prowlarr. Les torrents
 passent par ton compte [Debrid-Link](https://debrid-link.com), puis
 [aria2](https://aria2.github.io) rapatrie les fichiers sur ton serveur avec
-plusieurs connexions, et Radarr ou Sonarr les importe.
+plusieurs connexions. Radarr et Sonarr importent chacun leurs téléchargements.
 
 ```
 Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ aria2 ──▸ import
 ```
 
-- **Rien à régler dans Radarr et Sonarr** : Conveyarr se déclare lui-même comme
-  client de téléchargement, et vérifie que le dossier est bien partagé.
+- **Rien à régler dans Radarr et Sonarr** : un clic sur « Connecter » y ajoute
+  Conveyarr, qui vérifie aussi que le dossier est bien partagé.
 - **Rapide** : un torrent déjà en cache démarre aussitôt. Pour une saison,
   chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres.
-- **Nouvelle recherche** en cas de torrent invalide ou sans progression.
-  Seul le temps de suivi réussi compte. Une panne de Debrid-Link ne fait
-  pas passer le torrent en liste noire.
+- **Se répare tout seul** : un torrent qui échoue passe en liste noire dans
+  Radarr ou Sonarr, qui peut alors chercher une autre version.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -60,8 +59,9 @@ docker compose up -d --wait --wait-timeout 90
 
 Pour sauvegarder ou restaurer, arrête Conveyarr et garde ensemble `/config`
 (réglages et file) et `/data/downloads`, y compris son dossier caché
-`.incomplete`. Un transfert en attente d’import dont tous les fichiers ont
-disparu passe en échec au redémarrage.
+`.incomplete`. Si tous les fichiers d’un transfert en attente d’import ont
+disparu au redémarrage, Conveyarr interroge d’abord l’application associée
+pour distinguer un import d’une perte.
 
 Pour mettre à jour Conveyarr seul :
 
@@ -90,7 +90,9 @@ personne qui y a accès depuis ce réseau peut le créer.
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
    Sur le réseau Compose, indique par exemple `http://radarr:7878` pour Radarr
    et `http://conveyarr:8585` pour l'adresse de Conveyarr vue par tes applications.
-   Clique sur « Connecter » pour chacune.
+   Clique sur « Connecter » pour chacune. Si tu changes l’adresse de Conveyarr,
+   clique sur « Reconfigurer » pour chaque application. Après un changement de
+   catégorie, reconfigure l’application concernée. Les fichiers restent en place.
 
 ### Le point important : le dossier partagé
 
@@ -152,37 +154,41 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
   en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
-- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers.
+- **Pause** : elle arrête le transfert vers ton serveur et l’import. Debrid-Link
+  continue de son côté.
+- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers
+  terminés. Un fichier inachevé qui a perdu son `.aria2` repart de zéro.
   Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
+- **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
+  Une application peut en revanche reprendre un ajout fait à la main.
 - **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
   qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
-  ajoute un suffixe.
+  ajoute un suffixe. Une catégorie encore utilisée ne peut pas être supprimée.
+- **Options de qBittorrent sans effet** : disposition des fichiers (chaque torrent
+  a son dossier), ordre des morceaux et démarrage forcé, qui respecte la file.
+- **Progression** : Radarr et Sonarr affichent ce qui est arrivé sur ton serveur.
+  Le téléchargement sur Debrid-Link se suit dans Conveyarr.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
   Relance la recherche après une heure ou si un résultat a expiré.
-- Le **nettoyage de la seedbox** ne retire un torrent que si Debrid-Link
-  confirme que Conveyarr l’a créé. Dans le doute, il reste sur ton compte
-  et le journal te le signale. Cela vaut aussi pour les retraits prévus par
-  les anciennes versions. Désactiver le nettoyage suspend les retraits.
-- Si tu **changes de compte**, les transferts repartent avec les fichiers
-  déjà rapatriés. Les torrents de l’ancien compte y restent. Renouveler la
-  clé du même compte conserve la file.
-- Le **délai de partage** demandé par Radarr ou Sonarr ne retarde pas l’import.
-  Pour un tracker privé, Conveyarr applique aussi ton minimum (72 h par défaut)
-  et garde la durée la plus longue. Le délai part de la fin confirmée du torrent
-  entier sur Debrid-Link. Un torrent jamais terminé peut être retiré aussitôt.
-  Conveyarr ne peut garantir ni le ratio ni le temps de partage effectif.
-  Il reconnaît un tracker privé grâce au fichier `.torrent` et s’en souvient
-  si tu rajoutes ensuite le même torrent par magnet.
-- Si tu **supprimes le torrent sur Debrid-Link** pendant le transfert,
-  Conveyarr le rajoute et garde les fichiers déjà rapatriés.
-- Après un **refus de Debrid-Link**, Conveyarr écarte le même torrent pendant
-  1 h si l’ajout a échoué ou 24 h si le fichier est invalide, trop gros ou
-  interdit. Ce délai survit au redémarrage et vaut pour toute demande via
-  l’API qBittorrent, même un choix manuel dans Radarr ou Sonarr. Pour réessayer
-  tout de suite, ajoute le torrent depuis Conveyarr.
+- **Nettoyage de la seedbox** : Conveyarr ne retire que les torrents qu’il a
+  ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
+- **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
+  reste partagé sur Debrid-Link pendant 72 h après la fin du téléchargement.
+  Règle cette durée selon ce que ton tracker impose. Si Radarr ou Sonarr demande
+  une durée plus longue, elle s’applique. Seul un fichier `.torrent` indique que
+  le tracker est privé. Conveyarr essaie donc le fichier avant le magnet quand
+  Prowlarr propose les deux.
+- **Changement de compte Debrid-Link** : les transferts repartent avec les
+  fichiers déjà rapatriés, et les torrents de l’ancien compte y restent. Une
+  nouvelle clé du même compte ne change rien à la file.
+- **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
+  Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
+- **Torrent refusé dès l’ajout** par Debrid-Link : il n’est pas mis en liste
+  noire, mais Radarr et Sonarr ne peuvent pas le redemander pendant 1 h ou 24 h
+  selon la raison. Un ajout depuis Conveyarr redemande toujours.
 - **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
@@ -194,8 +200,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   et retire le préfixe avant de transmettre chaque requête à Conveyarr.
   Si tes applications passent par ce proxy, indique aussi le préfixe dans
   l’adresse de Conveyarr dans les réglages.
-- **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
-  tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
+- **Saison incomplète** : Conveyarr attend que Sonarr ait importé tous les
+  épisodes demandés, et affiche ce qui bloque.
 
 ## Développer
 

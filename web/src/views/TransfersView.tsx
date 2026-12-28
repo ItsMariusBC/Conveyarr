@@ -65,7 +65,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
             <Row
               key={t.hash}
               transfer={t}
-              app={importers.find((a) => a.category === t.category)}
+              app={importers.find((a) => t.appId ? a.id === t.appId : a.category === t.category)}
               busy={!!pending[t.hash]}
               prioritizing={prioritizing}
               act={(a) => act(t, a)}

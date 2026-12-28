@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
@@ -387,6 +390,10 @@ func TestDeleteReservesHashUntilCleanup(t *testing.T) {
 			close(wait)
 			<-resume
 		}
+		if req.Method == "system.multicall" {
+			w.Write([]byte(`{"result":[[{"status":"removed"}]]}`))
+			return
+		}
 		w.Write([]byte(`{"result":{}}`))
 	}))
 	defer server.Close()
@@ -397,7 +404,7 @@ func TestDeleteReservesHashUntilCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := e.item(hash)
-	it.Files = []*File{{gid: "busy", Path: "part"}}
+	it.Files = []*File{{GID: "busy", Path: "part"}}
 	writeFile(t, e.partPath(it, it.Files[0]), "data")
 	result := make(chan error)
 	go func() { result <- e.Delete(hash, true) }()
@@ -492,6 +499,108 @@ func TestMagnetReplacesOrphanSource(t *testing.T) {
 	}
 }
 
+type addTransport func(*http.Request) (*http.Response, error)
+
+func (f addTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSimultaneousAdds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := fileEngine(t)
+		e.Debrid = debridlink.New("http://test", func() string { return "test" })
+		release := make(chan struct{})
+		calls := 0
+		e.Debrid.HTTP.Transport = addTransport(func(r *http.Request) (*http.Response, error) {
+			body := `{"success":true,"value":[]}`
+			if r.Method == "POST" {
+				calls++
+				<-release
+				body = `{"success":false,"error":"badTorrentFile"}`
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		results := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40)})
+				results <- err
+			}()
+			synctest.Wait()
+		}
+		if len(results) != 0 || len(e.List()) != 1 {
+			t.Error("premature response or missing transfer")
+		}
+		close(release)
+		first, second := <-results, <-results
+		if calls != 1 || first == nil || first != second || len(e.List()) != 0 {
+			t.Errorf("%d submissions, got %v and %v", calls, first, second)
+		}
+	})
+}
+
+func TestDuplicateCategory(t *testing.T) {
+	e := fileEngine(t)
+	req := AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true, Category: "manual"}
+	hash, err := e.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.items[hash]
+	it.Imported, it.Reported, it.arrCheckedAt = true, true, time.Now()
+	it.arrState, it.arrReasons = "imported", []string{"old"}
+	req.Automatic, req.Category = true, "films"
+	if _, err := e.Add(req); err != nil || it.Category != "films" || it.Imported || it.Reported || !it.arrCheckedAt.IsZero() || it.arrState != "" || len(it.arrReasons) > 0 {
+		t.Fatalf("manual transfer not taken over: %+v, %v", it, err)
+	}
+	it.Imported = true
+	req.Tags, req.Paused = []string{"new"}, false
+	if _, err := e.Add(req); err != nil || !it.Imported || !it.Paused || len(it.Tags) != 0 {
+		t.Errorf("same category changed the item: %+v, %v", it, err)
+	}
+	for _, category := range []string{"series", ""} {
+		req.Category = category
+		if _, err := e.Add(req); err == nil || !strings.Contains(err.Error(), "films") {
+			t.Errorf("unexpected result for %q: %v", category, err)
+		}
+	}
+	if it.Category != "films" || !it.Imported || slices.Contains(e.Categories(), "series") {
+		t.Errorf("changed owner or created unwanted category: %s %v", it.Category, e.Categories())
+	}
+	if err := e.SetCategory(hash, "archived"); err != nil || !it.Imported {
+		t.Errorf("the category set after the import lost the import: %+v, %v", it, err)
+	}
+	it.Category = "films"
+	it.setFailed(FailGone, "gone")
+	req.Category, req.Paused = it.Category, true
+	if _, err := e.Add(req); err != nil || it.Phase != Pending {
+		t.Errorf("adding a failed torrent again must retry it: %s %v", it.Phase, err)
+	}
+}
+
+func TestBatchTags(t *testing.T) {
+	e := fileEngine(t)
+	req := AddRequest{Tags: []string{"red", "blue"}, Paused: true}
+	for _, c := range []string{"a", "b"} {
+		req.Magnet = "magnet:?xt=urn:btih:" + strings.Repeat(c, 40)
+		if _, err := e.Add(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.SetTags(strings.Repeat("a", 40), []string{"red"}, false); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, eng := range []*Engine{e, restart} {
+		a, _ := eng.Item(strings.Repeat("a", 40))
+		b, _ := eng.Item(strings.Repeat("b", 40))
+		if !slices.Equal(a.Tags, []string{"blue"}) || !slices.Equal(b.Tags, []string{"red", "blue"}) {
+			t.Errorf("got tags %q and %q", a.Tags, b.Tags)
+		}
+	}
+}
+
 func TestAddRetriesFailureInPlace(t *testing.T) {
 	e := fileEngine(t)
 	it := readyItem(t, e)
@@ -528,7 +637,7 @@ func TestRetryRefusalKeepsFiles(t *testing.T) {
 	}))
 	defer srv.Close()
 	e.Debrid = debridlink.New(srv.URL, func() string { return "test" })
-	if _, err := e.Add(AddRequest{Magnet: it.Magnet, Automatic: true}); err != nil {
+	if err := e.Retry(it.Hash); err != nil {
 		t.Fatal(err)
 	}
 	e.submitTick()
@@ -571,7 +680,7 @@ func TestCategoryDirectoriesStayDistinct(t *testing.T) {
 
 func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 	long := strings.Repeat("x", 226)
-	names := []string{"a", "a/file", "b/file", "B", "a.aria2", "b/file.aria2", "c.aria2/item", "c", "Café.mkv", "Cafe\u0301.mkv", strings.Repeat("dir/", 300) + "long.mkv"}
+	names := []string{"a", "a/file", "b/file", "B", "a.aria2", "b/file.aria2", "b/file.aria2__temp", "c.aria2/item", "d", "d.aria2__temp/sub", "c", "Café.mkv", "Cafe\u0301.mkv", strings.Repeat("dir/", 300) + "long.mkv"}
 	for i := range 30 {
 		names = append(names, long+string(rune('一'+i))+".mkv")
 	}
@@ -590,7 +699,7 @@ func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 			t.Error(err)
 			continue
 		}
-		for _, path := range []string{name, name + ".aria2"} {
+		for _, path := range []string{name, name + ".aria2", name + ".aria2__temp"} {
 			file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL, 0o600)
 			if err != nil {
 				t.Error(err)
@@ -640,15 +749,15 @@ func TestStartPreservesUnknownFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := e.item(hash)
-	it.Phase = Local
-	f := &File{Path: "file.nfo"}
+	it.Phase, it.Paused = Local, false
+	f := &File{Path: "file.nfo", Percent: 100, url: "http://test/file"}
 	it.Files = []*File{f}
 	name := e.partPath(it, f)
 	writeFile(t, name, "mine")
 	e.start(ref{it, f}, Settings{})
 	checkFile(t, name, "mine")
-	if f.Done {
-		t.Fatal("foreign file counted as downloaded")
+	if f.Done || it.ErrorKind != FailLocal {
+		t.Fatal("foreign file counted as downloaded or failure not reported")
 	}
 }
 
@@ -758,12 +867,12 @@ func TestMissingFilesAfterRestart(t *testing.T) {
 			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/queue"):
-					w.Write([]byte(`{"records":[]}`))
+					w.Write([]byte(`{"totalRecords":0,"records":[]}`))
 				case strings.HasSuffix(r.URL.Path, "/history") && tc.history:
-					fmt.Fprintf(w, `{"records":[{"eventType":"downloadFolderImported","downloadId":%q,"date":%q}]}`,
-						strings.Repeat("A", 40), time.Now().Add(time.Hour).Format(time.RFC3339))
+					fmt.Fprintf(w, `{"totalRecords":2,"records":[{"id":1,"episodeId":7,"eventType":"grabbed","downloadId":%[1]q,"date":%[2]q},{"id":2,"episodeId":7,"eventType":"downloadFolderImported","downloadId":%[1]q,"date":%[3]q}]}`,
+						strings.Repeat("A", 40), time.Now().Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339))
 				case strings.HasSuffix(r.URL.Path, "/history"):
-					w.Write([]byte(`{"records":[]}`))
+					w.Write([]byte(`{"totalRecords":0,"records":[]}`))
 				default:
 					w.Write([]byte(`{}`))
 				}
@@ -840,5 +949,39 @@ func TestAccentsStayReadable(t *testing.T) {
 	alone := planFiles([]debridlink.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, nil, false)
 	if alone[0].Path != "Ame\u0301lie.mkv" {
 		t.Errorf("renamed without a reason: %s", alone[0].Path)
+	}
+}
+
+func TestPartialProgressNeedsControl(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	f := it.Files[0]
+	file := e.partPath(it, f)
+	e.checkPartial(it)
+	if !f.Done || f.Completed != 4 {
+		t.Fatal("lost a verified file")
+	}
+	f.Done, f.SourceID, f.GID = false, partial, "old"
+	e.checkPartial(it)
+	if f.GID != "" || len(it.Stopping) != 1 {
+		t.Fatal("an old aria2 result could still validate the restored file")
+	}
+	if f.Completed != 0 {
+		t.Fatal("trusted a partial without its control file")
+	}
+	writeFile(t, file+".aria2", "control")
+	f.Completed = 4
+	writeFile(t, file, "x")
+	e.checkPartial(it)
+	if f.Completed != 0 {
+		t.Fatal("trusted progress after truncation")
+	}
+}
+
+func TestTemporaryControlIsReserved(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "film.aria2__temp"), "mine")
+	if prepareFile(dir, "film", false) == nil {
+		t.Fatal("aria2 could overwrite the existing temporary file")
 	}
 }

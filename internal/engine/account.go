@@ -51,44 +51,19 @@ func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
 	e.Debrid = debridlink.New(dl.Base, func() string { return key })
 	e.Debrid.HTTP = dl.HTTP
 	e.account = dl.Base + "/" + e.Config.Get().DebridScope
-	e.mutating = true
+	e.mutating = false // a change still in progress belongs to the previous account
 	e.nextRemoval, e.debridErr = time.Time{}, ""
 	clear(e.rejected)
 	e.quota = rejection{}
 	if err := e.restoreLimits(); err != nil {
 		slog.Error("lecture des délais Debrid-Link impossible", "err", err)
 	}
-	var stop []*Item
 	for _, it := range e.items {
-		if it.Removing != nil {
-			continue
+		if it.Removing == nil {
+			it.resetAccount()
+			e.save(it)
 		}
-		if len(it.Files) > 0 && it.Phase != Done {
-			stop = append(stop, it)
-		}
-		it.resetAccount()
-		e.save(it)
 	}
-	e.mu.Unlock()
-	// An aria2 start already in progress holds diskMu until it has a GID.
-	for _, it := range stop {
-		it.diskMu.Lock()
-		e.mu.Lock()
-		var gids []string
-		for _, f := range it.Files {
-			if f.gid != "" {
-				gids = append(gids, f.gid)
-				f.gid = ""
-			}
-		}
-		e.mu.Unlock()
-		for _, gid := range gids {
-			e.Aria.Remove(e.ctx, gid)
-		}
-		it.diskMu.Unlock()
-	}
-	e.mu.Lock()
-	e.mutating = false
 	e.mu.Unlock()
 	slog.Warn("compte Debrid-Link changé, les torrents de l’ancien compte sont conservés")
 	e.RetryAll()
@@ -109,7 +84,8 @@ func (it *Item) resetAccount() {
 	it.RemoteDoneAt, it.advancedAt, it.noURLSince = time.Time{}, time.Time{}, time.Time{}
 	it.missing, it.Resubmits, it.attempts, it.notice = 0, 0, 0, ""
 	for _, f := range it.Files {
-		f.url, f.ID, f.Percent, f.speed, f.conns = "", "", 0, 0, 0
+		it.stopFile(f)
+		f.url, f.ID, f.Percent = "", "", 0
 		f.next, f.retries = time.Time{}, 0
 	}
 }
