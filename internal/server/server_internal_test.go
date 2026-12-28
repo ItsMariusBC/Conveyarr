@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -127,6 +128,158 @@ func TestExpiredResult(t *testing.T) {
 	s.apiGrab(w, httptest.NewRequest("POST", "/api/grab", strings.NewReader(`{"token":"old"}`)))
 	if w.Code != http.StatusGone {
 		t.Errorf("got %d, want 410", w.Code)
+	}
+}
+
+func appServer(t *testing.T) *Server {
+	t.Helper()
+	root := t.TempDir()
+	db, err := store.Open(filepath.Join(root, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	cfg, err := engine.LoadConfig(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.New(db, cfg, nil, nil, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Server{Engine: e, DB: db}
+}
+
+func TestApplicationSettings(t *testing.T) {
+	s := appServer(t)
+	var client json.RawMessage
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /radarr/api/v3/system/status":
+			fmt.Fprint(w, `{"appName":"Radarr","version":"7.1"}`)
+		case "GET /radarr/api/v3/downloadclient":
+			if client == nil {
+				fmt.Fprint(w, "[]")
+			} else {
+				fmt.Fprintf(w, "[%s]", client)
+			}
+		case "GET /radarr/api/v3/downloadclient/schema":
+			fmt.Fprint(w, `[{"implementation":"QBittorrent","protocol":"torrent","fields":[{"name":"host"},{"name":"port"},{"name":"urlBase"},{"name":"useSsl"},{"name":"username"},{"name":"movieCategory"}]}]`)
+		case "POST /radarr/api/v3/downloadclient", "PUT /radarr/api/v3/downloadclient/8":
+			var c map[string]any
+			json.NewDecoder(r.Body).Decode(&c)
+			c["id"] = 8
+			client, _ = json.Marshal(c)
+			w.Write(client)
+		case "GET /radarr/api/v3/filesystem":
+			path := r.URL.Query().Get("path")
+			if path == s.Engine.Root()+"/" {
+				t.Error("tested root instead of category")
+			}
+			if filepath.Base(path) == "new" {
+				w.WriteHeader(503)
+				return
+			}
+			if filepath.Base(path) == "absent" {
+				fmt.Fprint(w, `{"files":[]}`)
+				return
+			}
+			files, err := os.ReadDir(path)
+			if err != nil {
+				t.Error(err)
+			}
+			var names []map[string]string
+			for _, f := range files {
+				names = append(names, map[string]string{"name": f.Name()})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"files": names})
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer app.Close()
+	call := func(handler http.HandlerFunc, id, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		req.SetPathValue("id", id)
+		resp := httptest.NewRecorder()
+		handler(resp, req)
+		if resp.Code != want {
+			t.Fatalf("got %d %s, want %d", resp.Code, resp.Body, want)
+		}
+		return resp.Body.String()
+	}
+	save := func(id, category, base string, want int) {
+		t.Helper()
+		call(s.apiSaveArr, id, fmt.Sprintf(`{"id":%q,"kind":"radarr","name":"Radarr","url":%q,"apiKey":"test","category":%q}`, id, app.URL+base, category), want)
+	}
+	occupied := filepath.Join(s.Engine.Root(), "movies")
+	if err := os.WriteFile(occupied, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	save("", "movies", "/radarr/", 200)
+	id := s.Engine.Config.Get().Arrs[0].ID
+	save("", "movies2", "/radarr", 400)
+	status := func(connected bool) {
+		t.Helper()
+		got := call(s.apiArrStatus, id, "", 200)
+		if !strings.Contains(got, fmt.Sprintf(`"connected":%v`, connected)) || !strings.Contains(got, `"configured":true`) {
+			t.Errorf("status: %s", got)
+		}
+	}
+	conn := `{"publicURL":"https://[2001:db8::1]:9443/base"}`
+	got := call(s.apiArrConnect, id, conn, 200)
+	folder := s.Engine.CategoryPath("movies")
+	if folder == occupied || !strings.Contains(got, `"sharedFolder":true`) || !strings.Contains(got, folder) {
+		t.Errorf("category %q: %s", folder, got)
+	}
+	status(true)
+	save(id, "new", "/radarr", 200)
+	status(false)
+	got = call(s.apiArrConnect, id, conn, 200)
+	if strings.Contains(got, "sharedFolder") || !strings.Contains(got, "folderError") {
+		t.Errorf("unavailable: %s", got)
+	}
+	status(true)
+	save(id, "absent", "/radarr", 200)
+	got = call(s.apiArrConnect, id, conn, 200)
+	if !strings.Contains(got, `"sharedFolder":false`) || strings.Contains(got, "folderError") {
+		t.Errorf("absent: %s", got)
+	}
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(folder, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	save(id, "movies", "/radarr", 400)
+	if s.Engine.Config.Get().Arrs[0].Category != "absent" {
+		t.Error("saved unusable category")
+	}
+	if !strings.Contains(string(client), "[2001:db8::1]") || s.Engine.Config.Get().Arrs[0].ClientID != 8 {
+		t.Errorf("client: %s", client)
+	}
+	if err := s.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got = call(s.apiArrConnect, id, `{"publicURL":"http://changed"}`, 500)
+	if !strings.Contains(got, "client enregistré") || !strings.Contains(got, "sauvegarde impossible") {
+		t.Errorf("local save failed: %s", got)
+	}
+}
+
+func TestAppURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"HTTP://Radarr:80/base/":                  "http://radarr/base",
+		"https://[2001:DB8::1]:443/base/../other": "https://[2001:db8::1]/other",
+		"https://server:8080/Base/":               "https://server:8080/Base",
+		"radarr:7878":                             "http://radarr:7878",
+		"radarr:7878?test=1":                      "",
+	} {
+		if got := appURL(raw); got != want {
+			t.Errorf("%s: got %q", raw, got)
+		}
 	}
 }
 

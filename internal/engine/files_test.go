@@ -867,12 +867,12 @@ func TestMissingFilesAfterRestart(t *testing.T) {
 			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/queue"):
-					w.Write([]byte(`{"records":[]}`))
+					w.Write([]byte(`{"totalRecords":0,"records":[]}`))
 				case strings.HasSuffix(r.URL.Path, "/history") && tc.history:
-					fmt.Fprintf(w, `{"records":[{"eventType":"downloadFolderImported","downloadId":%q,"date":%q}]}`,
-						strings.Repeat("A", 40), time.Now().Add(time.Hour).Format(time.RFC3339))
+					fmt.Fprintf(w, `{"totalRecords":2,"records":[{"id":1,"episodeId":7,"eventType":"grabbed","downloadId":%[1]q,"date":%[2]q},{"id":2,"episodeId":7,"eventType":"downloadFolderImported","downloadId":%[1]q,"date":%[3]q}]}`,
+						strings.Repeat("A", 40), time.Now().Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339))
 				case strings.HasSuffix(r.URL.Path, "/history"):
-					w.Write([]byte(`{"records":[]}`))
+					w.Write([]byte(`{"totalRecords":0,"records":[]}`))
 				default:
 					w.Write([]byte(`{}`))
 				}

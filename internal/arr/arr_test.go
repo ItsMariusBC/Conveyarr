@@ -82,14 +82,18 @@ func TestConnectCreatesTheClient(t *testing.T) {
 		"GET /base/api/v3/downloadclient": body(`[{"id":1,"name":"qBittorrent","enable":true,"protocol":"torrent"},
 			{"id":2,"name":"SABnzbd","enable":true,"protocol":"usenet"},{"id":3,"name":"Old","enable":false,"protocol":"torrent"}]`),
 		"GET /base/api/v3/downloadclient/schema": body(schema),
-		"POST /base/api/v3/downloadclient":       func(_ http.ResponseWriter, r *http.Request) { json.NewDecoder(r.Body).Decode(&got) },
+		"POST /base/api/v3/downloadclient": func(w http.ResponseWriter, r *http.Request) {
+			json.NewDecoder(r.Body).Decode(&got)
+			got["id"] = 8
+			json.NewEncoder(w).Encode(got)
+		},
 	})
-	others, err := i.Connect(context.Background(), Endpoint{URL: "https://box.lan/conveyarr", Username: "u", Password: "p"})
+	result, err := i.Connect(context.Background(), Endpoint{URL: "https://box.lan/conveyarr", Username: "u", Password: "p"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(others, []string{"qBittorrent"}) {
-		t.Errorf("other torrent clients: %v", others)
+	if result.ID != 8 || !slices.Equal(result.Others, []string{"qBittorrent"}) {
+		t.Errorf("other torrent clients: %v", result.Others)
 	}
 	f := fields(got)
 	want := map[string]any{"host": "box.lan", "port": 443.0, "useSsl": true, "urlBase": "conveyarr", "username": "u", "password": "p", "movieCategory": "films", "sequentialOrder": false}
@@ -109,8 +113,8 @@ func TestConnectUpdatesTheClient(t *testing.T) {
 	var got map[string]any
 	calls := 0
 	i := serve(t, Sonarr, map[string]http.HandlerFunc{
-		"GET /base/api/v3/downloadclient": body(`[{"id":7,"name":"Conveyarr","enable":false,"protocol":"torrent","priority":4,"removeCompletedDownloads":false,
-			"fields":[{"name":"host","value":"old"},{"name":"tvCategory","value":"old"},{"name":"tvImportedCategory","value":"mine"}]}]`),
+		"GET /base/api/v3/downloadclient": body(`[{"id":7,"name":"Conveyarr","implementation":"QBittorrent","enable":false,"protocol":"torrent","priority":4,"removeCompletedDownloads":false,
+			"fields":[{"name":"host","value":"old"},{"name":"port"},{"name":"useSsl"},{"name":"username"},{"name":"tvCategory","value":"old"},{"name":"tvImportedCategory","value":"mine"}]}]`),
 		"PUT /base/api/v3/downloadclient/7": func(w http.ResponseWriter, r *http.Request) {
 			if calls++; r.URL.Query().Get("forceSave") != "true" {
 				w.WriteHeader(http.StatusBadRequest)
@@ -118,11 +122,13 @@ func TestConnectUpdatesTheClient(t *testing.T) {
 				return
 			}
 			json.NewDecoder(r.Body).Decode(&got)
+			json.NewEncoder(w).Encode(got)
 		},
 	})
-	others, err := i.Connect(context.Background(), Endpoint{URL: "http://conveyarr:8585"})
-	if err != nil || others == nil || len(others) != 0 || calls != 2 {
-		t.Fatalf("others %v, %d calls, %v", others, calls, err)
+	i.ClientID = 7
+	result, err := i.Connect(context.Background(), Endpoint{URL: "http://conveyarr:8585"}, "")
+	if err != nil || result.ID != 7 || result.Warning != "attention" || result.Others == nil || len(result.Others) != 0 || calls != 2 {
+		t.Fatalf("others %v, %d calls, %v", result.Others, calls, err)
 	}
 	f := fields(got)
 	if got["priority"] != 4.0 || got["removeCompletedDownloads"] != false || f["tvImportedCategory"] != "mine" {
@@ -145,12 +151,12 @@ func TestConnectReportsARefusal(t *testing.T) {
 			fmt.Fprint(w, `[{"propertyName":"Host","errorMessage":"Unable to connect","severity":"error"}]`)
 		},
 	})
-	_, err := i.Connect(context.Background(), Endpoint{URL: "http://nowhere:1", Password: "s3cret"})
+	_, err := i.Connect(context.Background(), Endpoint{URL: "http://nowhere:1", Password: "s3cret"}, "")
 	if err == nil || !strings.Contains(err.Error(), "Unable to connect") || strings.Contains(err.Error(), "s3cret") {
 		t.Errorf("got %v", err)
 	}
 	for _, bad := range []string{"", "conveyarr:8585", "ftp://x", "http://"} {
-		if _, err := i.Connect(context.Background(), Endpoint{URL: bad}); err == nil {
+		if _, err := i.Connect(context.Background(), Endpoint{URL: bad}, ""); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
@@ -182,25 +188,36 @@ func TestQueue(t *testing.T) {
 func TestImportedIgnoresOlderDownloads(t *testing.T) {
 	now := time.Now()
 	event := func(kind string, at time.Time) string {
-		return fmt.Sprintf(`{"eventType":%q,"date":%q}`, kind, at.UTC().Format(time.RFC3339))
+		return fmt.Sprintf(`{"id":%d,"downloadId":"ABCD","eventType":%q,"date":%q}`, len(kind), kind, at.UTC().Format(time.RFC3339))
 	}
 	for _, c := range []struct {
 		records string
 		want    bool
 	}{
 		{event("grabbed", now), false},
-		{event("downloadFolderImported", now.Add(-48*time.Hour)), false},
+		{event("downloadFolderImported", now.Add(-time.Hour-2*time.Minute)), false},
+		{event("downloadFolderImported", now.Add(-time.Minute)) + "," + event("grabbed", now), false},
 		{event("grabbed", now) + "," + event("downloadFolderImported", now), true},
 	} {
 		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/history": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("downloadId") != "ABCD" {
 				t.Error("the applications store the hash in upper case")
 			}
-			fmt.Fprintf(w, `{"records":[%s]}`, c.records)
+			fmt.Fprintf(w, `{"totalRecords":%d,"records":[%s]}`, strings.Count(c.records, "eventType"), c.records)
 		}})
 		if got, err := i.Imported(context.Background(), "abcd", now.Add(-time.Hour)); err != nil || got != c.want {
 			t.Errorf("%s: got %v, %v", c.records, got, err)
 		}
+	}
+}
+
+func TestUnexpectedAcknowledgement(t *testing.T) {
+	i := serve(t, Radarr, map[string]http.HandlerFunc{
+		"DELETE /base/api/v3/queue/1": body("<html>sign in</html>"),
+		"POST /base/api/v3/command":   body("<html>sign in</html>"),
+	})
+	if i.Blocklist(t.Context(), 1) == nil || i.Refresh(t.Context()) == nil {
+		t.Error("accepted a web page as confirmation")
 	}
 }
 
@@ -229,5 +246,158 @@ func TestUnreachableDoesNotLeakTheKey(t *testing.T) {
 	i := Instance{Kind: Radarr, Name: "Radarr", URL: "http://127.0.0.1:1", APIKey: key}
 	if _, err := i.Test(context.Background()); err == nil || strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "injoignable") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestQueuePack(t *testing.T) {
+	i := serve(t, Sonarr, map[string]http.HandlerFunc{"GET /base/api/v3/queue": body(`{"totalRecords":3,"records":[
+		{"id":1,"downloadId":"AA","trackedDownloadState":"imported"},
+		{"id":2,"downloadId":"AA","trackedDownloadState":"importBlocked","statusMessages":[{"title":"Missing episode","messages":[]}]},
+		{"id":3,"downloadId":"AA","trackedDownloadState":"importBlocked","statusMessages":[{"title":"Missing episode"},{"title":"E03.mkv","messages":["Unsupported"]}]}
+	]}`)})
+	q, err := i.Queue(t.Context())
+	if err != nil || q["aa"].State != "importBlocked" || !slices.Equal(q["aa"].Reasons(), []string{"Missing episode", "E03.mkv : Unsupported"}) {
+		t.Fatalf("got %+v, %v", q, err)
+	}
+}
+
+func TestQueuePages(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		i := serve(t, Sonarr, map[string]http.HandlerFunc{"GET /base/api/v3/queue": func(w http.ResponseWriter, r *http.Request) {
+			n := r.URL.Query().Get("page")
+			if broken && n == "2" {
+				fmt.Fprint(w, `{"totalRecords":21,"records":[]}`)
+				return
+			}
+			fmt.Fprintf(w, `{"page":%s,"pageSize":1,"totalRecords":21,"records":[{"id":%s,"downloadId":%q}]}`, n, n, n)
+		}})
+		q, err := i.Queue(t.Context())
+		if broken != (err != nil) || !broken && q["21"].ID != 21 {
+			t.Errorf("broken=%v: got %d entries, %v", broken, len(q), err)
+		}
+	}
+}
+
+func TestSeasonHistory(t *testing.T) {
+	done := time.Unix(1000000, 0).UTC()
+	for _, tc := range []struct {
+		name, last string
+		want       bool
+	}{
+		{"missing episode", "grabbed", false},
+		{"complete", "downloadFolderImported", true},
+		{"failed", "downloadFailed", false},
+		{"missing page", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := serve(t, Sonarr, map[string]http.HandlerFunc{"GET /base/api/v3/history": func(w http.ResponseWriter, r *http.Request) {
+				page := r.URL.Query().Get("page")
+				var events []string
+				event := func(id, episode int, kind string, offset time.Duration) {
+					events = append(events, fmt.Sprintf(`{"id":%d,"episodeId":%d,"downloadId":"ABC","eventType":%q,"date":%q}`, id, episode, kind, done.Add(offset).Format(time.RFC3339)))
+				}
+				if page == "1" {
+					event(5, 1, "downloadFolderImported", time.Hour)
+					event(3, 2, tc.last, 2*time.Hour)
+				} else if page == "2" {
+					event(4, 2, "downloadFolderImported", -time.Second)
+					event(2, 1, "grabbed", -time.Minute)
+				} else if tc.last != "" {
+					event(1, 2, "grabbed", -time.Minute)
+				}
+				fmt.Fprintf(w, `{"page":%s,"pageSize":2,"totalRecords":5,"records":[%s]}`, page, strings.Join(events, ","))
+			}})
+			got, err := i.Imported(t.Context(), "abc", done.Add(-5*time.Minute))
+			if got != tc.want || tc.want && err != nil || tc.last == "" && err == nil {
+				t.Errorf("got %v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestConnectLeavesNamesakesAlone(t *testing.T) {
+	for _, kind := range []string{Radarr, Sonarr, Prowlarr} {
+		for _, impl := range []string{"Transmission", "QBittorrent"} {
+			t.Run(kind+"/"+impl, func(t *testing.T) {
+				path := "/base/api/v3/downloadclient"
+				if kind == Prowlarr {
+					path = "/base/api/v1/downloadclient"
+				}
+				i := serve(t, kind, map[string]http.HandlerFunc{
+					"GET " + path: body(fmt.Sprintf(`[{"id":7,"name":"Conveyarr","implementation":%q,"enable":true,"protocol":"torrent","fields":[{"name":"host","value":"other"}]}]`, impl)),
+				})
+				if _, err := i.Connect(t.Context(), Endpoint{URL: "http://conveyarr:8585"}, ""); err == nil || !strings.Contains(err.Error(), "enomme") {
+					t.Errorf("namesake: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestConnectionNeedsProof(t *testing.T) {
+	for _, reply := range []string{`{}`, `{"appName":"Radarr","version":"?"}`} {
+		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/system/status": body(reply)})
+		if _, err := i.Test(t.Context()); err == nil {
+			t.Errorf("accepted status %s", reply)
+		}
+	}
+	for _, reply := range []string{`<html>`, `{}`, `{"id":42,"implementation":"QBittorrent","name":"Conveyarr","enable":true,"protocol":"torrent","fields":[]}`} {
+		i := serve(t, Radarr, map[string]http.HandlerFunc{
+			"GET /base/api/v3/downloadclient":        body(`[]`),
+			"GET /base/api/v3/downloadclient/schema": body(schema),
+			"POST /base/api/v3/downloadclient":       body(reply),
+		})
+		if _, err := i.Connect(t.Context(), Endpoint{URL: "http://conveyarr:8585"}, ""); err == nil {
+			t.Errorf("accepted write %s", reply)
+		}
+	}
+}
+
+func TestClientStatus(t *testing.T) {
+	ep := Endpoint{URL: "https://[2001:db8::1]:9443/base", Username: "conveyarr"}
+	client := `[{"id":7,"name":"Conveyarr","implementation":"QBittorrent","enable":true,"protocol":"torrent","fields":[
+		{"name":"host","value":"[2001:db8::1]"},{"name":"port","value":9443},{"name":"urlBase","value":"/base"},
+		{"name":"useSsl","value":true},{"name":"username","value":"conveyarr"},{"name":"movieCategory","value":"films"}]}]`
+	for _, change := range []string{"", "films", "[2001:db8::1]", "9443", "/base", "useSsl", "enable"} {
+		value := client
+		if change != "" {
+			value = strings.Replace(client, change, "0", 1)
+		}
+		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/downloadclient": body(value)})
+		i.ClientID = 7
+		name, connected, err := i.ClientStatus(t.Context(), ep)
+		if err != nil || name != "Conveyarr" || connected != (change == "") {
+			t.Errorf("%s: client %q, connected %v, err %v", change, name, connected, err)
+		}
+	}
+}
+
+func TestSeesFileRequiresListing(t *testing.T) {
+	i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/filesystem": body(`{}`)})
+	if found, err := i.SeesFile(t.Context(), "/movies", "file"); found || err == nil {
+		t.Errorf("invalid listing: %v, %v", found, err)
+	}
+}
+
+func TestOwnClient(t *testing.T) {
+	const at = `{"id":%d,"name":%q,"implementation":"QBittorrent","enable":true,"protocol":"torrent","fields":[
+		{"name":"host","value":%q},{"name":"port","value":8585},{"name":"useSsl","value":false},{"name":"movieCategory","value":"films"}]}`
+	ep := Endpoint{URL: "http://conveyarr:8585", Username: "conveyarr"}
+	for name, c := range map[string]struct {
+		clients, want string
+		refused       bool
+	}{
+		"renamed":                  {fmt.Sprintf(at, 7, "Debrid", "conveyarr"), "Debrid", false},
+		"after a new installation": {fmt.Sprintf(at, 9, "Conveyarr", "conveyarr"), "Conveyarr", false},
+		"reused ID":                {fmt.Sprintf(at, 7, "Seedbox", "elsewhere"), "", false},
+		"namesake":                 {fmt.Sprintf(at, 9, "Conveyarr", "elsewhere"), "", true},
+		"renamed and namesake":     {fmt.Sprintf(at, 7, "Debrid", "conveyarr") + "," + fmt.Sprintf(at, 9, "conveyarr", "elsewhere"), "", true},
+	} {
+		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/downloadclient": body("[" + c.clients + "]")})
+		i.ClientID = 7
+		got, connected, err := i.ClientStatus(t.Context(), ep)
+		if got != c.want || connected != (c.want != "") || (err != nil) != c.refused {
+			t.Errorf("%s: client %q, connected %v, %v", name, got, connected, err)
+		}
 	}
 }

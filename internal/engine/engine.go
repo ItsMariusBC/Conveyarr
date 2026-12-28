@@ -125,6 +125,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			return nil, err
 		}
 	}
+	set := cfg.Get()
 	err := db.EachItem(func(hash string, raw []byte) error {
 		it := &Item{}
 		if err := json.Unmarshal(raw, it); err != nil {
@@ -134,6 +135,9 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 		if h, err := torrent.NormalizeHash(hash); err != nil || h != hash || it.Hash != hash || !it.validPaths() {
 			slog.Error("transfert invalide, ignoré", "empreinte", hash)
 			return nil
+		}
+		if inst, ok := it.importer(set); ok {
+			it.AppID = inst.ID
 		}
 		e.restoreFiles(it)
 		e.items[hash] = it
@@ -268,6 +272,11 @@ func (e *Engine) cleanOrphans() {
 func (e *Engine) save(it *Item) error {
 	if e.items[it.Hash] != it {
 		return ErrNotFound
+	}
+	if it.AppID == "" {
+		if inst, ok := e.Config.Get().InstanceFor(it.Category); ok {
+			it.AppID = inst.ID
+		}
 	}
 	err := e.db.PutItem(it.Hash, it)
 	if err != nil {
@@ -437,17 +446,23 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 // A manual download can be picked up by an application, but a second
 // application must never take it away from the first.
 func (e *Engine) duplicate(it *Item, r AddRequest) error {
-	category, manual, imported, reported := it.Category, it.Manual, it.Imported, it.Reported
+	category, manual, imported, reported, app := it.Category, it.Manual, it.Imported, it.Reported, it.AppID
 	again, paused, kind, msg, files := it.Phase == Failed, it.Paused, it.ErrorKind, it.Error, it.Files
 	if r.Category != it.Category {
-		_, tracked := e.Config.Get().InstanceFor(it.Category)
-		if it.Category != "" && (!it.Manual || tracked) {
+		set := e.Config.Get()
+		owner, tracked := it.importer(set)
+		next, _ := set.InstanceFor(r.Category)
+		// Its own application may ask for it again after changing the category.
+		if it.Category != "" && (!it.Manual || tracked) && !(tracked && owner == next) {
 			return &RejectError{Msg: fmt.Sprintf("ce torrent est déjà suivi dans la catégorie « %s »", it.Category)}
 		}
 		if err := e.addCategory(r.Category); err != nil {
 			return err
 		}
-		it.Category, it.Manual, it.Imported, it.Reported = r.Category, !r.Automatic, false, false
+		if !tracked || owner != next {
+			it.Manual, it.Imported, it.Reported, it.AppID = !r.Automatic, false, false, ""
+		}
+		it.Category = r.Category
 		it.arrState, it.arrReasons, it.arrCheckedAt = "", nil, time.Time{}
 	} else if !again {
 		return nil
@@ -460,7 +475,7 @@ func (e *Engine) duplicate(it *Item, r AddRequest) error {
 		if again {
 			it.setFailed(kind, msg)
 		}
-		it.Category, it.Manual, it.Imported, it.Reported, it.Paused, it.Files = category, manual, imported, reported, paused, files
+		it.Category, it.Manual, it.Imported, it.Reported, it.AppID, it.Paused, it.Files = category, manual, imported, reported, app, paused, files
 		return err
 	}
 	if again {

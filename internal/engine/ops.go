@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
@@ -58,6 +59,9 @@ func (e *Engine) change(hash string, fn func(*Item)) error {
 	it := e.items[strings.ToLower(hash)]
 	if it == nil {
 		return ErrNotFound
+	}
+	if e.deleting[it.Hash] {
+		return errors.New("signalement en cours, réessaie dans un instant")
 	}
 	if it.Removing != nil {
 		return errors.New("suppression à reprendre")
@@ -115,6 +119,8 @@ func retry(it *Item) {
 	if it.Phase != Failed {
 		return
 	}
+	it.RetriedAt = time.Now()
+	it.arrCheckedAt, it.arrState, it.arrReasons, it.arrError = time.Time{}, "", nil, ""
 	replan := it.ErrorKind == FailNoFiles
 	local := it.ErrorKind == FailLocal && it.RemoteID != ""
 	it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
@@ -347,6 +353,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 		e.mu.Unlock()
 		return errors.New("suppression en attente du démarrage d’aria2")
 	}
+	reporting := e.deleting[hash] // reportBad keeps the reservation until the application replies
 	e.deleting[hash] = true
 	delete(e.items, hash)
 	active := slices.Clone(it.Stopping)
@@ -368,7 +375,9 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	delete(e.deleting, hash)
+	if !reporting {
+		delete(e.deleting, hash)
+	}
 	queue := e.removals
 	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID }) {
 		queue = append(queue, r)
@@ -387,11 +396,15 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	kick(e.kickRemote)
 	slog.Info("retiré de la file", "nom", it.Name)
 
-	if inst, ok := set.InstanceFor(it.Category); ok && done && rec.Result == "removed" {
+	if inst, ok := it.importer(set); ok && done && rec.Result == "removed" {
 		e.wg.Go(func() {
 			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 			defer cancel()
-			if ok, err := inst.Imported(ctx, hash, it.AddedAt); err == nil && ok {
+			queue, err := inst.Queue(ctx)
+			if err != nil {
+				return
+			}
+			if ok, err := checkImport(ctx, inst, hash, it.AddedAt, queue, true); err == nil && ok {
 				rec.Result = "imported"
 				if err := e.db.UpdateHistory(seq, rec); err != nil {
 					slog.Error("historique non mis à jour", "err", err)
@@ -436,96 +449,225 @@ func (e *Engine) Status() Status {
 	return Status{DebridError: e.debridErr, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
 }
 
-// arrTick tells Radarr/Sonarr about finished and failed downloads, and follows
-// the imports.
+// AppFolder prepares the actual destination, including any disambiguating suffix.
+func (e *Engine) AppFolder(category string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.addCategory(category); err != nil {
+		return "", err
+	}
+	return e.categoryPath(category), nil
+}
+
+// The application may change the category just before removing the download.
+func (it *Item) importer(set Settings) (arr.Instance, bool) {
+	for _, inst := range set.Arrs {
+		if inst.ID == it.AppID && inst.Imports() {
+			return inst, true
+		}
+	}
+	return set.InstanceFor(it.Category) // removed, then maybe added again
+}
+
+type arrJob struct {
+	it                   *Item
+	category, failure    string
+	added, done, checked time.Time
+}
+
+// A retry can already have failed again while we were reading the queue.
+func (e *Engine) current(j arrJob, inst arr.Instance, set Settings) bool {
+	it := j.it
+	owner, ok := it.importer(set)
+	if !ok || owner != inst || e.items[it.Hash] != it || it.Removing != nil || it.Category != j.category || it.attemptStart() != j.added {
+		return false
+	}
+	if j.failure != "" {
+		return it.Phase == Failed && it.ErrorKind == j.failure && !it.Reported && set.AutoBlocklist && it.Category == inst.Category
+	}
+	return it.Phase == Done && it.DoneAt == j.done && !it.Imported
+}
+
+// arrTick follows applications independently. No network calls under e.mu.
 func (e *Engine) arrTick() {
 	set := e.Config.Get()
-	type job struct {
-		it          *Item
-		hash        string
-		done, fresh bool
-	}
-	jobs := map[string][]job{}
-	insts := map[string]arr.Instance{}
+	jobs := map[arr.Instance][]arrJob{}
 	e.mu.Lock()
 	for _, it := range e.items {
-		inst, ok := set.InstanceFor(it.Category)
-		if !ok {
+		inst, ok := it.importer(set)
+		if !ok || it.Removing != nil {
 			continue
 		}
 		bad := it.Phase == Failed && badRelease(it.ErrorKind) && set.AutoBlocklist && !it.Reported
-		if (it.Phase == Done && !it.Imported) || bad {
-			insts[inst.ID] = inst
-			jobs[inst.ID] = append(jobs[inst.ID], job{it, it.Hash, it.Phase == Done, it.arrCheckedAt.IsZero()})
-			it.arrCheckedAt = time.Now()
+		if bad && time.Since(it.arrCheckedAt) < time.Minute {
+			continue
+		}
+		if bad || it.Phase == Done && !it.Imported {
+			jobs[inst] = append(jobs[inst], arrJob{it, it.Category, it.ErrorKind, it.attemptStart(), it.DoneAt, it.arrCheckedAt})
 		}
 	}
 	e.mu.Unlock()
-
-	for id, inst := range insts {
-		ctx, cancel := context.WithTimeout(e.ctx, 60*time.Second)
-		if slices.ContainsFunc(jobs[id], func(j job) bool { return j.fresh }) {
-			_ = inst.Refresh(ctx) // an unreachable application is reported below
-		}
-		queue, err := inst.Queue(ctx)
-		if err != nil {
-			if !e.arrDown[id] {
-				slog.Warn("application injoignable, les imports attendent", "app", inst.Name, "err", err)
-			}
-			e.arrDown[id] = true
-			cancel()
-			continue
-		}
-		if e.arrDown[id] {
-			delete(e.arrDown, id)
-			slog.Info("application de nouveau joignable", "app", inst.Name)
-		}
-		for _, j := range jobs[id] {
-			q, queued := queue[j.hash]
-			if j.done {
-				imported := false
-				var unknown error
-				if !queued {
-					imported, unknown = inst.Imported(ctx, j.hash, j.it.AddedAt)
-				}
-				e.mu.Lock()
-				j.it.arrState, j.it.arrReasons = q.State, q.Reasons()
-				if imported || q.State == "imported" {
-					j.it.Imported, j.it.arrState = true, "imported"
-					e.releaseRemote(j.it, set) // the application may keep the download
-					slog.Info("importé", "nom", j.it.Name, "app", inst.Name)
-				} else if j.it.lost && unknown == nil && q.State != "importing" {
-					if j.it.lost = !j.it.present(); j.it.lost {
-						e.filesLost(j.it)
-					}
-				}
-				e.save(j.it)
-				e.mu.Unlock()
-				continue
-			}
-			e.reportBad(ctx, inst, j.it, q, queued)
-		}
-		cancel()
+	var wg sync.WaitGroup
+	for inst, list := range jobs {
+		wg.Go(func() { e.checkApp(inst, list, set) })
 	}
+	wg.Wait()
 }
 
-// reportBad blocklists a release that cannot work. qBittorrent's API has no
-// state that makes Radarr/Sonarr do it by themselves.
-func (e *Engine) reportBad(ctx context.Context, inst arr.Instance, it *Item, q arr.QueueItem, queued bool) {
-	if queued {
-		if err := inst.Blocklist(ctx, q.ID); err != nil {
-			slog.Warn("mise en liste noire impossible", "nom", it.Name, "app", inst.Name, "err", err)
-			queued = false
-		} else {
-			slog.Info("release mise en liste noire, nouvelle recherche lancée", "nom", it.Name, "app", inst.Name)
+func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+	var refreshErr error
+	if slices.ContainsFunc(jobs, func(j arrJob) bool { return j.checked.IsZero() }) {
+		if refreshErr = inst.Refresh(ctx); refreshErr != nil {
+			slog.Warn("actualisation de la file impossible", "app", inst.Name, "err", refreshErr)
 		}
 	}
+	queue, err := inst.Queue(ctx)
+	e.mu.Lock()
+	if err != nil {
+		if !e.arrDown[inst.ID] {
+			slog.Warn("file inaccessible, les imports attendent", "app", inst.Name, "err", err)
+		}
+		e.arrDown[inst.ID] = true
+		current := e.Config.Get()
+		for _, j := range jobs {
+			if e.current(j, inst, current) {
+				j.it.arrError = "File de " + inst.Name + " inaccessible. Nouvel essai automatique."
+			}
+		}
+		e.mu.Unlock()
+		return
+	}
+	if e.arrDown[inst.ID] {
+		delete(e.arrDown, inst.ID)
+		slog.Info("application de nouveau joignable", "app", inst.Name)
+	}
+	e.mu.Unlock()
+
+	// Reports take priority over history, with a separate time budget.
+	var imports []arrJob
+	var checked, connected bool
+	var client string
+	for _, j := range jobs {
+		if j.failure == "" {
+			imports = append(imports, j)
+			continue
+		}
+		q := queue[j.it.Hash]
+		if !checked && q.ID > 0 {
+			client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+			if err != nil {
+				slog.Warn("client impossible à vérifier", "app", inst.Name, "err", err)
+			}
+			checked = true
+		}
+		e.reportBad(inst, j, q, connected && q.Reportable(client, j.it.AddedAt), set.PublicURL)
+	}
+	if len(imports) == 0 {
+		return
+	}
+
+	// Start with the items that have waited longest if history is slow.
+	slices.SortFunc(imports, func(a, b arrJob) int { return a.checked.Compare(b.checked) })
+	history, stop := context.WithTimeout(e.ctx, 20*time.Second)
+	defer stop()
+	var wg sync.WaitGroup
+	for part := range min(2, len(imports)) {
+		wg.Go(func() {
+			for n := part; n < len(imports) && history.Err() == nil; n += 2 {
+				j := imports[n]
+				q, queued := queue[j.it.Hash]
+				imported, err := checkImport(history, inst, j.it.Hash, j.it.AddedAt, queue, false)
+				if refreshErr != nil && !queued && !imported && err == nil {
+					err = refreshErr
+				}
+				e.updateImport(inst, j, q, imported, err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func checkImport(ctx context.Context, inst arr.Instance, hash string, added time.Time, queue map[string]arr.QueueItem, removed bool) (bool, error) {
+	// During a removal callback the queue can still show the import in progress.
+	if q, queued := queue[hash]; queued && (!removed || q.State == "importBlocked" || q.State == "imported") {
+		return q.State == "imported" && q.Fresh(added), nil
+	}
+	return inst.Imported(ctx, hash, added)
+}
+
+func (e *Engine) updateImport(inst arr.Instance, j arrJob, q arr.QueueItem, imported bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if it.attempts++; queued || it.attempts >= 10 {
-		it.Reported = true
-		e.save(it)
+	set := e.Config.Get()
+	if !e.current(j, inst, set) {
+		return
+	}
+	it := j.it
+	it.arrCheckedAt = time.Now()
+	if err != nil {
+		it.arrError = "Import impossible à vérifier dans " + inst.Name + ". Nouvel essai automatique."
+		if errors.Is(err, arr.ErrPartial) {
+			it.arrError = err.Error()
+		}
+		return
+	}
+	it.arrError = ""
+	it.arrState, it.arrReasons = q.State, q.Reasons()
+	if imported {
+		it.Imported, it.arrState = true, "imported"
+		e.releaseRemote(it, set)
+		slog.Info("importé", "nom", it.Name, "app", inst.Name)
+	} else if it.lost && q.State != "importing" && q.State != "importBlocked" {
+		if it.lost = !it.present(); it.lost {
+			e.filesLost(it)
+		}
 	} else {
-		it.arrCheckedAt = time.Time{} // refresh again next time
+		return
+	}
+	e.save(it)
+}
+
+// The application calls back into Delete. Reserve the hash against retries
+// and additions, without holding the engine lock during the request.
+func (e *Engine) reportBad(inst arr.Instance, j arrJob, q arr.QueueItem, ours bool, publicURL string) {
+	e.mu.Lock()
+	it := j.it
+	set := e.Config.Get()
+	if !e.current(j, inst, set) || e.deleting[it.Hash] || set.PublicURL != publicURL {
+		e.mu.Unlock()
+		return
+	}
+	it.arrCheckedAt = time.Now()
+	if !ours || q.State != "" && q.State != "downloading" {
+		if j.checked.IsZero() {
+			slog.Info("échec non signalé, ce téléchargement n’est pas suivi par le client de Conveyarr", "app", inst.Name, "nom", it.Name)
+		}
+		e.mu.Unlock()
+		return
+	}
+	e.deleting[it.Hash] = true
+	e.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+	err := inst.Blocklist(ctx, q.ID)
+	it.diskMu.Lock() // wait for any concurrent Delete to finish
+	defer it.diskMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.deleting, it.Hash)
+	if err != nil {
+		slog.Warn("mise en liste noire impossible, nouvel essai prévu", "nom", it.Name, "app", inst.Name, "err", err)
+		return
+	}
+	slog.Info("demande de mise en liste noire transmise", "nom", it.Name, "app", inst.Name)
+	if !e.current(j, inst, e.Config.Get()) {
+		return
+	}
+	it.Reported = true
+	if e.save(it) != nil {
+		it.Reported = false
 	}
 }

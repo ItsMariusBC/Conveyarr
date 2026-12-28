@@ -79,6 +79,9 @@ type Item struct {
 	Priority int64     `json:"priority"` // lower goes first
 	AddedAt  time.Time `json:"addedAt"`
 
+	AppID     string    `json:"appId,omitempty"`
+	RetriedAt time.Time `json:"retriedAt,omitzero"`
+
 	RemoteID      string    `json:"remoteId,omitempty"`
 	Owned         bool      `json:"owned,omitempty"`  // Conveyarr added it to the seedbox
 	Cached        bool      `json:"cached,omitempty"` // Debrid-Link already had it
@@ -115,7 +118,7 @@ type Item struct {
 	advancedAt   time.Time // last remote progress
 	missing      int
 	resubmits    int
-	attempts     int       // failed submissions, then failed reports
+	attempts     int       // failed submissions
 	noURLSince   time.Time // finished on Debrid-Link, but without a link
 	nextTry      time.Time
 	adding       chan struct{} // closed when the first Add has its answer
@@ -124,6 +127,14 @@ type Item struct {
 	arrState     string
 	arrReasons   []string
 	arrCheckedAt time.Time
+	arrError     string
+}
+
+func (it *Item) attemptStart() time.Time {
+	if !it.RetriedAt.IsZero() {
+		return it.RetriedAt
+	}
+	return it.AddedAt
 }
 
 func (it *Item) stopFile(f *File) {
@@ -204,6 +215,7 @@ type View struct {
 	ErrorKind     string     `json:"errorKind"`
 	Notice        string     `json:"notice"`
 	Imported      bool       `json:"imported"`
+	AppID         string     `json:"appId,omitempty"`
 	ArrState      string     `json:"arrState"`
 	ArrReasons    []string   `json:"arrReasons"`
 	SavePath      string     `json:"savePath"`
@@ -231,8 +243,12 @@ func (e *Engine) view(it *Item) View {
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
-		ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
+		AppID: it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
 		AddedAt: it.AddedAt.Unix(), ETA: -1, Files: make([]FileView, 0, len(it.Files)),
+	}
+	if it.arrError != "" {
+		v.ArrState = "unknown"
+		v.ArrReasons = append([]string{it.arrError}, v.ArrReasons...)
 	}
 	if !it.DoneAt.IsZero() {
 		v.DoneAt = it.DoneAt.Unix()

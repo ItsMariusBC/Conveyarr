@@ -13,6 +13,7 @@ interface Stage {
 
 const importText: Record<string, string> = {
   importPending: "en attente d'import",
+  unknown: 'import à vérifier',
   importBlocked: 'import bloqué',
   importing: 'import en cours',
   imported: 'importé',

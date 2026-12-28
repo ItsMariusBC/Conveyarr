@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -387,35 +388,44 @@ func (s *Server) instance(id string) (arr.Instance, bool) {
 	return arr.Instance{}, false
 }
 
+// Keep the base path: two applications can share a reverse proxy.
+func appURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	u.Host = strings.ToLower(u.Host)
+	if u.Scheme == "http" && u.Port() == "80" || u.Scheme == "https" && u.Port() == "443" {
+		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
+	u.Path = strings.TrimSuffix(path.Clean("/"+u.Path), "/")
+	return u.String()
+}
+
 func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	in, ok := decode[publicArr](w, r)
 	if !ok {
 		return
 	}
-	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
-	if in.URL != "" && !strings.Contains(in.URL, "://") {
-		in.URL = "http://" + in.URL
-	}
 	inst := arr.Instance{
-		ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: in.URL,
+		ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
 		APIKey: strings.TrimSpace(in.APIKey), Category: strings.TrimSpace(in.Category),
 	}
-	if old, found := s.instance(in.ID); found && inst.APIKey == "" {
-		// Never send a saved key to another host.
-		if oldURL, err := url.Parse(old.URL); err == nil {
-			if newURL, err := url.Parse(inst.URL); err == nil && oldURL.Host == newURL.Host {
-				inst.APIKey = old.APIKey
-			}
-		}
+	if old, found := s.instance(in.ID); found && appURL(old.URL) == inst.URL && old.Kind == inst.Kind && inst.APIKey == "" {
+		inst.APIKey = old.APIKey
 	}
-	u, err := url.Parse(inst.URL)
+	var err error
 	switch {
 	case inst.Kind != arr.Radarr && inst.Kind != arr.Sonarr && inst.Kind != arr.Prowlarr:
 		err = errors.New("application inconnue")
-	case err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https"):
+	case inst.URL == "":
 		err = errors.New("adresse invalide, exemple : http://radarr:7878")
 	case inst.APIKey == "":
-		err = errors.New("clé API manquante")
+		err = errors.New("clé API manquante. Si tu changes l’adresse, saisis la clé à nouveau")
 	case inst.Name == "":
 		err = errors.New("nom manquant")
 	}
@@ -426,6 +436,21 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	if inst.Category == "" {
 		inst.Category = strings.ToLower(engine.CleanName(strings.ReplaceAll(inst.Name, " ", "-")))
 	}
+	check := func(set engine.Settings) error {
+		for _, o := range set.Arrs {
+			if o.ID != inst.ID && appURL(o.URL) == inst.URL {
+				return errors.New("cette adresse est déjà celle de " + o.Name)
+			}
+			if o.ID != inst.ID && o.Category == inst.Category {
+				return errors.New("la catégorie « " + o.Category + " » est déjà celle de " + o.Name)
+			}
+		}
+		return nil
+	}
+	if err := check(s.Engine.Config.Get()); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	version, err := inst.Test(ctx)
@@ -433,25 +458,30 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if _, err := s.Engine.AppFolder(inst.Category); err != nil {
+		fail(w, http.StatusBadRequest, "création du dossier impossible. "+err.Error())
+		return
+	}
 	err = s.Engine.Config.Update(func(set *engine.Settings) error {
-		for _, o := range set.Arrs {
-			if o.ID != inst.ID && o.Category == inst.Category {
-				return errors.New("la catégorie « " + o.Category + " » est déjà celle de " + o.Name)
-			}
+		if err := check(*set); err != nil {
+			return err
 		}
 		for i, o := range set.Arrs {
 			if o.ID == inst.ID && inst.ID != "" {
+				if appURL(o.URL) == inst.URL && o.Kind == inst.Kind {
+					inst.ClientID = o.ClientID
+				}
 				set.Arrs[i] = inst
 				return nil
 			}
+		}
+		if inst.ID != "" {
+			return errors.New("application retirée entre-temps")
 		}
 		inst.ID = engine.RandomToken(6)
 		set.Arrs = append(set.Arrs, inst)
 		return nil
 	})
-	if err == nil {
-		s.Engine.AddCategory(inst.Category)
-	}
 	s.reply(w, err, map[string]string{"id": inst.ID, "version": version})
 }
 
@@ -468,8 +498,9 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"error": err.Error()})
 		return
 	}
-	connected, err := inst.Connected(ctx)
-	out := map[string]any{"version": version, "connected": connected}
+	set := s.Engine.Config.Get()
+	client, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+	out := map[string]any{"version": version, "connected": connected, "configured": client != ""}
 	if err != nil {
 		out["error"] = err.Error()
 	}
@@ -497,34 +528,57 @@ func (s *Server) apiArrConnect(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	others, err := inst.Connect(ctx, arr.Endpoint{URL: pub, Username: set.ClientUser, Password: set.ClientPass})
-	if err != nil {
-		fail(w, http.StatusBadRequest, inst.Name+" a refusé la connexion : "+err.Error())
+	if _, err := inst.Test(ctx); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.Engine.Config.Update(func(set *engine.Settings) error { set.PublicURL = pub; return nil }); err != nil {
-		slog.Warn("adresse non enregistrée", "err", err)
+	result, err := inst.Connect(ctx, arr.Endpoint{URL: pub, Username: set.ClientUser, Password: set.ClientPass}, set.PublicURL)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	out := map[string]any{"ok": true, "others": others}
+	if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		for n, a := range set.Arrs {
+			if a == inst {
+				set.Arrs[n].ClientID = result.ID
+				set.PublicURL = pub
+				return nil
+			}
+		}
+		return errors.New("application modifiée entre-temps")
+	}); err != nil {
+		fail(w, http.StatusInternalServerError, "client enregistré dans "+inst.Name+", mais sauvegarde impossible dans Conveyarr. "+err.Error())
+		return
+	}
+	out := map[string]any{"ok": true, "others": result.Others, "warning": result.Warning}
 	if inst.Imports() {
-		sees, err := s.sharedFolder(ctx, inst)
-		out["sharedFolder"] = sees
+		dir, sees, err := s.sharedFolder(ctx, inst)
+		out["folder"] = dir
 		if err != nil {
 			out["folderError"] = err.Error()
+		} else {
+			out["sharedFolder"] = sees
 		}
 	}
 	slog.Info("client de téléchargement configuré", "app", inst.Name)
 	writeJSON(w, 200, out)
 }
 
-func (s *Server) sharedFolder(ctx context.Context, inst arr.Instance) (bool, error) {
-	f, err := os.CreateTemp(s.Engine.Root(), "conveyarr-test-*.txt")
+func (s *Server) sharedFolder(ctx context.Context, inst arr.Instance) (string, bool, error) {
+	dir, err := s.Engine.AppFolder(inst.Category)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	f.Close()
+	f, err := os.CreateTemp(dir, "conveyarr-test-*.txt")
+	if err != nil {
+		return dir, false, err
+	}
 	defer os.Remove(f.Name())
-	return inst.SeesFile(ctx, s.Engine.Root(), filepath.Base(f.Name()))
+	if err := f.Close(); err != nil {
+		return dir, false, err
+	}
+	sees, err := inst.SeesFile(ctx, dir, filepath.Base(f.Name()))
+	return dir, sees, err
 }
 
 type searchResult struct {

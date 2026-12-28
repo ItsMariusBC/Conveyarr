@@ -332,7 +332,7 @@ func (e *Engine) restoreFiles(it *Item) {
 			}
 			if it.lost = !it.present(); it.lost {
 				// An application may have imported them meanwhile: arrTick asks.
-				if _, ok := e.Config.Get().InstanceFor(it.Category); !ok {
+				if _, ok := it.importer(e.Config.Get()); !ok {
 					e.filesLost(it)
 				}
 			}

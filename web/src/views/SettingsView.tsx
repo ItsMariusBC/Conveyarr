@@ -125,6 +125,19 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
   const [revision, setRevision] = useState<Record<string, number>>({})
   const [typedURL, setTypedURL] = useState<string>()
   const publicURL = typedURL ?? guessPublicURL(settings)
+  const pending = publicURL !== guessPublicURL(settings)
+  const connected = async (id: string) => {
+    await reload()
+    setTypedURL((value) => value === publicURL ? undefined : value)
+    if (publicURL !== settings.publicURL) {
+      // The shared address changed. Recheck the other clients too.
+      setRevision((r) => {
+        const next = { ...r }
+        for (const a of settings.arrs) if (a.id !== id) next[a.id] = (r[a.id] ?? 0) + 1
+        return next
+      })
+    }
+  }
   const saved = async () => {
     const id = editing?.id
     // A changed API key isn't included in the settings response.
@@ -132,19 +145,20 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
     await reload()
   }
   return (
-    <Section title="Applications" intro="Conveyarr se déclare tout seul comme client de téléchargement dans chaque application. Tu n'as rien à régler de leur côté.">
+    <Section title="Applications" intro="Ajoute tes applications, puis clique sur « Connecter » pour y enregistrer Conveyarr comme client de téléchargement.">
       <div className="max-w-2xl space-y-5">
         <TextField
           label="Adresse de Conveyarr, vue par tes applications"
           type="url"
           value={publicURL}
           onChange={(e) => setTypedURL(e.target.value)}
-          hint="Indique une adresse accessible depuis tes applications, par exemple http://conveyarr:8585 sur un même réseau Docker."
+          hint="Sur un même réseau Docker, utilise par exemple http://conveyarr:8585. Si tu changes cette adresse, reconfigure chaque application."
         />
+        {pending && <Note>Adresse non enregistrée. Clique sur « Connecter » ou « Reconfigurer » pour l’enregistrer.</Note>}
         {settings.arrs.length > 0 && (
           <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
             {settings.arrs.map((a) => (
-              <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing({ ...a })} reload={reload} />
+              <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} reload={reload} />
             ))}
           </ul>
         )}
@@ -163,12 +177,22 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
 
 interface ConnectResult {
   others: string[] | null
+  warning?: string
+  folder?: string
   sharedFolder?: boolean
   folderError?: string
 }
 
-function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; publicURL: string; folder: string; onEdit: () => void; reload: () => Promise<void> }) {
-  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+function AppRow({ app, publicURL, pending, onEdit, reload, onConnected }: {
+  app: AppConfig
+  publicURL: string
+  pending: boolean
+  onEdit: () => void
+  reload: () => Promise<void>
+  onConnected: () => Promise<void>
+}) {
+  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; configured?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const connected = status?.connected && !pending
   const problem = statusError ?? (status?.error && message(status.error))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -182,8 +206,8 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
     try {
       checkAddress(publicURL)
       setResult(await api<ConnectResult>('POST', `/arrs/${app.id}/connect`, { publicURL }))
-      toast(`${app.name} utilise maintenant Conveyarr`)
-      await refresh()
+      toast(`Client enregistré dans ${app.name}`)
+      await Promise.all([onConnected(), refresh()])
     } catch (e) {
       setError(message(e))
     } finally {
@@ -191,7 +215,7 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
     }
   }
   const remove = async () => {
-    if (!confirm(`Retirer ${app.name} de Conveyarr ? Le client de téléchargement reste dans ${app.name}.`)) return
+    if (!confirm(`Retirer ${app.name} de Conveyarr ? La catégorie « ${app.category} » reste disponible sans suivi. Désactive aussi le client dans ${app.name} pour arrêter ses envois.`)) return
     try {
       await api('DELETE', `/arrs/${app.id}`)
       await reload()
@@ -206,17 +230,17 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
         <div className="min-w-0 flex-1 basis-56">
           <p className="font-semibold">{app.name}</p>
           <p className="text-sm text-muted [overflow-wrap:anywhere]">
-            {app.url}
-            {app.kind !== 'prowlarr' && ` · catégorie ${app.category}`}
+            {app.url} · catégorie {app.category}
           </p>
-          <p role="status" className={cx('text-sm', problem ? 'text-bad-ink' : status?.connected ? 'text-done-ink' : 'text-muted')}>
-            {problem || (!status ? 'Vérification…' : status.connected ? `Connecté, version ${status.version}` : 'Joignable, pas encore configuré')}
+          <p role="status" className={cx('text-sm [overflow-wrap:anywhere]', problem ? 'text-bad-ink' : connected ? 'text-done-ink' : 'text-muted')}>
+            {problem || (!status ? 'Vérification…' : connected ? `Client configuré, version ${status.version}`
+              : status.configured ? 'Client à reconfigurer' : 'Joignable, pas encore configuré')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1 max-sm:-ml-1">
           {problem && <Button onClick={refresh} disabled={busy}>Réessayer</Button>}
-          <Button tone={status?.connected || problem ? 'plain' : 'strong'} busy={busy} onClick={connect}>
-            {busy ? 'Connexion…' : status?.connected ? 'Reconfigurer' : 'Connecter'}
+          <Button tone={connected || problem ? 'plain' : 'strong'} busy={busy} onClick={connect}>
+            {busy ? 'Connexion…' : status?.configured ? 'Reconfigurer' : 'Connecter'}
           </Button>
           <IconButton label={`Modifier ${app.name}`} onClick={onEdit}>
             <Pencil size={17} />
@@ -226,14 +250,18 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
           </IconButton>
         </div>
       </div>
+      {app.kind === 'prowlarr' && (
+        <p className="mt-2 text-sm text-muted [overflow-wrap:anywhere]">Les ajouts directs depuis Prowlarr vont par défaut dans « {app.category} », sans import automatique par Radarr ou Sonarr.</p>
+      )}
       {(error || result) && (
         <div className="mt-3 space-y-2">
           {error && <Note tone="bad">{error}</Note>}
-          {result?.sharedFolder === true && <Note tone="good">{app.name} voit bien le dossier de téléchargement.</Note>}
+          {result?.warning && <Note>{result.warning}</Note>}
+          {result?.folderError && <Note>Impossible de vérifier le dossier. {result.folderError}</Note>}
+          {result?.sharedFolder === true && <Note tone="good">{app.name} voit le fichier de test dans {result.folder}. Les droits de déplacement restent à vérifier.</Note>}
           {result?.sharedFolder === false && (
             <Note tone="bad">
-              {app.name} ne voit pas le dossier {folder}. Monte le même dossier, au même chemin, dans les deux conteneurs, sinon rien ne pourra être importé.
-              {result.folderError && ` (${result.folderError})`}
+              {app.name} ne voit pas le fichier de test dans {result.folder}. Vérifie que le dossier est accessible au même chemin des deux côtés.
             </Note>
           )}
           {!!result?.others?.length && (
@@ -291,7 +319,7 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
         />
         <TextField label="Nom" required value={name} onChange={(e) => setName(e.target.value)} />
         {app.kind !== 'prowlarr' && (
-          <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint="Sous-dossier où cette application vient chercher ses fichiers." />
+          <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint={app.id ? "Si tu la changes, reconfigure le client. Les fichiers restent dans leur dossier." : "Sous-dossier où cette application vient chercher ses fichiers."} />
         )}
         {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
         {error && <Note tone="bad">{error}</Note>}
@@ -385,13 +413,13 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
         </div>
         <div className="space-y-4">
           <Check
-            label="Chercher une autre version après un échec"
-            hint="Si un torrent n'aboutit pas, il passe en liste noire dans Radarr ou Sonarr, qui relance une recherche."
+            label="Signaler les torrents en échec à Radarr ou Sonarr"
+            hint="Conveyarr demande une mise en liste noire. L’application décide si elle relance la recherche."
             checked={s.autoBlocklist}
             onChange={(v) => set('autoBlocklist', v)}
           />
           <TextField label="Abandonner un torrent sans progression après" suffix="min" className="max-w-60" {...numeric('stallMinutes', 0, 10080)} hint="Sur Debrid-Link. 0 pour ne jamais abandonner." />
-          <Check label="N'accepter que les torrents déjà en cache" hint="Les autres sont refusés aussitôt, et Radarr ou Sonarr essaie la version suivante." checked={s.cachedOnly} onChange={(v) => set('cachedOnly', v)} />
+          <Check label="N'accepter que les torrents déjà en cache" hint="Les autres sont refusés dès l’ajout, sans mise en liste noire." checked={s.cachedOnly} onChange={(v) => set('cachedOnly', v)} />
           <Check
             label="Nettoyer Debrid-Link après l'import"
             hint="Seuls les torrents ajoutés par Conveyarr sont retirés."
