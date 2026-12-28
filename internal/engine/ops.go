@@ -3,9 +3,11 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -168,12 +170,22 @@ func (e *Engine) SetPriority(hash string, top bool) error {
 // SetCategory changes the category. Finished files stay where they are, as
 // with qBittorrent's manual mode.
 func (e *Engine) SetCategory(hash, category string) error {
-	return e.change(hash, func(it *Item) {
-		it.Category = category
-		if category != "" {
-			e.addCategory(category)
-		}
-	})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	it := e.items[strings.ToLower(hash)]
+	if it == nil {
+		return ErrNotFound
+	}
+	if err := e.addCategory(category); err != nil {
+		return err
+	}
+	old := it.Category
+	it.Category = category
+	if err := e.save(it); err != nil {
+		it.Category = old
+		return err
+	}
+	return nil
 }
 
 // SetTags adds or removes tags.
@@ -194,32 +206,85 @@ func (e *Engine) SetTags(hash string, tags []string, add bool) error {
 	})
 }
 
-func (e *Engine) addCategory(name string) {
+func (e *Engine) freeCategoryDir(name string) string {
+	base := CleanName(strings.TrimLeft(name, "."))
+	for n := 1; ; n++ {
+		dir := base
+		if n > 1 {
+			dir = withSuffix(base, fmt.Sprintf(" [%d]", n))
+		}
+		st, _ := os.Lstat(filepath.Join(e.root, dir))
+		taken := func(other string) bool {
+			if strings.EqualFold(dir, other) {
+				return true
+			}
+			if st != nil {
+				o, err := os.Lstat(filepath.Join(e.root, other))
+				return err == nil && os.SameFile(st, o)
+			}
+			return false
+		}
+		used := taken(incompleteDir) || (st != nil && !st.IsDir())
+		for _, other := range e.categories {
+			used = used || taken(other)
+		}
+		for _, it := range e.items {
+			used = used || (it.SavePath == e.root && it.Folder != "" && taken(it.Folder))
+		}
+		if !used {
+			return dir
+		}
+	}
+}
+
+func (e *Engine) addCategory(name string) error {
+	if name == "" {
+		return nil
+	}
+	dir := e.categories[name]
+	if dir == "" {
+		dir = e.freeCategoryDir(name)
+	}
 	// Radarr and Sonarr warn as long as they do not see this folder.
-	if err := os.MkdirAll(e.CategoryPath(name), 0o777); err != nil {
-		slog.Warn("création du dossier de catégorie impossible", "err", err)
+	dst := filepath.Join(e.root, dir)
+	if err := os.MkdirAll(dst, 0o777); err != nil {
+		return err
 	}
-	if !e.categories[name] {
-		e.categories[name] = true
-		e.db.PutMeta("categories", slices.Sorted(maps.Keys(e.categories)))
+	if st, err := os.Lstat(dst); err != nil || !st.IsDir() {
+		return fmt.Errorf("dossier de catégorie remplacé : %s", dst)
 	}
+	if e.categories[name] == "" {
+		e.categories[name] = dir
+		if err := e.db.PutMeta("categoryDirs", e.categories); err != nil {
+			delete(e.categories, name)
+			return err
+		}
+	}
+	return nil
 }
 
 // AddCategory creates a category.
 func (e *Engine) AddCategory(name string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.addCategory(name)
+	if err := e.addCategory(name); err != nil {
+		slog.Error("création de catégorie impossible", "err", err)
+	}
 }
 
 // RemoveCategories deletes categories, not their downloads.
 func (e *Engine) RemoveCategories(names []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	remaining := maps.Clone(e.categories)
 	for _, n := range names {
-		delete(e.categories, n)
+		delete(remaining, n)
 	}
-	e.db.PutMeta("categories", slices.Sorted(maps.Keys(e.categories)))
+	if err := e.db.PutMeta("categoryDirs", remaining); err != nil {
+		slog.Error("suppression de catégorie impossible", "err", err)
+		return
+	}
+	e.categories = remaining
 }
 
 // Categories returns the category names.

@@ -537,3 +537,99 @@ func TestRetryRefusalKeepsFiles(t *testing.T) {
 	}
 	checkFile(t, e.partPath(it, it.Files[0]), "data")
 }
+
+func TestCategoryDirectoriesStayDistinct(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.finalize(it)
+	names := []string{"Film", "series/4k", "series_4k", "Films:VF", "Films_VF", "films_vf", "Café", "Cafe\u0301"}
+	for _, name := range names {
+		e.AddCategory(name)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{fileIDForTest(t, filepath.Join(it.SavePath, it.Folder)): "transfer"}
+	for _, name := range names {
+		dir := e.CategoryPath(name)
+		id := fileIDForTest(t, dir)
+		if other := seen[id]; other != "" || restart.CategoryPath(name) != dir {
+			t.Errorf("%s shares %s with %q or changed path on restart", name, dir, other)
+		}
+		seen[id] = name
+	}
+}
+
+func fileIDForTest(t *testing.T, name string) string {
+	t.Helper()
+	st, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fileID(st)
+}
+
+func TestPlanReservesDirectoriesAndControls(t *testing.T) {
+	long := strings.Repeat("x", 226)
+	names := []string{"a", "a/file", "b/file", "B", "a.aria2", "b/file.aria2", "c.aria2/item", "c", "Café.mkv", "Cafe\u0301.mkv", strings.Repeat("dir/", 300) + "long.mkv"}
+	for i := range 30 {
+		names = append(names, long+string(rune('一'+i))+".mkv")
+	}
+	var remote []debridlink.File
+	for _, name := range names {
+		remote = append(remote, debridlink.File{Path: name})
+	}
+	dir := t.TempDir()
+	for _, f := range planFiles(remote, nil, false) {
+		name := filepath.Join(dir, f.Path)
+		if len(filepath.Base(name)) > 230 || len(name) > 1024-16 {
+			t.Errorf("path too long: %d bytes for the filename, %d for the path", len(filepath.Base(name)), len(name))
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Error(err)
+			continue
+		}
+		for _, path := range []string{name, name + ".aria2"} {
+			file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				t.Error(err)
+				continue
+			}
+			file.Close()
+		}
+	}
+}
+
+func TestPlanStableAfterReorder(t *testing.T) {
+	a, b := debridlink.File{Path: "a?.mkv"}, debridlink.File{Path: "a:.mkv"}
+	before, after := planFiles([]debridlink.File{a, b}, nil, false), planFiles([]debridlink.File{b, a}, nil, false)
+	if before[0].Path != after[1].Path || before[1].Path != after[0].Path {
+		t.Fatal("two files exchanged paths")
+	}
+}
+
+func TestCategoryCannotUsePartialRoot(t *testing.T) {
+	e := fileEngine(t)
+	e.AddCategory(" .incomplete")
+	if e.CategoryPath(" .incomplete") == filepath.Join(e.root, incompleteDir) {
+		t.Error("internal directory used as a category")
+	}
+}
+
+func TestOldCategories(t *testing.T) {
+	e := fileEngine(t)
+	if err := e.db.PutMeta("categories", []string{"films", "series/4k", "series_4k"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		restart, err := New(e.db, e.Config, nil, nil, e.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restart.Categories()) != 3 || restart.CategoryPath("films") != filepath.Join(e.root, "films") || restart.CategoryPath("series/4k") == restart.CategoryPath("series_4k") {
+			t.Fatal("category migration lost a path")
+		}
+	}
+}

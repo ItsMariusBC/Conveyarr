@@ -39,7 +39,7 @@ type Engine struct {
 	mu         sync.Mutex
 	items      map[string]*Item
 	deleting   map[string]bool
-	categories map[string]bool
+	categories map[string]string
 	removals   []removal // remote torrents left to delete
 	rejected   map[string]rejection
 	arrDown    map[string]bool // only used by arrTick
@@ -86,15 +86,21 @@ var ErrNotFound = errors.New("torrent inconnu")
 func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client, root string) (*Engine, error) {
 	e := &Engine{
 		Config: cfg, Debrid: dl, Aria: aria, db: db, root: root,
-		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]bool{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
+		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
 		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
 	}
 	var cats []string
-	if _, err := db.GetMeta("categories", &cats); err != nil {
+	if found, err := db.GetMeta("categoryDirs", &e.categories); err != nil {
 		return nil, err
+	} else if !found {
+		if _, err := db.GetMeta("categories", &cats); err != nil {
+			return nil, err
+		}
 	}
-	for _, c := range cats {
-		e.categories[c] = true
+	for _, dir := range e.categories {
+		if !filepath.IsLocal(dir) || filepath.Base(dir) != dir || dir == "." || strings.EqualFold(dir, incompleteDir) {
+			return nil, fmt.Errorf("dossier de catégorie invalide : %s", dir)
+		}
 	}
 	if _, err := db.GetMeta("removalQueue", &e.removals); err != nil {
 		return nil, err
@@ -127,7 +133,16 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 		e.items[hash] = it
 		return nil
 	})
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range cats {
+		e.categories[name] = e.freeCategoryDir(name)
+	}
+	if len(cats) != 0 {
+		return e, db.PutMeta("categoryDirs", e.categories)
+	}
+	return e, nil
 }
 
 func (e *Engine) incompletePath(hash string) string {
@@ -147,8 +162,17 @@ func (e *Engine) Root() string { return e.root }
 
 // CategoryPath returns the folder that receives the downloads of a category.
 func (e *Engine) CategoryPath(category string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.categoryPath(category)
+}
+
+func (e *Engine) categoryPath(category string) string {
 	if category == "" {
 		return e.root
+	}
+	if dir := e.categories[category]; dir != "" {
+		return filepath.Join(e.root, dir)
 	}
 	return filepath.Join(e.root, CleanName(strings.TrimLeft(category, ".")))
 }
@@ -291,13 +315,16 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		}
 		delete(e.rejected, meta.Hash)
 	}
+	if err := e.addCategory(r.Category); err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
 	if old := e.items[meta.Hash]; old != nil {
 		again := old.Phase == Failed
 		category, paused, reported := old.Category, old.Paused, old.Reported
 		kind, msg, files := old.ErrorKind, old.Error, old.Files
 		if r.Category != "" && old.Category != r.Category {
 			old.Category = r.Category
-			e.addCategory(r.Category)
 		}
 		if again {
 			retry(old)
@@ -335,9 +362,6 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		return "", err
 	}
 	e.items[it.Hash] = it
-	if r.Category != "" {
-		e.addCategory(r.Category)
-	}
 	e.mu.Unlock()
 
 	if r.Paused {

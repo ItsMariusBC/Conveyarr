@@ -254,7 +254,7 @@ func (e *Engine) view(it *Item) View {
 	if it.Phase == Done {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)
 	} else {
-		v.SavePath = e.CategoryPath(it.Category)
+		v.SavePath = e.categoryPath(it.Category)
 		v.ContentPath = filepath.Join(v.SavePath, folderName(it.Name))
 	}
 	return v

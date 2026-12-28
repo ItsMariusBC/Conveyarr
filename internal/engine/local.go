@@ -305,10 +305,10 @@ func (e *Engine) publish(it *Item) error {
 	if err := it.cleanStage(); err != nil {
 		return err
 	}
-	src, base := e.partDir(it), e.CategoryPath(it.Category)
-	if err := os.MkdirAll(base, 0o777); err != nil {
+	if err := e.addCategory(it.Category); err != nil {
 		return err
 	}
+	src, base := e.partDir(it), e.categoryPath(it.Category)
 	name := folderName(it.Name)
 	for n := 1; ; n++ {
 		_, err := os.Lstat(filepath.Join(base, name))
@@ -388,6 +388,16 @@ func (e *Engine) publish(it *Item) error {
 }
 
 func (e *Engine) reserved(it *Item, base, name string) bool {
+	if base == e.root {
+		if strings.EqualFold(name, incompleteDir) {
+			return true
+		}
+		for _, c := range e.categories {
+			if strings.EqualFold(c, name) {
+				return true
+			}
+		}
+	}
 	for _, o := range e.items {
 		if o != it && o.SavePath == base && strings.EqualFold(o.Folder, name) {
 			return true

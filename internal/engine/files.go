@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
@@ -37,21 +39,26 @@ func CleanName(s string) string {
 		return r
 	}, s)
 	s = strings.TrimRight(strings.TrimSpace(s), ". ")
-	if len(s) > 230 {
-		ext := path.Ext(s)
-		if len(ext) > 10 {
-			ext = ""
-		}
-		cut := 230 - len(ext)
-		for cut > 0 && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut] + ext
-	}
 	if s == "" {
 		return "_"
 	}
-	return s
+	return withSuffix(s, "")
+}
+
+// Leave room for aria2's control file, even after disambiguation.
+func withSuffix(s, suffix string) string {
+	ext := path.Ext(s)
+	if len(ext) > 10 {
+		ext = ""
+	}
+	cut := len(s) - len(ext)
+	if limit := 230 - len(suffix) - len(ext); cut > limit {
+		cut = limit
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+	}
+	return s[:cut] + suffix + ext
 }
 
 // folderName is the name of the folder that receives a torrent. A single-file
@@ -86,17 +93,45 @@ func planFiles(remote []debridlink.File, ignoreExt []string, skipSamples bool) [
 	isSample := make([]bool, len(remote))
 	out := make([]*File, len(remote))
 	used := map[string]bool{}
-	for i, f := range remote {
-		p := parts[i]
+	order := make([]int, len(remote))
+	for i, p := range parts {
 		if sharedRoot {
 			p = p[1:] // the torrent's own folder replaces it
 		}
-		rel := path.Join(p...)
-		for used[strings.ToLower(rel)] {
-			ext := path.Ext(rel)
-			rel = strings.TrimSuffix(rel, ext) + "_" + ext
+		if len(path.Join(p...)) > 512 {
+			p = p[len(p)-1:]
 		}
-		used[strings.ToLower(rel)] = true
+		for j, part := range p {
+			// A volume may fold a decomposed spelling onto a composed one.
+			if strings.IndexFunc(part, unicode.IsMark) >= 0 {
+				sum := sha256.Sum256([]byte(part))
+				p[j] = withSuffix(part, fmt.Sprintf(" [%x]", sum[:4]))
+			}
+			if j < len(p)-1 {
+				used[strings.ToLower(path.Join(p[:j+1]...))] = true
+			}
+		}
+		parts[i], order[i] = p, i
+	}
+	// Keep colliding names stable when a refreshed list arrives out of order.
+	slices.SortStableFunc(order, func(a, b int) int { return strings.Compare(remote[a].Path, remote[b].Path) })
+	for _, i := range order {
+		f, p := remote[i], parts[i]
+		original := p[len(p)-1]
+		rel := path.Join(p...)
+		for n := 1; ; n++ {
+			key := strings.ToLower(rel)
+			if !used[key] && !used[key+".aria2"] {
+				used[key], used[key+".aria2"] = true, true
+				break
+			}
+			suffix := "_"
+			if n > 1 {
+				suffix = fmt.Sprintf("_%d", n)
+			}
+			p[len(p)-1] = withSuffix(original, suffix)
+			rel = path.Join(p...)
+		}
 
 		ext := strings.ToLower(path.Ext(rel))
 		if videoExt[ext] {
