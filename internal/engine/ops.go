@@ -184,6 +184,10 @@ func (e *Engine) SetTags(hash string, tags []string, add bool) error {
 }
 
 func (e *Engine) addCategory(name string) {
+	// Radarr and Sonarr warn as long as they do not see this folder.
+	if err := os.MkdirAll(e.CategoryPath(name), 0o777); err != nil {
+		slog.Warn("création du dossier de catégorie impossible", "err", err)
+	}
 	if !e.categories[name] {
 		e.categories[name] = true
 		e.db.PutMeta("categories", slices.Sorted(maps.Keys(e.categories)))

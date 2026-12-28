@@ -224,6 +224,7 @@ func (i Instance) Connect(ctx context.Context, ep Endpoint) (others []string, er
 		return nil, err
 	}
 	var target map[string]any
+	others = []string{}
 	for _, c := range existing {
 		if c["name"] == ClientName {
 			target = c

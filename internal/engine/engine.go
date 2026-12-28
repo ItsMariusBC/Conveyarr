@@ -128,6 +128,9 @@ func kick(ch chan struct{}) {
 func (e *Engine) Start(ctx context.Context) {
 	e.ctx = ctx
 	e.cleanOrphans()
+	for c := range e.categories {
+		os.MkdirAll(e.CategoryPath(c), 0o777)
+	}
 	loop := func(every time.Duration, wake <-chan struct{}, fn func()) {
 		e.wg.Go(func() {
 			t := time.NewTicker(every)
