@@ -11,8 +11,7 @@ x-commun: &commun
 services:
   conveyarr:
     <<: *commun
-    build: .
-    image: conveyarr
+    image: ghcr.io/itsmariusbc/conveyarr:latest
     container_name: conveyarr
     ports:
       - 8585:8585

@@ -36,13 +36,24 @@ coller s'affichent dans le terminal.
 
 ## Installer avec Docker
 
-[`docker-compose.yml`](docker-compose.yml) contient un exemple complet.
+L'image est publiée sur `ghcr.io/itsmariusbc/conveyarr`, pour les processeurs
+Intel, AMD et ARM en 64 bits. [`docker-compose.yml`](docker-compose.yml) contient
+un exemple complet.
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
-L'image se construit pour les processeurs Intel et AMD, et pour ARM en 64 bits.
+Pour mettre à jour :
+
+```bash
+docker compose pull
+```
+
+```bash
+docker compose up -d
+```
+
 Tout l'état est dans `/config` : c'est le seul dossier à sauvegarder.
 
 Ouvre ensuite http://adresse-du-serveur:8585 :
@@ -113,6 +124,9 @@ Les tests lancent un vrai `aria2c` et un faux Debrid-Link
 ```bash
 npm run dev
 ```
+
+Pour publier une version, pousse un tag comme `v1.2.3` : GitHub lance les tests,
+publie l'image, puis crée la version.
 
 | Dossier | Contenu |
 | --- | --- |
