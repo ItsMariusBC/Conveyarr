@@ -307,6 +307,10 @@ func TestTorrentHashes(t *testing.T) {
 			t.Fatal("delete by v2 hash failed")
 		}
 	}
+	v2 := "magnet:?xt=urn:btmh:1220" + strings.Repeat("d", 64) + "&dn=BANNED"
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {v2}})
+	r.want("v2 refusal", code, body, 409, "Torrent v2")
+	r.want("provider reason", code, body, 409, "infringingFile")
 }
 
 func TestQbitCategories(t *testing.T) {

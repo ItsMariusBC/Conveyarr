@@ -415,6 +415,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	if err == nil {
 		return it.Hash, nil
 	}
+	reject, _ := errors.AsType[*RejectError](err)
+	if reject != nil && len(it.Hash) == 64 {
+		reject.Msg = "Torrent v2 refusé. " + reject.Msg
+	}
 	slog.Warn("torrent refusé", "nom", it.Name, "raison", err)
 	if dbErr := e.db.DeleteItem(it.Hash); dbErr != nil {
 		it.setFailed(FailRejected, err.Error())
@@ -423,8 +427,7 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 	delete(e.items, it.Hash)
 	removeEmpty(e.partDir(it))
-	var reject *RejectError
-	if errors.As(err, &reject) && reject.keep > 0 {
+	if reject != nil && reject.keep > 0 {
 		maps.DeleteFunc(e.rejected, func(_ string, r rejection) bool { return time.Now().After(r.until) })
 		e.rejected[it.Hash] = rejection{reject, time.Now().Add(reject.keep)}
 	}

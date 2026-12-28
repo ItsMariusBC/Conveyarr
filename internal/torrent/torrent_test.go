@@ -43,6 +43,9 @@ func TestParseFile(t *testing.T) {
 }
 
 func TestAmbiguousMagnet(t *testing.T) {
+	if _, err := NormalizeHash(strings.Repeat("A", 26) + "======"); err == nil {
+		t.Error("accepted a short base32 digest")
+	}
 	v2 := strings.Repeat("c", 64)
 	for _, xt := range []string{
 		"urn:btih:" + hash + "&xt.1=urn:btih:" + strings.Repeat("a", 40),

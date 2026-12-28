@@ -166,6 +166,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Progression** — Radarr et Sonarr affichent les octets reçus sur ton serveur.
   Pour suivre aussi le téléchargement sur Debrid-Link, ouvre Conveyarr.
   Les fichiers ignorés restent dans la liste avec une priorité zéro.
+- **Torrents v2** — Conveyarr les transmet à Debrid-Link, qui ne précise pas
+  si sa seedbox accepte les torrents exclusivement v2.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.

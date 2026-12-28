@@ -84,7 +84,7 @@ func NormalizeHash(h string) (string, error) {
 		}
 	case 32:
 		b, err := base32.StdEncoding.DecodeString(strings.ToUpper(h))
-		if err == nil {
+		if err == nil && len(b) == sha1.Size {
 			return hex.EncodeToString(b), nil
 		}
 	}
