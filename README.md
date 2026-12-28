@@ -13,8 +13,9 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ a
   client de téléchargement, et vérifie que le dossier est bien partagé.
 - **Rapide** : un torrent déjà en cache démarre aussitôt. Pour une saison,
   chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres.
-- **Se répare tout seul** : un torrent refusé ou sans source passe en liste
-  noire, et Radarr ou Sonarr cherche une autre version.
+- **Nouvelle recherche** en cas de torrent invalide ou sans progression.
+  Seul le temps de suivi réussi compte. Une panne de Debrid-Link ne fait
+  pas passer le torrent en liste noire.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -161,16 +162,27 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
   Relance la recherche après une heure ou si un résultat a expiré.
-- **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
-  reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
-  durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
-  `.torrent` marqués privés. Conveyarr essaie donc le fichier avant le magnet
-  quand Prowlarr propose les deux.
-- **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
-  Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
-- **Release refusée** par Debrid-Link : les recherches automatiques de Radarr et
-  Sonarr l'ignorent pendant 1 h ou 24 h selon la raison. Un ajout à la main
-  redemande toujours.
+- Le **nettoyage de la seedbox** ne retire un torrent que si Debrid-Link
+  confirme que Conveyarr l’a créé. Dans le doute, il reste sur ton compte
+  et le journal te le signale. Cela vaut aussi pour les retraits prévus par
+  les anciennes versions. Désactiver le nettoyage suspend les retraits.
+- Si tu **changes de compte**, les transferts repartent avec les fichiers
+  déjà rapatriés. Les torrents de l’ancien compte y restent. Renouveler la
+  clé du même compte conserve la file.
+- Le **délai de partage** demandé par Radarr ou Sonarr ne retarde pas l’import.
+  Pour un tracker privé, Conveyarr applique aussi ton minimum (72 h par défaut)
+  et garde la durée la plus longue. Le délai part de la fin confirmée du torrent
+  entier sur Debrid-Link. Un torrent jamais terminé peut être retiré aussitôt.
+  Conveyarr ne peut garantir ni le ratio ni le temps de partage effectif.
+  Il reconnaît un tracker privé grâce au fichier `.torrent` et s’en souvient
+  si tu rajoutes ensuite le même torrent par magnet.
+- Si tu **supprimes le torrent sur Debrid-Link** pendant le transfert,
+  Conveyarr le rajoute et garde les fichiers déjà rapatriés.
+- Après un **refus de Debrid-Link**, Conveyarr écarte le même torrent pendant
+  1 h si l’ajout a échoué ou 24 h si le fichier est invalide, trop gros ou
+  interdit. Ce délai survit au redémarrage et vaut pour toute demande via
+  l’API qBittorrent, même un choix manuel dans Radarr ou Sonarr. Pour réessayer
+  tout de suite, ajoute le torrent depuis Conveyarr.
 - **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
