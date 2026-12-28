@@ -40,14 +40,18 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
+	return newRigWithDebrid(t, &fakedebrid.Server{Dir: t.TempDir()})
+}
+
+func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
 	t.Helper()
 	t.Parallel()
 	if _, err := exec.LookPath("aria2c"); err != nil {
 		t.Skip("aria2c is not installed")
 	}
-	src, dir := t.TempDir(), t.TempDir()
+	src, dir := dl.Dir, t.TempDir()
 	os.WriteFile(filepath.Join(src, "Film.mkv"), make([]byte, 100_000), 0o666)
-	fake := httptest.NewServer(&fakedebrid.Server{Dir: src})
+	fake := httptest.NewServer(dl)
 	db, err := store.Open(filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -290,5 +294,52 @@ func TestEmptyLists(t *testing.T) {
 		}
 		r.eng.AddCategory("films")
 		r.eng.RemoveCategories([]string{"films"})
+	}
+}
+
+func TestDebridKey(t *testing.T) {
+	fake := &fakedebrid.Server{Dir: t.TempDir(), Fault: func(req *http.Request) (int, string) {
+		if req.Header.Get("Authorization") == "Bearer unavailable" {
+			return 503, "server_error"
+		}
+		return 0, ""
+	}}
+	r := newRigWithDebrid(t, fake)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	for _, key := range []string{"bad", "bad", "unavailable"} {
+		code, body := r.api(c, "PUT", "/settings", map[string]string{"debridKey": key})
+		want := 400
+		if key == "unavailable" {
+			want = 502
+		}
+		r.want(key, code, body, want, "non enregistrée")
+		if r.eng.Config.Get().DebridKey != "secret-debrid-key" {
+			t.Error("previous key lost")
+		}
+	}
+	for range 2 {
+		code, body := r.api(c, "PUT", "/settings", map[string]any{"debridKey": " new ", "maxConcurrent": 1})
+		r.want("validated key", code, body, 200, `"account":{"ok":true`)
+	}
+	if fake.Calls()["/account/infos"] != 5 {
+		t.Errorf("expected a check for each key, got %v", fake.Calls())
+	}
+	if set := r.eng.Config.Get(); set.DebridKey != "new" || set.MaxConcurrent != 4 {
+		t.Error("key and transfer settings were not saved independently")
+	}
+	code, body := r.api(c, "GET", "/state", nil)
+	r.want("limits timestamp", code, body, 200, `"limitsAt":`)
+}
+
+func TestTransferSettings(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body := r.api(c, "PUT", "/settings", map[string]any{"limitKB": 20, "removeRemote": false})
+	r.want("transfer", code, body, 200, "ok")
+	set := r.eng.Config.Get()
+	if set.MaxConcurrent != 4 || set.RemoveRemote || set.LimitKB != 20 || len(set.IgnoreExt) == 0 || set.DebridKey != "secret-debrid-key" {
+		t.Error("partial update lost other settings")
 	}
 }

@@ -2,7 +2,7 @@ import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'luc
 import { useState, type ReactNode } from 'react'
 import { api, message, type AppRef, type State, type Transfer, type TransferFile } from '../api'
 import { Belt, eta } from '../Belt'
-import { bytes, count, percent, speed } from '../format'
+import { bytes, clock, count, percent, speed } from '../format'
 import { Button, Check, cx, Dialog, Empty, IconButton, Name, Note, Page, useToast } from '../ui'
 
 const filters = [
@@ -78,6 +78,7 @@ function Summary({ state }: { state: State }) {
   const facts: [string, ReactNode][] = [['Vitesse', rate > 0 ? <span className="text-move-ink">{speed(rate)}</span> : 'à l’arrêt']]
   if (l?.dayCount) facts.push(['Torrents du jour', `${l.dayCount.current} sur ${l.dayCount.value}`])
   if (l?.daySize) facts.push(['Volume du jour', `${bytes(l.daySize.current)} sur ${bytes(l.daySize.value)}`])
+  if (state.account?.ok) facts.push(['Quotas Debrid-Link', state.account.limitsAt && (l?.dayCount || l?.daySize) ? `relevés à ${clock(state.account.limitsAt)}` : 'indisponibles'])
   if (state.status.diskTotal > 0) facts.push(['Disque libre', bytes(state.status.diskFree)])
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">

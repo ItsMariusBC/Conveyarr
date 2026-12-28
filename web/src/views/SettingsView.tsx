@@ -46,8 +46,8 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
     setBusy(true)
     setError(undefined)
     try {
-      const r = await api<{ account?: Account }>('PUT', '/settings', { ...settings, debridKey: key })
-      if (r.account && !r.account.ok) setError(r.account.error)
+      const r = await api<{ account: Account }>('PUT', '/settings', { debridKey: key })
+      if (!r.account?.ok) setError(r.account?.error ?? 'Vérification de la clé impossible.')
       else {
         toast('Compte Debrid-Link connecté')
         setKey('')
@@ -81,7 +81,11 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
         }}
       >
         {settings.hasKey && account?.ok && (
-          <Note tone="good">{account.premiumDays > 0 ? `Compte premium connecté, encore ${count(account.premiumDays, 'jour')}.` : 'Compte connecté, sans abonnement premium.'}</Note>
+          <Note tone="good">
+            {account.type === 2 ? 'Compte premium à vie connecté.' : account.type === 1
+              ? `Compte premium connecté, encore ${account.premiumDays > 0 ? count(account.premiumDays, 'jour') : 'moins d’un jour'}.`
+              : 'Compte connecté, sans abonnement premium.'}
+          </Note>
         )}
         <TextField
           label="Clé API"
@@ -307,7 +311,9 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
     setBusy(true)
     setError(undefined)
     try {
-      await api('PUT', '/settings', { ...s, debridKey: '', ignoreExt: ext.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) })
+      const values = { ...s, ignoreExt: ext.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) }
+      const changes = Object.entries(values).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(settings[k as keyof Settings]))
+      await api('PUT', '/settings', Object.fromEntries(changes))
       toast('Réglages enregistrés')
       await reload()
     } catch (e) {

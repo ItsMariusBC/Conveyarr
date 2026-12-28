@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 )
 
@@ -211,7 +212,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
 	}
 	if set.DebridKey != "" {
-		out["account"] = s.accountStatus(r.Context(), false)
+		out["account"] = s.accountStatus(r.Context())
 	}
 	writeJSON(w, 200, out)
 }
@@ -265,14 +266,18 @@ type publicArr struct {
 	Category string `json:"category"`
 }
 
-func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
-	set := s.Engine.Config.Get()
-	out := publicSettings{
+func (s *Server) publicSettings(set engine.Settings) publicSettings {
+	return publicSettings{
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
+}
+
+func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
+	set := s.Engine.Config.Get()
+	out := s.publicSettings(set)
 	for _, i := range set.Arrs {
 		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category})
 	}
@@ -280,15 +285,23 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
-	in, ok := decode[publicSettings](w, r)
+	raw, ok := decode[json.RawMessage](w, r)
 	if !ok {
 		return
 	}
-	newKey := false
+	s.tuningMu.Lock()
+	defer s.tuningMu.Unlock()
+	// Decode over the current values so a missing field stays untouched.
+	in := s.publicSettings(s.Engine.Config.Get())
+	if json.Unmarshal(raw, &in) != nil {
+		fail(w, http.StatusBadRequest, "réglages illisibles")
+		return
+	}
+	if in.DebridKey != "" {
+		s.saveKey(w, r, strings.TrimSpace(in.DebridKey))
+		return
+	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
-		if k := strings.TrimSpace(in.DebridKey); k != "" && k != set.DebridKey {
-			set.DebridKey, newKey = k, true
-		}
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedPrivateHours = in.SeedPrivate
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
@@ -302,13 +315,34 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.Engine.Aria.ApplyTuning(r.Context(), s.Engine.Config.Get().Tuning()); err != nil {
 		slog.Warn("réglages aria2 non appliqués", "err", err)
 	}
-	out := map[string]any{"ok": true}
-	if newKey {
-		s.Engine.Debrid.ResetBlocks()
-		out["account"] = s.accountStatus(r.Context(), true)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
+	dl := s.Engine.Debrid
+	candidate := debridlink.New(dl.Base, func() string { return key })
+	candidate.HTTP = dl.HTTP
+	info, err := readAccount(r.Context(), candidate)
+	if err != nil {
+		code := http.StatusBadGateway
+		if debridlink.Code(err) == "badToken" || debridlink.Code(err) == "access_denied" {
+			code = http.StatusBadRequest
+		}
+		fail(w, code, "clé non enregistrée. "+err.Error())
+		return
+	}
+	s.accountMu.Lock()
+	err = s.Engine.Config.Update(func(set *engine.Settings) error {
+		set.DebridKey = key
+		return nil
+	})
+	if err == nil {
+		s.account, s.accAt = info, time.Now()
+		dl.ResetBlocks()
 		s.Engine.RetryAll()
 	}
-	writeJSON(w, 200, out)
+	s.accountMu.Unlock()
+	s.reply(w, err, map[string]any{"ok": true, "account": info})
 }
 
 func (s *Server) instance(id string) (arr.Instance, bool) {

@@ -60,7 +60,8 @@ Ouvre ensuite http://adresse-du-serveur:8585 :
 
 1. Crée ton compte.
 2. Dans les réglages, colle ta
-   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey).
+   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey). Conveyarr
+   vérifie la clé avant de remplacer celle que tu as déjà enregistrée.
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
    Clique sur « Connecter » pour chacun.
 
@@ -106,8 +107,9 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 - **Release refusée** par Debrid-Link : les recherches automatiques de Radarr et
   Sonarr l'ignorent pendant 1 h ou 24 h selon la raison. Un ajout à la main
   redemande toujours.
-- **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
-  affichés en haut des transferts.
+- **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
+  toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
+  télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
 - **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
   tous les épisodes annoncés n'ont pas été importés. La raison est affichée.

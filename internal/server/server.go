@@ -53,11 +53,13 @@ type Server struct {
 	Logs    *Logs
 	Version string
 
-	mu       sync.Mutex
-	fails    map[string]*loginFails
-	releases map[string]cachedRelease
-	account  accountInfo
-	accAt    time.Time
+	mu        sync.Mutex
+	fails     map[string]*loginFails
+	releases  map[string]cachedRelease
+	accountMu sync.Mutex
+	account   accountInfo
+	accAt     time.Time
+	tuningMu  sync.Mutex
 }
 
 type loginFails struct {
@@ -315,36 +317,41 @@ type accountInfo struct {
 	Premium  int64                       `json:"premiumDays"`
 	Limits   map[string]debridlink.Limit `json:"limits,omitempty"`
 	Username string                      `json:"username,omitempty"`
+	LimitsAt int64                       `json:"limitsAt,omitempty"`
 }
 
-// accountStatus returns the Debrid-Link account, refreshed every ten minutes.
-func (s *Server) accountStatus(ctx context.Context, force bool) accountInfo {
-	s.mu.Lock()
-	if !force && time.Since(s.accAt) < 10*time.Minute {
-		defer s.mu.Unlock()
-		return s.account
-	}
-	s.accAt = time.Now() // one refresh at a time
-	s.mu.Unlock()
-
-	// A closed browser tab must not leave an error for the next visitor.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+// Do not let a failed key check replace the current account or its limits.
+func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	var info accountInfo
-	a, err := s.Engine.Debrid.Account(ctx)
+	a, err := dl.Account(ctx)
 	if err != nil {
-		info.Error = err.Error()
-	} else {
-		info = accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
-		if info.Limits, err = s.Engine.Debrid.Limits(ctx); err != nil {
-			slog.Debug("limites Debrid-Link indisponibles", "err", err)
-		}
+		return accountInfo{Error: err.Error()}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.account = info
-	if err != nil {
-		s.accAt = time.Now().Add(-9 * time.Minute) // try again in a minute
+	if a.Username == "" {
+		err = errors.New("réponse Debrid-Link incomplète")
+		return accountInfo{Error: err.Error()}, err
 	}
-	return info
+	info := accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+	if info.Limits, err = dl.Limits(ctx); err != nil {
+		slog.Debug("limites Debrid-Link indisponibles", "err", err)
+	} else if len(info.Limits) > 0 {
+		info.LimitsAt = time.Now().Unix()
+	}
+	return info, nil
+}
+
+func (s *Server) accountStatus(ctx context.Context) accountInfo {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	ttl := 10 * time.Minute
+	if s.account.LimitsAt == 0 {
+		ttl = time.Minute
+	}
+	if time.Since(s.accAt) >= ttl {
+		// A closed browser tab must not leave an error for the next visitor.
+		s.account, _ = readAccount(context.WithoutCancel(ctx), s.Engine.Debrid)
+		s.accAt = time.Now()
+	}
+	return s.account
 }
