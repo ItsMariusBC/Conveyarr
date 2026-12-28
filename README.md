@@ -153,7 +153,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 ## Bon à savoir
 
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
-  en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
+  en cours dans `.incomplete`. Le journal indique le dossier. Les morceaux
+  inachevés sont effacés. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
 - **Historique** : tu y retrouves les transferts retirés de la file. Si Radarr
   ou Sonarr ne répond pas au retrait, vérifie l’import dans l’application.
@@ -168,8 +169,6 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   « Réessayer ». Les fichiers déjà rapatriés sont conservés.
 - **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
   Une application peut en revanche reprendre un ajout fait à la main.
-  Si deux envois simultanés annoncent le même ajout, la file ne garde
-  qu’un seul transfert.
 - **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
   qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
   ajoute un suffixe. Une catégorie encore utilisée ne peut pas être supprimée.

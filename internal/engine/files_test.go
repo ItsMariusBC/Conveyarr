@@ -327,13 +327,21 @@ func TestDeleteKeepsCompletedEpisodes(t *testing.T) {
 			e := fileEngine(t)
 			it := readyItem(t, e)
 			it.Phase = phase
-			it.Files = append(it.Files, &File{Path: "later.mkv", Size: 10})
+			later := &File{Path: "later.mkv", Size: 10, SourceID: partial}
+			it.Files = append(it.Files, later)
+			writeFile(t, e.partPath(it, later), "piece")
+			writeFile(t, e.partPath(it, later)+".aria2", "control")
 			if err := e.Delete(it.Hash, false); err != nil {
 				t.Fatal(err)
 			}
 			e.wg.Wait()
 			e.finalize(it) // already scheduled by the local loop
 			checkFile(t, e.partPath(it, it.Files[0]), "data")
+			for _, name := range []string{e.partPath(it, later), e.partPath(it, later) + ".aria2"} {
+				if _, err := os.Stat(name); !os.IsNotExist(err) {
+					t.Errorf("unfinished piece left behind: %s", name)
+				}
+			}
 		})
 	}
 }

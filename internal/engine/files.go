@@ -473,11 +473,12 @@ func (e *Engine) cleanStage(it *Item) error {
 	return nil
 }
 
-// cleanPart removes the downloads from the incomplete folder.
-func (e *Engine) cleanPart(it *Item) error {
+// cleanPart removes the downloads from the incomplete folder, or only the
+// unfinished ones.
+func (e *Engine) cleanPart(it *Item, finished bool) error {
 	dir := e.partDir(it)
 	for _, f := range it.Files {
-		if f.SourceID == "" {
+		if f.SourceID == "" || !finished && (f.Done || f.SourceID != partial) {
 			continue
 		}
 		if f.SourceID == partial {
@@ -502,8 +503,13 @@ func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
 	if !deleteFiles {
 		if it.Folder == "" {
 			dir = e.partDir(it)
+			if err := e.cleanPart(it, false); err != nil {
+				return err
+			}
 		}
-		slog.Info("fichiers conservés", "dossier", dir)
+		if _, err := os.Lstat(dir); err == nil {
+			slog.Info("fichiers conservés", "dossier", dir)
+		}
 		return nil
 	}
 	if it.Folder != "" {
@@ -519,7 +525,7 @@ func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
 			return err
 		}
 	}
-	return e.cleanPart(it)
+	return e.cleanPart(it, true)
 }
 
 func syncDir(dir string) error {
