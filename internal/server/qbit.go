@@ -41,7 +41,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v2/auth/login", s.qbitLogin)
 	mux.HandleFunc("/api/v2/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: qbitCookie, Path: "/", MaxAge: -1})
+		s.logout(w, r, qbitCookie, "qbit")
 	})
 	handle("app/version", text(qbitVersion))
 	handle("app/webapiVersion", text(qbitAPI))
@@ -150,7 +150,7 @@ func (s *Server) qbitAllowed(r *http.Request) bool {
 	if key, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found {
 		return same(key, set.ClientPass)
 	}
-	return hasSession(r, set.SessionSecret, qbitCookie, "qbit")
+	return hasSession(r, set, qbitCookie, "qbit")
 }
 
 func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
@@ -166,7 +166,8 @@ func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	good, limited := s.login(r, s.Engine.Config.Get(), r.FormValue("username"), r.FormValue("password"), true)
+	set := s.Engine.Config.Get()
+	good, limited := s.login(r, set, r.FormValue("username"), r.FormValue("password"), true)
 	if limited {
 		http.Error(w, "User's IP is banned for too many failed login attempts", http.StatusForbidden)
 		return
@@ -175,7 +176,7 @@ func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "Fails.")
 		return
 	}
-	s.setSession(w, r, qbitCookie, "qbit", http.SameSiteStrictMode)
+	setSession(w, r, set.SessionSecret, qbitCookie, "qbit", http.SameSiteStrictMode)
 	io.WriteString(w, "Ok.")
 }
 

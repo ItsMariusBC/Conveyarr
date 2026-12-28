@@ -37,7 +37,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	}
 	private := func(route string, h http.HandlerFunc) {
 		open(route, func(w http.ResponseWriter, r *http.Request) {
-			if !hasSession(r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui") {
+			if !hasSession(r, s.Engine.Config.Get(), sessionCookie, "ui") {
 				fail(w, http.StatusUnauthorized, "connexion requise")
 				return
 			}
@@ -57,14 +57,15 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	open("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		set := s.Engine.Config.Get()
 		writeJSON(w, 200, map[string]any{
-			"setup": set.PasswordHash == "", "auth": hasSession(r, set.SessionSecret, sessionCookie, "ui"), "version": s.Version,
+			"setup": set.PasswordHash == "", "auth": hasSession(r, set, sessionCookie, "ui"), "version": s.Version,
 		})
 	})
 	open("POST /api/setup", s.apiSetup)
 	open("POST /api/login", s.apiLogin)
 	open("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		if s.logout(w, r, sessionCookie, "ui") {
+			writeJSON(w, 200, map[string]bool{"ok": true})
+		}
 	})
 
 	private("GET /api/state", s.apiState)
@@ -179,7 +180,7 @@ func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
 		return c.apply(set)
 	})
 	if err == nil {
-		s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+		setSession(w, r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 		slog.Info("compte créé", "utilisateur", c.Username)
 	}
 	s.reply(w, err, map[string]bool{"ok": true})
@@ -190,7 +191,8 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	good, limited := s.login(r, s.Engine.Config.Get(), c.Username, c.Password, false)
+	set := s.Engine.Config.Get()
+	good, limited := s.login(r, set, c.Username, c.Password, false)
 	if limited {
 		fail(w, http.StatusTooManyRequests, "trop d'essais, réessaie dans 5 minutes")
 		return
@@ -199,7 +201,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "identifiant ou mot de passe incorrect")
 		return
 	}
-	s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+	setSession(w, r, set.SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -215,7 +217,7 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 		return c.apply(set)
 	})
 	if err == nil {
-		s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+		setSession(w, r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 	}
 	s.reply(w, err, map[string]bool{"ok": true})
 }

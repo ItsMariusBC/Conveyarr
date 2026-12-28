@@ -428,3 +428,34 @@ func TestLoginAttempts(t *testing.T) {
 		}
 	}
 }
+
+func TestLogout(t *testing.T) {
+	r := newRig(t)
+	ui, other, qb := client(), client(), client()
+	u, _ := url.Parse(r.url)
+	good := map[string]string{"username": "me", "password": "long enough"}
+	r.api(ui, "POST", "/setup", good)
+	r.api(other, "POST", "/login", good)
+	set := r.eng.Config.Get()
+	r.form(qb, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	for _, tc := range []struct {
+		c            *http.Client
+		logout, path string
+		want         int
+	}{
+		{ui, "/logout", "/settings", 401},
+		{qb, "/v2/auth/logout", "/v2/app/version", 403},
+	} {
+		cookies := tc.c.Jar.Cookies(u)
+		if len(cookies) == 0 {
+			t.Fatal("no session")
+		}
+		code, body := r.api(tc.c, "POST", tc.logout, nil)
+		r.want("logout", code, body, 200, "")
+		tc.c.Jar.SetCookies(u, cookies)
+		code, body = r.api(tc.c, "GET", tc.path, nil)
+		r.want("revoked session", code, body, tc.want, "")
+		code, body = r.api(other, "GET", "/settings", nil)
+		r.want("other session", code, body, 200, "")
+	}
+}

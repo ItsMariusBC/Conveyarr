@@ -121,8 +121,12 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
   }, [toast])
 
   const logout = async () => {
-    await api('POST', '/logout').catch(() => {})
-    onLogout()
+    try {
+      await api('POST', '/logout')
+      onLogout()
+    } catch (e) {
+      toast(message(e), 'bad')
+    }
   }
 
   return (

@@ -107,7 +107,7 @@ func run(port string, logs *server.Logs) error {
 			s.DebridKey = os.Getenv("DEBRIDLINK_API_KEY")
 		}
 		if os.Getenv("CONVEYARR_RESET_LOGIN") != "" {
-			s.Username, s.PasswordHash = "", ""
+			s.Username, s.PasswordHash, s.SessionSecret = "", "", ""
 			slog.Warn("identifiants effacés : ouvre l'interface pour en créer de nouveaux, puis retire CONVEYARR_RESET_LOGIN")
 		}
 		return nil

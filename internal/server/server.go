@@ -122,9 +122,8 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-// Sessions are signed tokens "expiry.scope.signature". Changing the secret
-// revokes all of them.
-
+// Sessions are signed tokens "expiry.scope:nonce.signature". Older tokens
+// have no nonce. Changing the secret revokes every session.
 func sign(secret, scope string, exp int64) string {
 	payload := strconv.FormatInt(exp, 10) + "." + scope
 	m := hmac.New(sha256.New, []byte(secret))
@@ -132,25 +131,47 @@ func sign(secret, scope string, exp int64) string {
 	return payload + "." + hex.EncodeToString(m.Sum(nil))
 }
 
-func valid(secret, scope, token string) bool {
-	expS, _, ok := strings.Cut(token, ".")
-	exp, err := strconv.ParseInt(expS, 10, 64)
-	return ok && err == nil && time.Now().Unix() < exp &&
-		subtle.ConstantTimeCompare([]byte(token), []byte(sign(secret, scope, exp))) == 1
-}
-
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request, name, scope string, site http.SameSite) {
+func setSession(w http.ResponseWriter, r *http.Request, secret, name, scope string, site http.SameSite) {
 	exp := time.Now().Add(sessionLife)
 	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: sign(s.Engine.Config.Get().SessionSecret, scope, exp.Unix()), Path: "/",
+		Name: name, Value: sign(secret, scope+":"+engine.RandomToken(16), exp.Unix()), Path: "/",
 		HttpOnly: true, SameSite: site, Expires: exp,
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 	})
 }
 
-func hasSession(r *http.Request, secret, name, scope string) bool {
+func hasSession(r *http.Request, set engine.Settings, name, scope string) bool {
 	c, err := r.Cookie(name)
-	return err == nil && valid(secret, scope, c.Value)
+	if err != nil || set.RevokedSessions[c.Value] != 0 {
+		return false
+	}
+	expS, rest, _ := strings.Cut(c.Value, ".")
+	exp, err := strconv.ParseInt(expS, 10, 64)
+	id, _, _ := strings.Cut(rest, ".")
+	kind, _, _ := strings.Cut(id, ":")
+	return err == nil && time.Now().Unix() < exp && kind == scope && same(c.Value, sign(set.SessionSecret, id, exp))
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, name, scope string) bool {
+	set := s.Engine.Config.Get()
+	if hasSession(r, set, name, scope) {
+		c, _ := r.Cookie(name)
+		expS, _, _ := strings.Cut(c.Value, ".")
+		exp, _ := strconv.ParseInt(expS, 10, 64)
+		err := s.Engine.Config.Update(func(current *engine.Settings) error {
+			if current.RevokedSessions == nil {
+				current.RevokedSessions = map[string]int64{}
+			}
+			current.RevokedSessions[c.Value] = exp
+			return nil
+		})
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "déconnexion impossible")
+			return false
+		}
+	}
+	http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1})
+	return true
 }
 
 func peerIP(r *http.Request) netip.Addr {
