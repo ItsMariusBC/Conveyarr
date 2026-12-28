@@ -3,14 +3,18 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 )
@@ -101,7 +105,6 @@ func readyItem(t *testing.T, e *Engine) *Item {
 	it := &Item{Hash: strings.Repeat("a", 40), Name: "Film.mkv", Phase: Local, Files: []*File{f}, busy: true}
 	e.items[it.Hash] = it
 	writeFile(t, e.partPath(it, f), "data")
-	it.PartID = fileIDForTest(t, e.partDir(it))
 	e.fileComplete(it, f)
 	return it
 }
@@ -235,9 +238,7 @@ func TestCopyAndRecoverStage(t *testing.T) {
 	dir := filepath.Join(e.root, it.Stage)
 	dst := filepath.Join(dir, f.Path)
 	writeFile(t, dst, "")
-	stage, _ := os.Stat(dir)
-	file, _ := os.Stat(dst)
-	it.FolderID, f.FinalID = fileID(stage), fileID(file)
+	f.FinalID = partial
 	if err := e.save(it); err != nil {
 		t.Fatal(err)
 	}
@@ -458,8 +459,6 @@ func TestInterruptedRemoval(t *testing.T) {
 func TestDeleteLeavesUnrelatedControlFile(t *testing.T) {
 	e := fileEngine(t)
 	it := readyItem(t, e)
-	st, _ := os.Stat(e.partDir(it))
-	it.PartID = fileID(st)
 	f := it.Files[0]
 	f.Done = false
 	control := e.partPath(it, f) + ".aria2"
@@ -551,24 +550,23 @@ func TestCategoryDirectoriesStayDistinct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]string{fileIDForTest(t, filepath.Join(it.SavePath, it.Folder)): "transfer"}
+	dirs := []string{filepath.Join(it.SavePath, it.Folder)}
 	for _, name := range names {
 		dir := e.CategoryPath(name)
-		id := fileIDForTest(t, dir)
-		if other := seen[id]; other != "" || restart.CategoryPath(name) != dir {
-			t.Errorf("%s shares %s with %q or changed path on restart", name, dir, other)
+		if restart.CategoryPath(name) != dir {
+			t.Errorf("%s changed path on restart", name)
 		}
-		seen[id] = name
+		st, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range dirs {
+			if o, err := os.Stat(other); err != nil || os.SameFile(st, o) {
+				t.Errorf("%s shares %s, %v", name, other, err)
+			}
+		}
+		dirs = append(dirs, dir)
 	}
-}
-
-func fileIDForTest(t *testing.T, name string) string {
-	t.Helper()
-	st, err := os.Stat(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fileID(st)
 }
 
 func TestPlanReservesDirectoriesAndControls(t *testing.T) {
@@ -654,32 +652,10 @@ func TestStartPreservesUnknownFiles(t *testing.T) {
 	}
 }
 
-func TestReplacedPartialDirectory(t *testing.T) {
-	e := fileEngine(t)
-	hash, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	it := e.item(hash)
-	it.Phase = Local
-	f := &File{Path: "file.nfo"}
-	it.Files = []*File{f}
-	dir := e.partDir(it)
-	if err := os.Rename(dir, dir+".old"); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(dir, "extra"), "mine")
-	e.start(ref{it, f}, Settings{})
-	if _, err := os.Stat(filepath.Join(dir, f.Path)); !os.IsNotExist(err) {
-		t.Error("wrote to a replaced directory")
-	}
-	checkFile(t, filepath.Join(dir, "extra"), "mine")
-}
-
 func TestPrepareFileRefusesAnotherDownload(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "film.mkv"), "mine")
-	if _, err := prepareFile(dir, "film.mkv", ""); err == nil {
+	if err := prepareFile(dir, "film.mkv", false); err == nil {
 		t.Error("accepted a file without a matching reservation")
 	}
 }
@@ -687,7 +663,7 @@ func TestPrepareFileRefusesAnotherDownload(t *testing.T) {
 func TestPrepareFileProtectsControls(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "film.mkv.aria2"), "mine")
-	if _, err := prepareFile(dir, "film.mkv", ""); err == nil {
+	if err := prepareFile(dir, "film.mkv", false); err == nil {
 		t.Fatal("reserved a name with an existing control file")
 	}
 }
@@ -707,24 +683,162 @@ func TestPublishSucceedsWhenSourceCleanupFails(t *testing.T) {
 	checkFile(t, filepath.Join(it.SavePath, it.Folder, it.Files[0].Path), "data")
 }
 
-func TestPublishChecksWorkingDirectory(t *testing.T) {
+// A copy has other inodes and dates, as volumes do after some reboots.
+func TestRestoredCopyIsStillOurs(t *testing.T) {
+	for _, phase := range []Phase{Local, Done} {
+		t.Run(string(phase), func(t *testing.T) {
+			e := fileEngine(t)
+			it := readyItem(t, e)
+			later := &File{Path: "later.mkv", Size: 10, SourceID: partial, Completed: 2}
+			if phase == Done {
+				e.finalize(it)
+			} else {
+				it.Files = append(it.Files, later)
+				writeFile(t, e.partPath(it, later), "da")
+				writeFile(t, e.partPath(it, later)+".aria2", "control")
+			}
+			if err := e.save(it); err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			if err := os.CopyFS(root, os.DirFS(e.root)); err != nil {
+				t.Fatal(err)
+			}
+			restart, err := New(e.db, e.Config, nil, &aria2.Client{}, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := restart.items[it.Hash]
+			if _, have := got.size(); got.Phase != phase || !got.Files[0].Done || phase == Local && have != 6 {
+				t.Fatalf("lost its files: %s %q", got.Phase, got.Error)
+			}
+			if err := restart.Delete(it.Hash, true); err != nil {
+				t.Fatal(err)
+			}
+			restart.wg.Wait()
+			filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err != nil || !d.IsDir() {
+					t.Errorf("left on disk: %s %v", p, err)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+func TestUpgradeCleansOldTransfers(t *testing.T) {
 	e := fileEngine(t)
 	it := readyItem(t, e)
-	dir := e.partDir(it)
-	it.PartID = fileIDForTest(t, dir)
-	if err := os.Rename(dir, dir+".old"); err != nil {
-		t.Fatal(err)
-	}
-	f := it.Files[0]
-	if err := os.MkdirAll(filepath.Dir(e.partPath(it, f)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(filepath.Join(dir+".old", f.Path), e.partPath(it, f)); err != nil {
-		t.Fatal(err)
-	}
 	e.finalize(it)
-	if it.Phase == Done {
-		t.Error("used an unreserved folder")
+	it.Files[0].SourceID, it.Files[0].FinalID = "", "" // the previous version
+	if err := e.save(it); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.Delete(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	restart.wg.Wait()
+	if _, err := os.Stat(filepath.Join(it.SavePath, it.Folder)); !os.IsNotExist(err) {
+		t.Error("files of the previous version left on disk", err)
+	}
+}
+
+// The application moves the files: it alone can tell an import from a loss.
+func TestMissingFilesAfterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		left, history bool
+		want          Phase
+	}{{"partly imported pack", true, false, Done}, {"imported while stopped", false, true, Done}, {"lost", false, false, Failed}} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/queue"):
+					w.Write([]byte(`{"records":[]}`))
+				case strings.HasSuffix(r.URL.Path, "/history") && tc.history:
+					fmt.Fprintf(w, `{"records":[{"eventType":"downloadFolderImported","downloadId":%q,"date":%q}]}`,
+						strings.Repeat("A", 40), time.Now().Add(time.Hour).Format(time.RFC3339))
+				case strings.HasSuffix(r.URL.Path, "/history"):
+					w.Write([]byte(`{"records":[]}`))
+				default:
+					w.Write([]byte(`{}`))
+				}
+			}))
+			defer app.Close()
+			e := fileEngine(t)
+			e.Config.s.Arrs = []arr.Instance{{ID: "1", Kind: "sonarr", Name: "Sonarr", URL: app.URL, APIKey: "test", Category: "tv"}}
+			it := readyItem(t, e)
+			it.Category = "tv"
+			second := &File{Path: "second.mkv", Size: 4, Percent: 100}
+			it.Files = append(it.Files, second)
+			writeFile(t, e.partPath(it, second), "data")
+			e.fileComplete(it, second)
+			e.finalize(it)
+			dir := filepath.Join(it.SavePath, it.Folder)
+			gone := dir
+			if tc.left {
+				gone = filepath.Join(dir, second.Path)
+			}
+			if err := os.RemoveAll(gone); err != nil {
+				t.Fatal(err)
+			}
+			restart, err := New(e.db, e.Config, nil, nil, e.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restart.ctx = t.Context()
+			got := restart.items[it.Hash]
+			if got.Phase != Done {
+				t.Fatal("gave up before asking the application")
+			}
+			restart.arrTick()
+			if got.Phase != tc.want || got.Imported != tc.history {
+				t.Errorf("got %s %q, imported %v", got.Phase, got.Error, got.Imported)
+			}
+		})
+	}
+}
+
+func TestPublishWithoutHardLinks(t *testing.T) {
+	link = func(string, string) error { return syscall.EPERM }
+	defer func() { link = os.Link }()
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	f := it.Files[0]
+	it.SavePath, it.SaveDir, it.Folder, it.Stage = e.root, ".", "Film", ".conveyarr-test"
+	stage := filepath.Join(e.root, it.Stage)
+	if err := e.save(it); err != nil { // the crash happens before the next one
+		t.Fatal(err)
+	}
+	if err := stageFile(e.partPath(it, f), filepath.Join(stage, f.Path), f); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
 	}
 	checkFile(t, e.partPath(it, f), "data")
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Error("hidden folder left on disk", err)
+	}
+	got := restart.items[it.Hash]
+	restart.finalize(got)
+	if got.Phase != Done {
+		t.Fatal(got.Error)
+	}
+	checkFile(t, filepath.Join(e.root, "Film", f.Path), "data")
+	if _, err := os.Stat(e.partDir(it)); !os.IsNotExist(err) {
+		t.Error("source left on disk", err)
+	}
+}
+
+func TestAccentsStayReadable(t *testing.T) {
+	alone := planFiles([]debridlink.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, nil, false)
+	if alone[0].Path != "Ame\u0301lie.mkv" {
+		t.Errorf("renamed without a reason: %s", alone[0].Path)
+	}
 }

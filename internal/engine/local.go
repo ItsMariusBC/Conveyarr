@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -163,12 +164,12 @@ func (e *Engine) start(r ref, set Settings) {
 			err = e.save(r.it)
 		}
 	}
-	dir, rel, source := e.partDir(r.it), r.f.Path, r.f.SourceID
+	dir, rel, ours := e.partDir(r.it), r.f.Path, r.f.SourceID == partial
 	path, url, size := e.partPath(r.it, r.f), r.f.url, r.f.Size
 	e.mu.Unlock()
 
 	if err == nil {
-		source, err = prepareFile(dir, rel, source)
+		err = prepareFile(dir, rel, ours)
 	}
 	if err != nil {
 		e.mu.Lock()
@@ -179,7 +180,7 @@ func (e *Engine) start(r ref, set Settings) {
 		return
 	}
 	e.mu.Lock()
-	r.f.SourceID = source
+	r.f.SourceID = partial
 	if size == 0 {
 		e.fileComplete(r.it, r.f)
 		e.mu.Unlock()
@@ -214,7 +215,7 @@ func (e *Engine) item(hash string) *Item {
 
 func (e *Engine) fileComplete(it *Item, f *File) {
 	st, err := localStat(e.partDir(it), f.Path)
-	if err != nil || !st.Mode().IsRegular() || (f.SourceID != "" && fileID(st) != f.SourceID) {
+	if err != nil || !st.Mode().IsRegular() {
 		e.fileFailed(it, f, "", "fichier introuvable après téléchargement, vérifie le dossier partagé avec aria2")
 		return
 	}
@@ -275,7 +276,7 @@ func (e *Engine) finalize(it *Item) {
 	err := e.publish(it)
 	it.busy = false
 	if err != nil {
-		if cleanErr := it.cleanStage(); cleanErr != nil {
+		if cleanErr := e.cleanStage(it); cleanErr != nil {
 			slog.Warn("copie interrompue conservée", "err", cleanErr)
 		}
 		it.setFailed(FailLocal, "publication impossible : "+err.Error())
@@ -286,7 +287,7 @@ func (e *Engine) finalize(it *Item) {
 	}
 	it.Stage, it.Phase, it.DoneAt, it.notice = "", Done, time.Now(), ""
 	if err := e.save(it); err != nil {
-		// The saved reservation identifies the published directory on restart.
+		// The saved plan identifies the published directory on restart.
 		it.setFailed(FailLocal, "publication à vérifier : "+err.Error())
 		e.mu.Unlock()
 		return
@@ -300,7 +301,7 @@ func (e *Engine) finalize(it *Item) {
 		slog.Warn("synchronisation impossible, source conservée", "err", err)
 		return
 	}
-	if err := it.cleanFolder(e.partDir(it), it.PartID, true); err != nil {
+	if err := e.cleanPart(it); err != nil {
 		slog.Warn("source conservée après publication", "err", err)
 	}
 }
@@ -310,7 +311,7 @@ func (e *Engine) publish(it *Item) error {
 	if it.published() {
 		return nil
 	}
-	if err := it.cleanStage(); err != nil {
+	if err := e.cleanStage(it); err != nil {
 		return err
 	}
 	if err := e.checkPart(it); err != nil && !os.IsNotExist(err) {
@@ -334,17 +335,16 @@ func (e *Engine) publish(it *Item) error {
 			name = fmt.Sprintf("%s [%s-%d]", folderName(it.Name), it.Hash[:8], n)
 		}
 	}
-	stage := ".conveyarr-" + RandomToken(16)
-	tmp := filepath.Join(base, stage)
+	it.SavePath, it.Folder, it.Stage = base, name, ".conveyarr-"+RandomToken(16)
+	it.SaveDir, _ = filepath.Rel(e.root, base)
+	// Save the place first: a crash must not leave an unknown hidden folder.
+	if err := e.save(it); err != nil {
+		return err
+	}
+	tmp := filepath.Join(base, it.Stage)
 	if err := os.Mkdir(tmp, 0o777); err != nil {
 		return err
 	}
-	st, err := os.Lstat(tmp)
-	if err != nil {
-		return err
-	}
-	it.SavePath, it.Folder, it.Stage, it.FolderID = base, name, stage, fileID(st)
-	it.SaveDir, _ = filepath.Rel(e.root, base)
 
 	var copies []*File
 	for _, f := range it.Files {
@@ -356,17 +356,10 @@ func (e *Engine) publish(it *Item) error {
 			return fmt.Errorf("fichier absent ou modifié : %s", f.Path)
 		}
 		from := filepath.Join(src, f.Path)
-		if f.SourceID == "" {
-			st, err := os.Lstat(from)
-			if err != nil {
-				return err
-			}
-			f.SourceID = stamp(st)
-		}
 		if err := stageFile(from, filepath.Join(tmp, f.Path), f); err != nil {
 			return err
 		}
-		if f.FinalID != f.SourceID {
+		if f.FinalID == partial {
 			copies = append(copies, f)
 		}
 	}
@@ -392,8 +385,15 @@ func (e *Engine) publish(it *Item) error {
 			return err
 		}
 	}
-	if err := it.checkStage(tmp); err != nil {
-		return err
+	found := false
+	for _, f := range it.Files {
+		if !f.Skip && !matches(tmp, f, f.FinalID) {
+			return fmt.Errorf("copie incomplète : %s", f.Path)
+		}
+		found = found || !f.Skip
+	}
+	if !found {
+		return errors.New("aucun fichier terminé")
 	}
 	return os.Rename(tmp, filepath.Join(base, name))
 }

@@ -44,9 +44,10 @@ type File struct {
 	// only fills the gap after a restart.
 	Completed int64 `json:"completed,omitempty"`
 
-	SourceID  string `json:"sourceId,omitempty"`
-	FinalID   string `json:"finalId,omitempty"`
-	ControlID string `json:"controlId,omitempty"`
+	// What Conveyarr wrote: its stamp, or partial while it grows. Empty when the
+	// file may be someone else's.
+	SourceID string `json:"sourceId,omitempty"` // in the incomplete folder
+	FinalID  string `json:"finalId,omitempty"`  // in the final one
 
 	url     string
 	gid     string
@@ -96,6 +97,7 @@ type Item struct {
 	Imported  bool   `json:"imported,omitempty"`
 
 	diskMu       sync.Mutex // publication and removal of this item
+	lost         bool       // no file left at startup, ask the application why
 	notice       string     // why it waits
 	remoteStatus int
 	remoteSpeed  int64

@@ -321,23 +321,18 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	}
 	e.deleting[hash] = true
 	delete(e.items, hash)
-	active := map[string]*File{}
+	var active []string
 	for _, f := range it.Files {
 		if f.gid != "" {
-			active[f.gid] = f
+			active = append(active, f.gid)
 			f.gid = ""
 		}
 	}
 	done, rec := it.Phase == Done, record(it)
 	e.mu.Unlock()
 
-	for g, f := range active {
+	for _, g := range active {
 		e.Aria.Remove(e.ctx, g)
-		if st, err := localStat(e.partDir(it), f.Path); err == nil && fileID(st) == f.SourceID {
-			if c, err := localStat(e.partDir(it), f.Path+".aria2"); err == nil {
-				f.ControlID = stamp(c)
-			}
-		}
 	}
 	err := e.deleteFiles(it, *it.Removing)
 
@@ -459,8 +454,9 @@ func (e *Engine) arrTick() {
 			q, queued := queue[j.hash]
 			if j.done {
 				imported := false
+				var unknown error
 				if !queued {
-					imported, _ = inst.Imported(ctx, j.hash, j.it.AddedAt)
+					imported, unknown = inst.Imported(ctx, j.hash, j.it.AddedAt)
 				}
 				e.mu.Lock()
 				j.it.arrState, j.it.arrReasons = q.State, q.Reasons()
@@ -468,6 +464,10 @@ func (e *Engine) arrTick() {
 					j.it.Imported, j.it.arrState = true, "imported"
 					e.releaseRemote(j.it, set) // the application may keep the download
 					slog.Info("importé", "nom", j.it.Name, "app", inst.Name)
+				} else if j.it.lost && unknown == nil && q.State != "importing" {
+					if j.it.lost = !j.it.present(); j.it.lost {
+						e.filesLost(j.it)
+					}
 				}
 				e.save(j.it)
 				e.mu.Unlock()
