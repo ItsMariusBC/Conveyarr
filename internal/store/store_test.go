@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -50,5 +52,28 @@ func TestRemovalTransaction(t *testing.T) {
 	}
 	if h := db.History(); len(h) != 1 || string(h[0]) != `"imported"` {
 		t.Fatal("missing import", h)
+	}
+}
+
+func TestUnchangedItemDoesNotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	save := func() []byte {
+		t.Helper()
+		if err := db.PutItem("a", "waiting"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(save(), save()) {
+		t.Error("unchanged item triggered a write")
 	}
 }

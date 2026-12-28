@@ -2,6 +2,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -47,12 +48,24 @@ func Open(path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
+var errUnchanged = errors.New("valeur inchangée")
+
 func (s *Store) put(bucket []byte, key string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucket).Put([]byte(key), raw) })
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucket)
+		if bytes.Equal(b.Get([]byte(key)), raw) {
+			return errUnchanged // even an empty commit would write to disk
+		}
+		return b.Put([]byte(key), raw)
+	})
+	if err == errUnchanged {
+		return nil
+	}
+	return err
 }
 
 // GetMeta reads a named document into v. It reports whether it exists.
