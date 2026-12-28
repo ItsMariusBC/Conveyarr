@@ -1,19 +1,21 @@
 import { useState } from 'react'
 import { api, inUse, message, names, type Settings } from '../api'
 import { useToast } from '../ui'
-import { Group, SaveBar, SectionTitle, Setting, TextSetting, Toggle } from './SettingsParts'
+import { Group, SectionForm, Setting, TextSetting, Toggle } from './SettingsParts'
 
 type Values = Omit<Settings, 'ignoreExt'> & { ignoreExt: string }
 export type Changes = Partial<Values>
 
-export function Downloads({ settings, reload, changes, setChanges, hidden }: {
+interface Props {
   settings: Settings
   reload: () => Promise<void>
   changes: Changes
   setChanges: (next: Changes | ((current: Changes) => Changes)) => void
   hidden: boolean
-}) {
-  const service = names(inUse(settings))
+}
+
+/** The values of a section, saved together. */
+function useValues({ settings, reload, changes, setChanges }: Props) {
   const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
   const [original, setOriginal] = useState(values)
   const s = { ...values, ...changes }
@@ -49,6 +51,10 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
       setBusy(false)
     }
   }
+  const cancel = () => {
+    setChanges({})
+    setError(undefined)
+  }
 
   const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
     <Setting label={label} hint={hint}>
@@ -75,44 +81,47 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
   const toggle = (k: 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples' | 'makeRoom', label: string, hint: string) => (
     <Toggle label={label} hint={hint} checked={s[k]} onChange={(checked) => set(k, checked)} />
   )
+  return { s, set, amount, toggle, form: { onSave: save, onCancel: cancel, changed: changed.length > 0, busy, conflict, error } }
+}
 
+export function Downloads(props: Props) {
+  const { s, set, amount, toggle, form } = useValues(props)
   return (
-    <form
-      hidden={hidden}
-      className="flex min-w-0 flex-1 flex-col"
-      onSubmit={(e) => {
-        e.preventDefault()
-        save()
-      }}
-    >
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="@container max-w-3xl space-y-6 p-4 pb-10 md:p-6">
-          <SectionTitle title="Téléchargement" intro="Les valeurs par défaut conviennent à la plupart des serveurs." />
-          <Group title="Vitesse">
-            {amount('maxConcurrent', 'Fichiers en même temps', 20, { min: 1 })}
-            {amount('connections', 'Connexions par fichier', 16, { min: 1, hint: 'aria2 découpe chaque fichier. 16 au maximum.' })}
-            {amount('minSplitMB', 'Taille minimale d’un morceau', 1024, { min: 1, unit: 'Mio' })}
-            {amount('limitKB', 'Limite de vitesse', undefined, { unit: 'Mo/s', hint: '0 pour ne pas limiter.', scale: 1000 })}
-          </Group>
-          <Group title="Torrents">
-            {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
-            {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${service}. 0 pour ne jamais abandonner.` })}
-            {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Conveyarr demande une mise en liste noire. L’application décide si elle relance la recherche.')}
-          </Group>
-          <Group title="Fichiers">
-            {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
-            <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
-          </Group>
-          <Group title="Après l’import">
-            {toggle('removeRemote', `Nettoyer ${service}`, 'Seuls les torrents ajoutés par Conveyarr sont retirés, à la fin de leur partage.')}
-            {s.removeRemote && amount('seedHours', 'Partager les torrents pendant', 1440, { unit: 'h', hint: `Après leur téléchargement, ils restent sur ${service} jusque-là. Tes fichiers sont importés sans attendre.` })}
-            {s.removeRemote && amount('seedPrivateHours', 'Au moins, pour les trackers privés', 1440, { unit: 'h', hint: 'La plus longue des deux durées s’applique.' })}
-            {s.removeRemote && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée. Le minimum des trackers privés reste respecté.' })}
-            {s.removeRemote && toggle('makeRoom', 'Faire de la place quand un compte est plein', 'Si un transfert attend une place, le partage au meilleur ratio s’arrête. Le minimum des trackers privés et les fins que tu as choisies restent respectés.')}
-          </Group>
-        </div>
-      </div>
-      <SaveBar changed={changed.length > 0} busy={busy} conflict={conflict} error={error} onCancel={() => { setChanges({}); setError(undefined) }} />
-    </form>
+    <SectionForm id="telechargement" hidden={props.hidden} {...form}>
+      <Group title="Vitesse">
+        {amount('maxConcurrent', 'Fichiers en même temps', 20, { min: 1, hint: '4 au départ, 20 au maximum.' })}
+        {amount('connections', 'Connexions par fichier', 16, { min: 1, hint: 'aria2 découpe chaque fichier. 8 au départ, 16 au maximum.' })}
+        {amount('minSplitMB', 'Taille minimale d’un morceau', 1024, { min: 1, unit: 'Mio', hint: '4 Mio au départ.' })}
+        {amount('limitKB', 'Limite de vitesse', undefined, { unit: 'Mo/s', hint: '0 pour ne pas limiter.', scale: 1000 })}
+      </Group>
+      <Group title="Torrents">
+        {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
+        {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${names(inUse(props.settings))}. 0 pour ne jamais abandonner.` })}
+        {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Ils passent en liste noire, et l’application peut relancer une recherche.')}
+      </Group>
+      <Group title="Fichiers">
+        {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
+        <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
+      </Group>
+    </SectionForm>
+  )
+}
+
+export function Seeding(props: Props) {
+  const { s, amount, toggle, form } = useValues(props)
+  return (
+    <SectionForm id="partage" hidden={props.hidden} {...form}>
+      <Group title="Fin du partage">
+        {toggle('removeRemote', 'Retirer les torrents à la fin de leur partage', `De ${names(inUse(props.settings))}. Seuls ceux que Conveyarr a ajoutés sont concernés.`)}
+        {s.removeRemote && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
+        {s.removeRemote && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
+      </Group>
+      {s.removeRemote && (
+        <Group title="Cas particuliers">
+          {amount('seedPrivateHours', 'Durée minimale pour les trackers privés', 1440, { unit: 'h', hint: 'Elle passe avant le ratio. La plus longue des deux durées compte.' })}
+          {toggle('makeRoom', 'Faire de la place quand un compte est plein', 'Arrête le partage au meilleur ratio, sans écourter un minimum ni une fin choisie.')}
+        </Group>
+      )}
+    </SectionForm>
   )
 }

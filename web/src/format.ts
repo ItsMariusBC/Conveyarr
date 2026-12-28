@@ -31,4 +31,32 @@ const dateOnly = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'shor
 const timeOnly = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 export const when = (unix: number) => dateTime.format(unix * 1000)
 export const day = (unix: number) => dateOnly.format(unix * 1000)
+const hourOnly = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' })
+export const hour = (unix: number) => hourOnly.format(unix * 1000)
 export const clock = (unix: number) => timeOnly.format(unix * 1000)
+
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+
+/** « Aujourd’hui », « Hier » or the date. */
+export function dayTitle(unix: number) {
+  const date = new Date(unix * 1000)
+  const yesterday = new Date()
+  if (dayKey(date) === dayKey(yesterday)) return 'Aujourd’hui'
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (dayKey(date) === dayKey(yesterday)) return 'Hier'
+  const text = date.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
+  return text[0].toUpperCase() + text.slice(1)
+}
+
+/** Groups what follows each other on the same day. */
+export function byDay<T>(rows: T[], at: (row: T) => number) {
+  const days: T[][] = []
+  let last = ''
+  for (const row of rows) {
+    const key = dayKey(new Date(at(row) * 1000))
+    if (key === last) days.at(-1)!.push(row)
+    else days.push([row])
+    last = key
+  }
+  return days
+}

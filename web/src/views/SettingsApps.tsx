@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
 import { StatusBadge, type Status } from '../Belt'
 import { KeyField } from '../KeyField'
-import { Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
+import { Bone, Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
 import { Group, TextSetting } from './SettingsParts'
 
 const kinds: Record<AppKind, { name: string; port: number; icon: typeof Film01Icon }> = {
@@ -71,21 +71,39 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
           ))}
         </div>
       </Group>
+      <SearchOnly apps={settings.arrs} />
       <Group title="Adresse de Conveyarr">
         <TextSetting
           label="Vue par tes applications"
-          hint="Sur un même réseau Docker, par exemple http://conveyarr:8585."
+          hint="En Docker, par exemple http://conveyarr:8585."
           type="url"
           value={publicURL}
           onChange={(e) => setTypedURL(e.target.value)}
         />
-        {pending && <p role="status" className="text-sm text-warning">Adresse non enregistrée. Reconfigure chaque application pour l’enregistrer.</p>}
+        {pending && <p role="status" className="flex items-center text-sm text-warning">Adresse non enregistrée. Reconfigure chaque application pour l’enregistrer.</p>}
       </Group>
       {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={saved} />}
       {removing && <RemoveDialog app={removing} onClose={() => setRemoving(undefined)} reload={reload} />}
     </>
   )
 }
+
+export const SearchOnly = ({ apps }: { apps: { kind: AppKind }[] }) => apps.some((a) => a.kind === 'prowlarr') && (
+  <p className="-mt-3 text-sm text-pretty text-muted">Prowlarr sert à la recherche : ses envois directs ne sont pas importés par Radarr ou Sonarr.</p>
+)
+
+/** An application that loads. */
+export const AppBones = () => (
+  <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+    <Bone className="size-5! @max-xl:hidden" />
+    <div className="min-w-0 flex-1 basis-64">
+      <Bone className="my-1 w-32" />
+      <Bone className="mt-2.5 mb-1 w-80 max-w-full" />
+      <Bone className="mt-2 mb-1 w-32 @xl:hidden" />
+    </div>
+    <Bone className="h-10! w-46 rounded-field md:h-8! md:w-42" />
+  </div>
+)
 
 interface ConnectResult {
   others: string[] | null
@@ -141,11 +159,10 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
             <span className="font-medium wrap-anywhere">{app.name}</span>
             <StatusBadge status={badge} />
           </p>
-          <p className="mt-0.5 text-muted wrap-anywhere">
+          <p className="mt-0.5 text-muted wrap-anywhere @xl:truncate">
             {[app.url, `catégorie ${app.category}`, status?.version && `version ${status.version}`].filter(Boolean).join(' · ')}
           </p>
           {problem && <p className="mt-0.5 text-error wrap-anywhere">{problem}</p>}
-          {app.kind === 'prowlarr' && <p className="mt-0.5 text-pretty text-muted">Ses envois directs ne sont pas importés par Radarr ou Sonarr.</p>}
         </div>
         <div className="flex items-center gap-1">
           {problem && <Button onClick={refresh} disabled={busy} className="md:btn-sm">Réessayer</Button>}

@@ -98,6 +98,7 @@ export interface State {
   seeds: number
   /** Those the user has not seen. */
   alerts: number
+  alertTo: AlertTo
 }
 
 /** The service of a transfer, if one already has it. */
@@ -205,6 +206,9 @@ export type RefreshState = () => Promise<State | undefined>
 export interface HistoryEntry {
   name: string
   category: string
+  /** Unknown for the oldest entries, as `app`. */
+  provider?: Provider
+  app?: string
   size: number
   result: 'imported' | 'removed' | 'failed' | 'unverified'
   error?: string
@@ -215,10 +219,15 @@ export interface HistoryEntry {
 }
 
 export interface LogLine {
+  id: number
   time: number
   level: string
   text: string
+  /** Names and values. */
+  details?: [string, string][]
 }
+
+export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'problem'
 
 export interface Alert {
   id: number
@@ -231,6 +240,22 @@ export interface Alert {
 
 /** Where the alerts also go, empty for nowhere. */
 export type AlertTo = '' | 'discord' | 'ntfy' | 'webhook'
+
+/** An alert as it leaves Conveyarr. */
+export interface AlertMessage {
+  kind: AlertKind
+  event: string
+  title: string
+  text: string
+  names: string[]
+  details: { name: string; value: string }[]
+  poster: string
+  link: string
+  color: string
+  /** All of it in one text. */
+  message: string
+  at: number
+}
 
 export interface AppConfig extends AppRef {
   url: string
@@ -257,6 +282,13 @@ export interface Settings {
   alertFull: boolean
   alertTo: AlertTo
   hasAlertURL: boolean
+  /** What alertTo receives, among alertKinds. */
+  alertSend: AlertKind[]
+  alertKinds: AlertKind[]
+  /** What these messages contain. There is no poster without the names. */
+  alertNames: boolean
+  alertDetails: boolean
+  alertPoster: boolean
   autoBlocklist: boolean
   stallMinutes: number
   maxConcurrent: number
@@ -325,14 +357,15 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   }
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent
-  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
+  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
+  if (path.startsWith('/alerts/preview?')) return typeof data.title === 'string' && Array.isArray(data.names) && Array.isArray(data.details)
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
   if (path === '/stats/speed') return data.every((s) => Number.isFinite(s?.at) && Number.isFinite(s.speed))
   if (path === '/alerts') return data.every((a) => Number.isFinite(a?.id) && typeof a.text === 'string')
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
-  if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')
+  if (path === '/logs') return data.every((l) => Number.isFinite(l?.id) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')
 }
 
