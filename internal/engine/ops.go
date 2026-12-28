@@ -183,6 +183,9 @@ func (e *Engine) SetCategory(hash, category string) error {
 	if it == nil {
 		return ErrNotFound
 	}
+	if it.Removing != nil {
+		return errors.New("suppression à reprendre")
+	}
 	if err := e.addCategory(category); err != nil {
 		return err
 	}
@@ -250,6 +253,9 @@ func (e *Engine) addCategory(name string) error {
 	}
 	dir := e.categories[name]
 	if dir == "" {
+		if strings.ContainsAny(name, "\\\r\n") || strings.Contains(name, "//") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
+			return &RejectError{Msg: "nom de catégorie invalide"}
+		}
 		dir = e.freeCategoryDir(name)
 	}
 	// Radarr and Sonarr warn as long as they do not see this folder.
@@ -271,27 +277,34 @@ func (e *Engine) addCategory(name string) error {
 }
 
 // AddCategory creates a category.
-func (e *Engine) AddCategory(name string) {
+func (e *Engine) AddCategory(name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.addCategory(name); err != nil {
+	err := e.addCategory(name)
+	if err != nil {
 		slog.Error("création de catégorie impossible", "err", err)
 	}
+	return err
 }
 
-// RemoveCategories deletes categories, not their downloads.
-func (e *Engine) RemoveCategories(names []string) {
+// RemoveCategories keeps the category while an application may still need it.
+func (e *Engine) RemoveCategories(names []string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	remaining := maps.Clone(e.categories)
 	for _, n := range names {
 		delete(remaining, n)
 	}
+	for _, it := range e.items {
+		if e.categories[it.Category] != "" && remaining[it.Category] == "" {
+			return fmt.Errorf("la catégorie « %s » est encore utilisée", it.Category)
+		}
+	}
 	if err := e.db.PutMeta("categoryDirs", remaining); err != nil {
-		slog.Error("suppression de catégorie impossible", "err", err)
-		return
+		return err
 	}
 	e.categories = remaining
+	return nil
 }
 
 // Categories returns the category names.

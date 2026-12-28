@@ -356,7 +356,7 @@ func fetchTorrent(ctx context.Context, link string) (magnet string, file []byte,
 	case strings.HasPrefix(low, "http://"), strings.HasPrefix(low, "https://"):
 	default:
 		if h, err := torrent.NormalizeHash(link); err == nil {
-			return "magnet:?xt=urn:btih:" + h, nil, nil
+			return magnetURI(h), nil, nil
 		}
 		return "", nil, &engine.RejectError{Msg: "lien non reconnu : il faut un magnet, une empreinte ou l'adresse d'un .torrent"}
 	}

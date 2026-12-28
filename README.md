@@ -151,19 +151,21 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
   en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
-- **La pause** suspend le transfert vers ton serveur et la mise à disposition
-  des fichiers pour l’import. Debrid-Link continue de son côté.
-- **À la reprise**, un fichier inachevé sans son fichier `.aria2` repart de zéro.
-  Les fichiers déjà validés sont conservés. Si le lien manque pendant dix minutes,
-  si les refus persistent ou si la taille reste incorrecte après un nouvel essai,
-  rajoute le torrent en échec pour le relancer.
-  Conveyarr garde les dossiers sans transfert connu et les signale dans le journal.
+- **Pause** : elle arrête le transfert vers ton serveur et l’import. Debrid-Link
+  continue de son côté.
+- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers
+  terminés. Un fichier inachevé qui a perdu son `.aria2` repart de zéro.
+  Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
-- **Les copies entre volumes** se font une par une. La limite de téléchargements
-  simultanés ne s’applique pas aux requêtes envoyées aux autres services.
+- **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
+  Une application peut en revanche reprendre un ajout fait à la main.
 - **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
   qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
-  ajoute un suffixe.
+  ajoute un suffixe. Une catégorie encore utilisée ne peut pas être supprimée.
+- **Options de qBittorrent sans effet** : disposition des fichiers (chaque torrent
+  a son dossier), ordre des morceaux et démarrage forcé, qui respecte la file.
+- **Progression** : Radarr et Sonarr affichent ce qui est arrivé sur ton serveur.
+  Le téléchargement sur Debrid-Link se suit dans Conveyarr.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
