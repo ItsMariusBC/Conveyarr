@@ -391,6 +391,106 @@ func TestQbitCommands(t *testing.T) {
 	r.want("bad file", code, body, 415, "")
 }
 
+func TestQbitQueue(t *testing.T) {
+	r, c := qbitRig(t)
+	second := strings.Repeat("b", 40)
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {film + "\n" + banned}, "paused": {"True"}})
+	r.want("add queue", code, body, 200, "Ok.")
+	r.form(c, "torrents/topPrio", url.Values{"hashes": {second}})
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"sort=priority&offset=-1", hash},
+		{"sort=priority&reverse=True&limit=1", hash},
+		{"sort=priority&offset=2&limit=1", second},
+		{"sort=priority&offset=-3&limit=1", second},
+		{"sort=name&limit=1", second},
+	} {
+		code, body = r.form(c, "torrents/info?"+tc.query, nil)
+		var list []struct {
+			Hash     string
+			Priority int
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &list) != nil || len(list) != 1 || list[0].Hash != tc.want || list[0].Priority != map[string]int{hash: 2, second: 1}[tc.want] {
+			t.Errorf("%s: got %d %s", tc.query, code, body)
+		}
+	}
+	code, body = r.form(c, "torrents/info?sort=missing", nil)
+	r.want("unknown sort", code, body, 400, "")
+	code, body = r.form(c, "torrents/bottomPrio", url.Values{"hashes": {second}})
+	r.want("bottom", code, body, 200, "")
+	for i := 1; i <= 2; i++ {
+		_, body = r.form(c, "sync/maindata", nil)
+		var state struct {
+			Rid      int
+			Torrents map[string]struct{ Priority int }
+			Server   struct {
+				Status string `json:"connection_status"`
+			} `json:"server_state"`
+		}
+		if json.Unmarshal([]byte(body), &state) != nil || state.Rid != i || state.Torrents[second].Priority != 2 || state.Server.Status != "disconnected" {
+			t.Errorf("sync: %s", body)
+		}
+	}
+	_, body = r.form(c, "app/buildInfo", nil)
+	if strings.Contains(body, "libtorrent") {
+		t.Errorf("unexpected build info: %s", body)
+	}
+}
+
+func TestQbitFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "Release"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Film.mkv", "setup.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, "Release", name), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := testRig(t, &fakedebrid.Server{Dir: dir}, false)
+	c := client()
+	set := r.eng.Config.Get()
+	r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {"magnet:?xt=urn:btih:" + hash + "&dn=Release"}})
+	r.want("add", code, body, 200, "Ok.")
+	_, body = r.form(c, "torrents/info", nil)
+	r.want("wanted bytes", 200, body, 200, `"size":4`)
+	r.want("all bytes", 200, body, 200, `"total_size":8`)
+	_, body = r.form(c, "torrents/properties", url.Values{"hash": {hash}})
+	r.want("peers", 200, body, 200, `"peers":3`)
+	for _, indexes := range []string{"", "1", "1|0"} {
+		q := url.Values{"hash": {hash}}
+		if indexes != "" {
+			q.Set("indexes", indexes)
+		}
+		code, body = r.form(c, "torrents/files", q)
+		var files []struct {
+			Index, Priority int
+			Name            string
+			Progress        float64
+		}
+		want := strings.Split(indexes, "|")
+		if indexes == "" {
+			want = []string{"0", "1"}
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &files) != nil || len(files) != len(want) {
+			t.Errorf("indexes %q: %d %s", indexes, code, body)
+			continue
+		}
+		for i, f := range files {
+			if strconv.Itoa(f.Index) != want[i] || f.Priority != 1-f.Index || f.Progress != 0 || strings.HasSuffix(f.Name, ".exe") != (f.Priority == 0) {
+				t.Errorf("indexes %q: %+v", indexes, f)
+			}
+		}
+	}
+	for _, bad := range []string{"-1", "2", "0|abc"} {
+		code, body = r.form(c, "torrents/files", url.Values{"hash": {hash}, "indexes": {bad}})
+		r.want("index "+bad, code, body, 409, "")
+	}
+}
+
 func TestUploadAndSecrets(t *testing.T) {
 	r := newRig(t)
 	c := client()

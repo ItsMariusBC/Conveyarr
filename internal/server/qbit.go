@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 )
@@ -74,30 +76,36 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	handle("app/version", text(qbitVersion))
 	handle("app/webapiVersion", text(qbitAPI))
 	handle("app/buildInfo", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"qt": "6.5.3", "libtorrent": "2.0.10.0", "boost": "1.85.0", "openssl": "3.3.1", "zlib": "1.3.1", "bitness": 64})
+		writeJSON(w, 200, map[string]int{"bitness": strconv.IntSize})
 	})
 	handle("app/defaultSavePath", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, s.Engine.Root()) })
 	handle("app/preferences", s.qbitPreferences)
 	post("app/setPreferences", unsupported)
 
-	handle("transfer/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.qbitTransfer(s.Engine.List())) })
+	handle("transfer/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.qbitTransfer(s.Engine.List(), s.Engine.Status()))
+	})
 	handle("transfer/speedLimitsMode", text("0"))
 	handle("transfer/downloadLimit", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, strconv.Itoa(s.Engine.Config.Get().LimitKB*1024))
 	})
 	handle("transfer/uploadLimit", text("0"))
 
+	var rid atomic.Uint32
 	handle("sync/maindata", func(w http.ResponseWriter, r *http.Request) {
 		list := s.Engine.List()
 		torrents := map[string]any{}
-		for _, v := range list {
-			torrents[v.Hash] = qbitTorrent(v)
+		for i, v := range list {
+			t := qbitTorrent(v)
+			t["priority"] = i + 1
+			torrents[v.Hash] = t
 		}
-		state := s.qbitTransfer(list)
-		state["free_space_on_disk"] = s.Engine.Status().DiskFree
+		status := s.Engine.Status()
+		state := s.qbitTransfer(list, status)
+		state["free_space_on_disk"] = status.DiskFree
 		state["queueing"] = true
 		writeJSON(w, 200, map[string]any{
-			"rid": 0, "full_update": true, "torrents": torrents, "categories": s.qbitCategories(), "tags": qbitTags(list), "server_state": state,
+			"rid": (rid.Add(1)-1)%1_000_000 + 1, "full_update": true, "torrents": torrents, "categories": s.qbitCategories(), "tags": qbitTags(list), "server_state": state,
 		})
 	})
 
@@ -231,15 +239,20 @@ func (s *Server) qbitPreferences(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) qbitTransfer(list []engine.View) map[string]any {
+func (s *Server) qbitTransfer(list []engine.View, status engine.Status) map[string]any {
+	set := s.Engine.Config.Get()
+	connection := "connected"
+	if !status.AriaReady || status.DebridError != "" || set.DebridKey == "" {
+		connection = "disconnected"
+	}
 	var speed, done int64
 	for _, v := range list {
 		speed += v.Speed
 		done += v.Completed
 	}
 	return map[string]any{
-		"connection_status": "connected", "dht_nodes": 0, "dl_info_speed": speed, "dl_info_data": done,
-		"dl_rate_limit": s.Engine.Config.Get().LimitKB * 1024, "up_info_speed": 0, "up_info_data": 0, "up_rate_limit": 0,
+		"connection_status": connection, "dht_nodes": 0, "dl_info_speed": speed, "dl_info_data": done,
+		"dl_rate_limit": set.LimitKB * 1024, "up_info_speed": 0, "up_info_data": 0, "up_rate_limit": 0,
 	}
 }
 
@@ -306,18 +319,35 @@ func magnetURI(hash string) string {
 	return "magnet:?xt=urn:btih:" + hash
 }
 
+// The apps derive remaining bytes from progress. Count only local bytes.
+func qbitProgress(size, completed int64, done bool) float64 {
+	if done {
+		return 1
+	}
+	if size <= 0 {
+		return 0
+	}
+	return float64(completed) / float64(size)
+}
+
 func qbitTorrent(v engine.View) map[string]any {
-	speed := v.Speed
-	if speed == 0 {
-		speed = v.RemoteSpeed
+	total := v.Size
+	for _, f := range v.Files {
+		if f.Skip {
+			total += f.Size
+		}
 	}
 	eta := v.ETA
-	if eta < 0 || eta > noETA || v.Phase == engine.Done {
+	if v.Speed == 0 || eta < 0 || eta > noETA || v.Phase == engine.Done {
 		eta = noETA
 	}
 	doneAt := v.DoneAt
 	if doneAt == 0 {
 		doneAt = -1
+	}
+	activity := doneAt
+	if v.Speed > 0 {
+		activity = time.Now().Unix()
 	}
 	state := qbitState(v)
 	v1, v2, magnet := v.Hash, v.HashV2, magnetURI(v.Hash)
@@ -327,24 +357,25 @@ func qbitTorrent(v engine.View) map[string]any {
 		magnet += "&xt=urn:btmh:1220" + v2
 	}
 	return map[string]any{
-		"hash": v.Hash, "infohash_v1": v1, "infohash_v2": v2, "name": v.Name, "size": v.Size, "total_size": v.Size,
-		"progress": v.Progress, "dlspeed": speed, "upspeed": 0, "eta": eta, "state": state,
+		"hash": v.Hash, "infohash_v1": v1, "infohash_v2": v2, "name": v.Name, "size": v.Size, "total_size": total,
+		"progress": qbitProgress(v.Size, v.Completed, v.Phase == engine.Done), "dlspeed": v.Speed, "upspeed": 0, "eta": eta, "state": state,
 		"category": v.Category, "tags": strings.Join(v.Tags, ", "),
 		"save_path": v.SavePath, "content_path": v.ContentPath, "root_path": v.ContentPath, "download_path": "",
-		"added_on": v.AddedAt, "completion_on": doneAt, "last_activity": max(v.AddedAt, v.DoneAt),
-		"amount_left": max(0, v.Size-v.Completed), "completed": v.Completed, "downloaded": v.Completed, "downloaded_session": v.Completed,
-		"uploaded": 0, "uploaded_session": 0, "priority": 1, "num_seeds": v.Peers, "num_complete": v.Peers, "num_leechs": 0, "num_incomplete": 0,
+		"added_on": v.AddedAt, "completion_on": doneAt, "last_activity": activity,
+		"amount_left": max(0, v.Size-v.Completed), "completed": v.Completed, "downloaded": v.Completed,
+		"uploaded": 0, "num_seeds": -1, "num_complete": -1, "num_leechs": -1, "num_incomplete": -1,
 		// The seeding goal is always reached: Radarr/Sonarr may move the files
 		// and delete the download as soon as they have imported it.
 		"ratio": 1, "ratio_limit": 0, "max_ratio": 0, "seeding_time": 0, "seeding_time_limit": -2, "max_seeding_time": -1,
 		"inactive_seeding_time_limit": -2, "max_inactive_seeding_time": -1,
-		"availability": 1, "auto_tmm": false, "force_start": false, "seq_dl": false, "f_l_piece_prio": false, "super_seeding": false,
-		"dl_limit": 0, "up_limit": 0, "magnet_uri": magnet, "tracker": "", "trackers_count": 0, "time_active": 0,
+		"availability": -1, "auto_tmm": false, "force_start": false, "seq_dl": false, "f_l_piece_prio": false, "super_seeding": false,
+		"dl_limit": 0, "up_limit": 0, "magnet_uri": magnet, "tracker": "", "trackers_count": 0,
 	}
 }
 
 func matchFilter(filter, state string) bool {
 	up := state == "pausedUP"
+	active := state == "downloading" || state == "metaDL"
 	switch filter {
 	case "", "all":
 		return true
@@ -357,22 +388,25 @@ func matchFilter(filter, state string) bool {
 	case "resumed", "running":
 		return !up && state != "pausedDL"
 	case "active":
-		return state == "downloading"
+		return active
 	case "inactive":
-		return state != "downloading"
+		return !active
 	case "stalled", "stalled_downloading":
 		return state == "stalledDL"
 	case "errored":
 		return state == "error"
+	case "seeding", "stalled_uploading", "checking", "moving":
+		return false
 	}
-	return false
+	return true
 }
 
 func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
 	want := s.hashes(r.FormValue("hashes"))
 	out := []map[string]any{}
-	for _, v := range s.Engine.List() {
+	for i, v := range s.Engine.List() {
 		t := qbitTorrent(v)
+		t["priority"] = i + 1
 		if r.Form.Has("category") && v.Category != r.FormValue("category") ||
 			r.Form.Has("tag") && !slices.Contains(v.Tags, r.FormValue("tag")) && (r.FormValue("tag") != "" || len(v.Tags) > 0) ||
 			len(want) > 0 && !slices.ContainsFunc(want, func(h string) bool { return strings.EqualFold(h, v.Hash) }) ||
@@ -381,14 +415,22 @@ func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, t)
 	}
-	if key := r.FormValue("sort"); key != "" {
+	if key := r.FormValue("sort"); key != "" && len(out) > 0 {
+		if _, ok := out[0][key]; !ok {
+			http.Error(w, "Invalid sort parameter", http.StatusBadRequest)
+			return
+		}
 		slices.SortStableFunc(out, func(a, b map[string]any) int { return compareAny(a[key], b[key]) })
+		if qbitBool(r.FormValue("reverse")) {
+			slices.Reverse(out)
+		}
 	}
-	if qbitBool(r.FormValue("reverse")) {
-		slices.Reverse(out)
+	off, _ := strconv.Atoi(r.FormValue("offset"))
+	if off < 0 {
+		off += len(out)
 	}
-	if off, _ := strconv.Atoi(r.FormValue("offset")); off > 0 {
-		out = out[min(off, len(out)):]
+	if off > 0 && off < len(out) {
+		out = out[off:]
 	}
 	if n, _ := strconv.Atoi(r.FormValue("limit")); n > 0 {
 		out = out[:min(n, len(out))]
@@ -398,6 +440,17 @@ func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
 
 func compareAny(a, b any) int {
 	switch x := a.(type) {
+	case bool:
+		if y, ok := b.(bool); ok && x != y {
+			if x {
+				return 1
+			}
+			return -1
+		}
+	case int:
+		if y, ok := b.(int); ok {
+			return cmp.Compare(x, y)
+		}
 	case int64:
 		if y, ok := b.(int64); ok {
 			return cmp.Compare(x, y)
@@ -408,7 +461,7 @@ func compareAny(a, b any) int {
 		}
 	case string:
 		if y, ok := b.(string); ok {
-			return strings.Compare(strings.ToLower(x), strings.ToLower(y))
+			return strings.Compare(x, y)
 		}
 	}
 	return 0
@@ -440,12 +493,11 @@ func (s *Server) qbitProperties(w http.ResponseWriter, r *http.Request) {
 	t := qbitTorrent(v)
 	writeJSON(w, 200, map[string]any{
 		"hash": v.Hash, "infohash_v1": t["infohash_v1"], "infohash_v2": t["infohash_v2"], "name": v.Name, "save_path": v.SavePath, "download_path": "",
-		"creation_date": v.AddedAt, "addition_date": v.AddedAt, "completion_date": t["completion_on"], "piece_size": 4 << 20,
-		"comment": "", "created_by": "Conveyarr", "is_private": v.Private, "total_size": v.Size, "total_downloaded": v.Completed, "total_uploaded": 0,
-		"dl_speed": t["dlspeed"], "dl_speed_avg": t["dlspeed"], "up_speed": 0, "up_speed_avg": 0, "eta": t["eta"],
-		"seeding_time": 0, "time_elapsed": 0, "share_ratio": 1, "seeds": v.Peers, "seeds_total": v.Peers, "peers": 0, "peers_total": 0,
-		"nb_connections": v.Conns, "nb_connections_limit": 0, "dl_limit": -1, "up_limit": -1, "total_wasted": 0, "last_seen": -1, "reannounce": 0,
-		"pieces_have": 0, "pieces_num": 0,
+		"addition_date": v.AddedAt, "completion_date": t["completion_on"],
+		"is_private": v.Private, "total_size": t["total_size"], "total_downloaded": t["downloaded"], "total_uploaded": 0,
+		"dl_speed": t["dlspeed"], "up_speed": 0, "eta": t["eta"],
+		"seeding_time": 0, "share_ratio": 1, "seeds": -1, "seeds_total": -1, "peers": v.Peers, "peers_total": -1,
+		"nb_connections": v.Conns, "dl_limit": -1, "up_limit": -1, "last_seen": -1,
 	})
 }
 
@@ -455,19 +507,30 @@ func (s *Server) qbitFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := v.ContentPath[strings.LastIndexAny(v.ContentPath, `/\`)+1:]
-	out := []map[string]any{}
-	for i, f := range v.Files {
+	var indexes []int
+	if r.Form.Has("indexes") {
+		for value := range strings.SplitSeq(r.FormValue("indexes"), "|") {
+			i, err := strconv.Atoi(value)
+			if err != nil || i < 0 || i >= len(v.Files) {
+				http.Error(w, "Invalid file index", http.StatusConflict)
+				return
+			}
+			indexes = append(indexes, i)
+		}
+	} else {
+		for i := range v.Files {
+			indexes = append(indexes, i)
+		}
+	}
+	out := make([]map[string]any, 0, len(indexes))
+	for _, i := range indexes {
+		f := v.Files[i]
+		priority := 1
 		if f.Skip {
-			continue
+			priority = 0
 		}
-		p := 0.0
-		if f.Done {
-			p = 1
-		} else if f.Size > 0 {
-			p = float64(f.Completed) / float64(f.Size)
-		}
-		out = append(out, map[string]any{"index": i, "name": root + "/" + f.Path, "size": f.Size, "progress": p, "priority": 1,
-			"is_seed": f.Done, "piece_range": []int{0, 0}, "availability": 1})
+		out = append(out, map[string]any{"index": i, "name": root + "/" + f.Path, "size": f.Size,
+			"progress": qbitProgress(f.Size, f.Completed, f.Done), "priority": priority, "is_seed": f.Done, "availability": -1})
 	}
 	writeJSON(w, 200, out)
 }
