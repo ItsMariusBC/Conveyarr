@@ -35,6 +35,7 @@ export interface Transfer {
   errorKind: string
   notice: string
   imported: boolean
+  appId?: string
   arrState: string
   arrReasons: string[] | null
   contentPath: string

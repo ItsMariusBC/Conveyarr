@@ -67,7 +67,7 @@ export function CategorySelect({ options, value, onChange, id }: { options: Dest
       {!value && <option disabled value={-1}>Destination indisponible</option>}
       {options.map((d, i) => (
         <option key={d.category} value={i}>
-          {d.name}
+          {d.name}{d.id && options.some((o) => o !== d && o.name === d.name) && ` · ${d.category}`}
         </option>
       ))}
     </select>
