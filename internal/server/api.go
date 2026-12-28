@@ -22,7 +22,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
-	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
@@ -89,6 +88,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	private("DELETE /api/items/{hash}", hash(func(r *http.Request, h string) error {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
+	private("GET /api/seeds", s.apiSeeds)
 	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
 	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
 
@@ -247,16 +247,36 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	for _, i := range set.Arrs {
 		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0})
 	}
-	out := map[string]any{
-		"items": s.Engine.Summaries(), "status": s.Engine.Status(), "apps": apps,
-		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "", "provider": set.Provider,
+	type service struct {
+		engine.DebridStatus
+		Account *accountInfo `json:"account,omitempty"`
 	}
+	status, services := s.Engine.Status(), []service{}
 	if set.DebridKey != "" {
-		if account := s.accountStatus(); account != nil {
-			out["account"] = account
+		for _, dl := range s.Engine.DebridClients() {
+			for _, st := range status.Debrids {
+				if st.ID == dl.ID() {
+					services = append(services, service{st, s.accountStatus(dl)})
+				}
+			}
 		}
 	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, map[string]any{
+		"items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
+		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
+	})
+}
+
+// apiSeeds spares the services: several open pages share one answer.
+func (s *Server) apiSeeds(w http.ResponseWriter, r *http.Request) {
+	s.seedsMu.Lock()
+	defer s.seedsMu.Unlock()
+	if time.Since(s.seedsAt) > 20*time.Second || len(s.seeds) != s.Engine.SeedCount() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		s.seeds, s.seedsAt = s.Engine.Seeds(ctx), time.Now()
+	}
+	writeJSON(w, 200, s.seeds)
 }
 
 func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
@@ -320,11 +340,13 @@ func (s *Server) addResult(known map[string]bool, hash string, err error) addRes
 type publicSettings struct {
 	Provider      string   `json:"provider"`
 	SavedKeys     []string `json:"savedKeys"` // services that have a key
+	Together      bool     `json:"together"`  // they are all in use
 	DebridKey     string   `json:"debridKey,omitempty"`
 	HasKey        bool     `json:"hasKey"`
 	CachedOnly    bool     `json:"cachedOnly"`
 	RemoveRemote  bool     `json:"removeRemote"`
 	AutoBlocklist bool     `json:"autoBlocklist"`
+	SeedHours     int      `json:"seedHours"`
 	SeedPrivate   int      `json:"seedPrivateHours"`
 	StallMinutes  int      `json:"stallMinutes"`
 	MaxConcurrent int      `json:"maxConcurrent"`
@@ -351,14 +373,14 @@ type publicArr struct {
 
 func (s *Server) publicSettings(set engine.Settings) publicSettings {
 	saved := []string{}
-	for _, dl := range s.Debrids {
+	for _, dl := range s.Engine.Services() {
 		if set.Debrid(dl.ID()).Key != "" {
 			saved = append(saved, dl.ID())
 		}
 	}
 	return publicSettings{
-		Provider: set.Provider, SavedKeys: saved,
-		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
+		Provider: set.Provider, SavedKeys: saved, Together: set.Together,
+		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
@@ -388,13 +410,14 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "réglages illisibles")
 		return
 	}
-	if key := strings.TrimSpace(in.DebridKey); key != "" || in.Provider != current.Provider {
-		s.saveKey(w, r, in.Provider, cmp.Or(key, current.Debrid(in.Provider).Key))
+	// With together, provider only tells whose key it is.
+	if key := strings.TrimSpace(in.DebridKey); key != "" || in.Provider != current.Provider || in.Together != current.Together {
+		s.saveKey(w, r, in.Provider, cmp.Or(key, current.Debrid(in.Provider).Key), in.Together)
 		return
 	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
-		set.SeedPrivateHours = in.SeedPrivate
+		set.SeedHours, set.SeedPrivateHours = in.SeedHours, in.SeedPrivate
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
 		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
 		return nil
@@ -412,15 +435,11 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // saveKey uses this key, and its service, only once it works.
-func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, provider, key string) {
-	dl := s.Engine.DebridClient()
-	if dl.ID() != provider {
-		i := slices.IndexFunc(s.Debrids, func(c debrid.Client) bool { return c.ID() == provider })
-		if i < 0 {
-			fail(w, http.StatusBadRequest, "service inconnu")
-			return
-		}
-		dl = s.Debrids[i]
+func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, provider, key string, together bool) {
+	dl := s.Engine.Service(provider)
+	if dl == nil {
+		fail(w, http.StatusBadRequest, "service inconnu")
+		return
 	}
 	if key == "" {
 		fail(w, http.StatusBadRequest, "aucune clé enregistrée pour "+dl.Name())
@@ -430,8 +449,7 @@ func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, provider, key s
 	if key == s.Engine.Config.Get().Debrid(provider).Key {
 		refused = "service inchangé. "
 	}
-	candidate := dl.ForAccount(key)
-	info, err := readAccount(r.Context(), candidate)
+	info, err := readAccount(r.Context(), dl.ForAccount(key))
 	if err != nil {
 		code := http.StatusBadGateway
 		if keyRejected(err) {
@@ -440,9 +458,9 @@ func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, provider, key s
 		fail(w, code, refused+err.Error())
 		return
 	}
-	if err = s.Engine.SetDebrid(r.Context(), candidate, key, info.identity); err == nil {
+	if err = s.Engine.SetDebrid(r.Context(), provider, key, info.identity, together); err == nil {
 		s.accountMu.Lock()
-		s.account, s.accAt = &info, time.Now()
+		s.accounts[provider] = &accountCheck{info: &info, at: time.Now()}
 		s.accountMu.Unlock()
 	}
 	s.reply(w, err, map[string]any{"ok": true, "account": info})

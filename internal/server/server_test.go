@@ -93,13 +93,12 @@ func testRig(t *testing.T, dl *fakedebrid.Server, withAria bool) *rig {
 			t.Fatal(err)
 		}
 	}
-	eng, err := engine.New(db, cfg, debridlink.New(fake.URL+"/api/v2", func() string { return cfg.Get().DebridKey }), aria, root)
+	eng, err := engine.New(db, cfg, []debrid.Client{debridlink.New(fake.URL+"/api/v2", func() string { return "" }), torbox.New(fake.URL)}, aria, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	eng.Start(ctx)
 	s := &server.Server{Engine: eng, DB: db, Logs: server.NewLogs(slog.DiscardHandler), Version: "test"}
-	s.Debrids = []debrid.Client{debridlink.New(fake.URL+"/api/v2", nil), torbox.New(fake.URL)}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { srv.Close(); cancel(); eng.Wait(); db.Close(); fake.Close() })
 	return &rig{t, srv.URL, eng}
@@ -692,7 +691,7 @@ func TestSwitchDebrid(t *testing.T) {
 	put("switch", map[string]any{"provider": "torbox", "debridKey": "secret-box-key", "maxConcurrent": 1}, 200, `"premiumDays":90`)
 	shows(`"provider":"torbox","savedKeys":["debridlink","torbox"]`)
 	code, body := r.api(c, "GET", "/state", nil)
-	r.want("state", code, body, 200, `"provider":"torbox"`)
+	r.want("state", code, body, 200, `"debrids":[{"id":"torbox"`)
 	if strings.Contains(body, "secret") {
 		t.Error("the state shows a key")
 	}
@@ -701,6 +700,27 @@ func TestSwitchDebrid(t *testing.T) {
 	set := r.eng.Config.Get()
 	if set.Provider != "debridlink" || set.DebridKey != "secret-debrid-key" || set.Debrid("torbox").Key != "secret-box-key" || set.MaxConcurrent != 3 {
 		t.Errorf("wrong settings: %s, %d", set.Provider, set.MaxConcurrent)
+	}
+
+	// Both at once: the service named is the one to add, not the main one.
+	put("both", map[string]any{"provider": "torbox", "together": true}, 200, `"premiumDays":90`)
+	shows(`"provider":"debridlink","savedKeys":["debridlink","torbox"],"together":true`)
+	code, body = r.api(c, "GET", "/state", nil)
+	r.want("both states", code, body, 200, `"debrids":[{"id":"debridlink"`)
+	r.want("both states", code, body, 200, `{"id":"torbox","full":false,"account":{"ok":true`)
+	put("bad key of the second one", map[string]any{"provider": "torbox", "together": true, "debridKey": "bad"}, 400, "TorBox : clé API invalide")
+	put("new key of the second one", map[string]any{"provider": "torbox", "together": true, "debridKey": "secret-box-new"}, 200, `"ok":true`)
+	if set := r.eng.Config.Get(); set.Provider != "debridlink" || set.DebridKey != "secret-debrid-key" || set.Debrid("torbox").Key != "secret-box-new" {
+		t.Error("the key went to the wrong service", set.Provider)
+	}
+	put("other settings", map[string]any{"seedHours": 48}, 200, `"ok":true`)
+	shows(`"together":true`)
+	code, body = r.api(c, "GET", "/seeds", nil)
+	r.want("seeds", code, body, 200, "[]")
+	put("alone again", map[string]any{"provider": "torbox", "together": false}, 200, `"ok":true`)
+	shows(`"provider":"torbox","savedKeys":["debridlink","torbox"],"together":false`)
+	if n := r.eng.Config.Get().SeedHours; n != 48 {
+		t.Error("sharing duration not saved", n)
 	}
 }
 
@@ -719,7 +739,7 @@ func TestSlowAccount(t *testing.T) {
 	c.Timeout = 2 * time.Second
 	for range 2 {
 		code, body := r.api(c, "GET", "/state", nil)
-		r.want("state during the check", code, body, 200, `"hasKey":true`)
+		r.want("state during the check", code, body, 200, `"debrids":[{"id":"debridlink","full":false}]`)
 		if strings.Contains(body, `"account"`) {
 			t.Error("unknown account reported")
 		}

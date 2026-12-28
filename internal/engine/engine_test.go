@@ -66,7 +66,7 @@ func (r *rig) start(set func(*engine.Settings)) {
 		r.Fatal(err)
 	}
 	if err := cfg.Update(func(s *engine.Settings) error {
-		s.DebridKey = "test"
+		s.DebridKey, s.SeedHours = "test", 0
 		if set != nil {
 			set(s)
 		}
@@ -83,11 +83,8 @@ func (r *rig) start(set func(*engine.Settings)) {
 	} else if aria, err = aria2.Spawn(ctx, "aria2c", r.dir, root, func() aria2.Tuning { return cfg.Get().Tuning() }); err != nil {
 		r.Fatal(err)
 	}
-	var dl debrid.Client = debridlink.New(r.url+"/api/v2", func() string { return cfg.Get().DebridKey })
-	if cfg.Get().Provider == "torbox" {
-		dl = torbox.New(r.url)
-	}
-	r.eng, err = engine.New(db, cfg, dl, aria, root)
+	services := []debrid.Client{debridlink.New(r.url+"/api/v2", func() string { return "" }), torbox.New(r.url)}
+	r.eng, err = engine.New(db, cfg, services, aria, root)
 	if err != nil {
 		r.Fatal(err)
 	}
@@ -269,7 +266,7 @@ func TestNeverDeletesTheUsersTorrents(t *testing.T) {
 	r := newRig(t, nil)
 	r.seed("Film.mkv", 1000)
 	link, _ := magnet("Film.mkv")
-	if _, err := r.eng.Debrid.Add(context.Background(), debrid.Request{Magnet: link}); err != nil { // by the user
+	if _, err := r.eng.DebridClients()[0].Add(context.Background(), debrid.Request{Magnet: link}); err != nil { // by the user
 		t.Fatal(err)
 	}
 	hash := r.add("Film.mkv")

@@ -249,7 +249,8 @@ func (s *Server) qbitPreferences(w http.ResponseWriter, r *http.Request) {
 func (s *Server) qbitTransfer(list []engine.View, status engine.Status) map[string]any {
 	set := s.Engine.Config.Get()
 	connection := "connected"
-	if !status.AriaReady || status.DebridError != "" || set.DebridKey == "" {
+	down := !slices.ContainsFunc(status.Debrids, func(d engine.DebridStatus) bool { return d.Error == "" })
+	if !status.AriaReady || down || set.DebridKey == "" {
 		connection = "disconnected"
 	}
 	var speed, done int64

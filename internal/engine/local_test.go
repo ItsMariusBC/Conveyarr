@@ -99,8 +99,8 @@ func TestMissingLinkAndSize(t *testing.T) {
 		fmt.Fprint(w, `{"success":true,"value":[{"id":"torrent","files":[{"id":"f","name":"film.mkv","downloadPercent":100}]}]}`)
 	}))
 	defer s.Close()
-	e.Debrid = debridlink.New(s.URL, func() string { return "test" })
-	e.remoteTick()
+	e.use(debridlink.New(s.URL, func() string { return "test" }))
+	e.remoteTick(e.boxes[0])
 	if it.ErrorKind != FailLocal || !strings.Contains(it.Error, "lien") {
 		t.Fatalf("still waiting for a link: %s", it.Error)
 	}

@@ -16,6 +16,7 @@ export interface Transfer {
   hash: string
   name: string
   category: string
+  provider?: Provider
   tags: string[] | null
   private: boolean
   phase: Phase
@@ -64,6 +65,9 @@ export const debrids: Record<Provider, { name: string; site: string; keys: strin
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
 }
 
+/** « Debrid-Link et TorBox » */
+export const names = (ids: Provider[]) => ids.map((id) => debrids[id].name).join(' et ')
+
 export interface Account {
   ok: boolean
   error?: string
@@ -73,14 +77,41 @@ export interface Account {
   limits?: Record<string, { current: number; value: number }>
 }
 
+/** A service in use. */
+export interface Debrid {
+  id: Provider
+  account?: Account
+  error?: string
+  /** It takes no other torrent for now. */
+  full: boolean
+}
+
 export interface State {
   items: Transfer[]
-  status: { debridError: string; ariaReady: boolean; diskFree: number; diskTotal: number }
+  status: { ariaReady: boolean; diskFree: number; diskTotal: number }
   apps: (AppRef & { connected: boolean })[]
   categories: string[]
+  /** The main one first, empty without any key. */
+  debrids: Debrid[]
+  seeds: number
+}
+
+/** The service of a transfer, if one already has it. */
+export const serviceOf = (t: Transfer, { debrids: used }: State) => {
+  const id = t.provider ?? (used.length === 1 ? used[0].id : undefined)
+  return id ? debrids[id].name : 'Débrideur'
+}
+
+/** A torrent kept on its service after the download. */
+export interface Seed {
+  hash: string
+  name: string
+  size: number
   provider: Provider
-  hasKey: boolean
-  account?: Account
+  /** Absent while the transfer is in the queue. */
+  until?: number
+  /** Absent when the service did not answer. */
+  state?: 'sharing' | 'stopped'
 }
 
 export type RefreshState = () => Promise<State | undefined>
@@ -111,10 +142,13 @@ export interface AppConfig extends AppRef {
 export interface Settings {
   provider: Provider
   savedKeys: Provider[]
+  /** Uses all the services that have a key. */
+  together: boolean
   debridKey?: string
   hasKey: boolean
   cachedOnly: boolean
   removeRemote: boolean
+  seedHours: number
   seedPrivateHours: number
   autoBlocklist: boolean
   stallMinutes: number
@@ -129,6 +163,8 @@ export interface Settings {
   downloadDir: string
   arrs: AppConfig[]
 }
+
+export const inUse = (s: Settings) => s.together && s.savedKeys.length ? s.savedKeys : [s.provider]
 
 export interface Addition {
   hash: string
@@ -178,13 +214,14 @@ function validResponse(method: string, path: string, data: Record<string, unknow
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
       && Array.isArray(data.apps) && data.apps.every((a) => typeof a?.id === 'string')
       && (data.categories === null || Array.isArray(data.categories))
-      && !!data.status && typeof data.status === 'object' && typeof data.hasKey === 'boolean' && String(data.provider) in debrids
+      && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
   }
   if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
+  if (path === '/seeds') return data.every((s) => typeof s?.name === 'string' && String(s.provider) in debrids)
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')
 }

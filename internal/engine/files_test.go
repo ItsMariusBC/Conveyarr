@@ -83,8 +83,13 @@ func fileEngine(t *testing.T) *Engine {
 		t.Fatal(err)
 	}
 	e.ctx = t.Context()
-	e.Debrid = debridlink.New("http://127.0.0.1:1", func() string { return "" })
+	e.use(debridlink.New("http://127.0.0.1:1", func() string { return "" }))
 	return e
+}
+
+// use replaces the account of an engine without any.
+func (e *Engine) use(dl debrid.Client) {
+	e.boxes = []*seedbox{{dl: dl, rejected: map[string]rejection{}}}
 }
 
 func writeFile(t *testing.T, name, data string) {
@@ -517,7 +522,7 @@ func TestSimultaneousAdds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := fileEngine(t)
 		dl := debridlink.New("http://test", func() string { return "test" })
-		e.Debrid = dl
+		e.use(dl)
 		release := make(chan struct{})
 		calls := 0
 		dl.HTTP.Transport = addTransport(func(r *http.Request) (*http.Response, error) {
@@ -647,7 +652,7 @@ func TestRetryRefusalKeepsFiles(t *testing.T) {
 		w.Write([]byte(`{"success":false,"error":"badTorrentFile"}`))
 	}))
 	defer srv.Close()
-	e.Debrid = debridlink.New(srv.URL, func() string { return "test" })
+	e.use(debridlink.New(srv.URL, func() string { return "test" }))
 	if err := e.Retry(it.Hash); err != nil {
 		t.Fatal(err)
 	}

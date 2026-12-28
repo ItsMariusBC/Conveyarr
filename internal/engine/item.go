@@ -138,7 +138,8 @@ type Item struct {
 	nextTry      time.Time
 	adding       chan struct{} // closed when the first Add has its answer
 	addErr       error
-	busy         bool // a goroutine is submitting or finalizing it
+	busy         bool     // a goroutine is submitting or finalizing it
+	sending      *seedbox // the account of the submission in progress
 	arrState     string
 	arrReasons   []string
 	arrCheckedAt time.Time
@@ -216,6 +217,7 @@ type View struct {
 	HashV2        string     `json:"-"`
 	Name          string     `json:"name"`
 	Category      string     `json:"category"`
+	Provider      string     `json:"provider,omitempty"` // the seedbox service that has it
 	Tags          []string   `json:"tags"`
 	Private       bool       `json:"private"`
 	Phase         Phase      `json:"phase"`
@@ -290,6 +292,9 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	}
 	if details {
 		v.Files = make([]FileView, 0, len(it.Files))
+	}
+	if b := e.seedbox(it.Account); b != nil {
+		v.Provider = b.dl.ID()
 	}
 	if it.arrError != "" {
 		v.ArrState = "unknown"

@@ -16,7 +16,7 @@ import (
 func TestReservedSpaceIsNotAskedTwice(t *testing.T) {
 	root := t.TempDir()
 	free, _ := diskSpace(root)
-	e := &Engine{root: root, items: map[string]*Item{}}
+	e := &Engine{root: root, items: map[string]*Item{}, boxes: []*seedbox{{}}}
 	add := func(hash string, size int64) *File {
 		f := &File{ID: hash, Path: "film.mkv", Size: size, Percent: 100, url: "http://x/"}
 		e.items[hash] = &Item{Hash: hash, Phase: Local, Files: []*File{f}}

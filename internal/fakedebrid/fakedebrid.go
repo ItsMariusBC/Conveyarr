@@ -293,7 +293,10 @@ func (s *Server) status(e *entry, pct float64) int {
 		return 2
 	}
 	if pct >= 100 {
-		return 100
+		if inCache(e) {
+			return 100
+		}
+		return 8
 	}
 	return 4
 }
