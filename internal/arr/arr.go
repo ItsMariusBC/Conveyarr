@@ -473,8 +473,8 @@ func (i Instance) Queue(ctx context.Context) (map[string]QueueItem, error) {
 			if prev.Client != it.Client || prev.Protocol != it.Protocol || !prev.Added.Equal(it.Added) {
 				prev.ID = 0 // ambiguous ownership
 			}
-			if prev.State == "imported" || it.State == "importBlocked" {
-				prev.State = it.State
+			if prev.State != it.State {
+				prev.State = "importBlocked"
 			}
 			prev.Messages = append(prev.Messages, it.Messages...)
 			out[h] = prev

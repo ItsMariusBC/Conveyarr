@@ -41,7 +41,7 @@ func arrEngine(t *testing.T, handler http.HandlerFunc) (*Engine, *Item) {
 const ownRow = `{"id":73,"downloadClient":"Conveyarr","protocol":"torrent","added":"1970-01-01T00:01:41Z","downloadId":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
 
 func TestReportOnlyCurrentFailure(t *testing.T) {
-	for _, name := range []string{"other client", "mixed", "protocol", "old", "no date", "different endpoint", "retry", "category", "policy", "replaced", "during report", "late", "refused"} {
+	for _, name := range []string{"other client", "mixed", "protocol", "old", "no date", "imported", "different endpoint", "retry", "category", "policy", "replaced", "during report", "late", "refused"} {
 		t.Run(name, func(t *testing.T) {
 			var e *Engine
 			var it *Item
@@ -61,6 +61,8 @@ func TestReportOnlyCurrentFailure(t *testing.T) {
 						row = strings.Replace(row, "01:41", "01:39", 1)
 					case "no date":
 						row = strings.Replace(row, "added", "other", 1)
+					case "imported":
+						row = strings.Replace(row, `"id":73`, `"id":73,"trackedDownloadState":"imported"`, 1)
 					case "retry":
 						if err := e.Retry(it.Hash); err != nil {
 							t.Error(err)

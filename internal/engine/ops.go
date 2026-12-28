@@ -618,7 +618,7 @@ func (e *Engine) reportBad(inst arr.Instance, j arrJob, q arr.QueueItem, connect
 		return
 	}
 	it.arrCheckedAt = time.Now()
-	if !connected || !q.Current(j.added) {
+	if !connected || !q.Current(j.added) || q.State != "" && q.State != "downloading" {
 		slog.Warn("signalement en attente, client ou téléchargement non confirmé", "app", inst.Name, "nom", it.Name)
 		e.mu.Unlock()
 		return
