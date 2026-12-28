@@ -119,6 +119,16 @@ export function Note({ tone = 'info', children }: { tone?: 'info' | 'bad' | 'goo
   )
 }
 
+export function Loading({ error, retry }: { error?: string; retry: () => void }) {
+  if (!error) return <p role="status">Chargement…</p>
+  return (
+    <div className="space-y-3">
+      <Note tone="bad">{error}</Note>
+      <Button onClick={retry}>Réessayer</Button>
+    </div>
+  )
+}
+
 export function Dialog({ title, onClose, busy, children }: { title: string; onClose: () => void; busy?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()

@@ -2,7 +2,7 @@ import { Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, message, useApi, type Account, type AppConfig, type AppKind, type Settings } from '../api'
 import { count } from '../format'
-import { Button, Check, control, cx, Dialog, Field, IconButton, Note, Page, TextField, useToast } from '../ui'
+import { Button, Check, control, cx, Dialog, Field, IconButton, Loading, Note, Page, TextField, useToast } from '../ui'
 
 export function SettingsView({ account, refreshState }: { account?: Account; refreshState: () => Promise<void> }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
@@ -11,7 +11,8 @@ export function SettingsView({ account, refreshState }: { account?: Account; ref
   }
   return (
     <Page title="Réglages">
-      {error && <Note tone="bad">{error}</Note>}
+      {!data && <Loading error={error} retry={refresh} />}
+      {data && error && <Note tone="bad">{error}</Note>}
       {data && (
         <div className="space-y-10">
           <DebridSection settings={data} account={account} reload={reload} />

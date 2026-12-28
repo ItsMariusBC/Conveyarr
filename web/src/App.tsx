@@ -1,10 +1,10 @@
 import { ArrowDownUp, History, LogOut, Moon, Plus, ScrollText, Search, Settings, Sun } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, LOGGED_OUT, message, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { speed } from './format'
 import { isDark, toggleTheme } from './theme'
-import { Button, cx, IconButton, Note, useToast } from './ui'
+import { Button, cx, IconButton, Loading, Note, Toasts, useToast } from './ui'
 import { HistoryView } from './views/HistoryView'
 import { LoginView } from './views/LoginView'
 import { LogsView } from './views/LogsView'
@@ -43,38 +43,48 @@ export function Logo() {
 export function App() {
   const [me, setMe] = useState<Me>()
   const [error, setError] = useState<string>()
+  const request = useRef<AbortController | null>(null)
 
   const load = useCallback(() => {
-    api<Me>('GET', '/me').then(
-      (m) => {
-        setMe(m)
-        setError(undefined)
-      },
-      (e) => setError(message(e)),
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setMe(undefined)
+    setError(undefined)
+    api<Me>('GET', '/me', undefined, controller.signal).then(
+      (m) => { if (!controller.signal.aborted) setMe(m) },
+      (e) => { if (!controller.signal.aborted) setError(message(e)) },
     )
+  }, [])
+  const logout = useCallback(() => {
+    request.current?.abort()
+    setMe({ setup: false, auth: false, version: '' })
   }, [])
   useEffect(() => {
     load()
-    window.addEventListener(LOGGED_OUT, load)
-    return () => window.removeEventListener(LOGGED_OUT, load)
-  }, [load])
+    window.addEventListener(LOGGED_OUT, logout)
+    return () => {
+      request.current?.abort()
+      window.removeEventListener(LOGGED_OUT, logout)
+    }
+  }, [load, logout])
 
   if (!me) {
-    return error ? (
-      <main className="mx-auto max-w-md space-y-3 px-4 pt-24">
-        <Note tone="bad">{error}</Note>
-        <Button onClick={load}>Réessayer</Button>
+    return (
+      <main className="mx-auto max-w-md px-4 pt-24">
+        <Loading error={error} retry={load} />
       </main>
-    ) : null
+    )
   }
   if (!me.auth) return <LoginView setup={me.setup} onDone={load} />
-  return <Shell version={me.version} onLogout={load} />
+  return <Toasts><Shell version={me.version} onLogout={logout} /></Toasts>
 }
 
 function Shell({ version, onLogout }: { version: string; onLogout: () => void }) {
   const [tab, setTab] = useState(currentTab)
   const [dark, setDark] = useState(isDark)
   const [adding, setAdding] = useState<Prefill>()
+  const [loggingOut, setLoggingOut] = useState(false)
   const { data: state, error, refresh } = useApi<State>('/state', 1500)
   const toast = useToast()
 
@@ -90,6 +100,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
   const rate = state?.items.reduce((n, i) => n + i.speed, 0) ?? 0
   useEffect(() => {
     document.title = rate > 0 ? `${speed(rate)} · Conveyarr` : 'Conveyarr'
+    return () => { document.title = 'Conveyarr' }
   }, [rate])
 
   useTorrentDrop(adding && state ? undefined : (files) => setAdding({ files }), (error) => toast(error, 'bad'))
@@ -104,8 +115,14 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
   }, [adding])
 
   const logout = async () => {
-    await api('POST', '/logout').catch(() => {})
-    onLogout()
+    setLoggingOut(true)
+    try {
+      await api('POST', '/logout')
+      onLogout()
+    } catch (e) {
+      toast(`Échec de la déconnexion. ${message(e)}`, 'bad')
+      setLoggingOut(false)
+    }
   }
 
   return (
@@ -129,7 +146,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
             >
               {dark ? <Sun size={18} /> : <Moon size={18} />}
             </IconButton>
-            <IconButton label="Se déconnecter" onClick={logout}>
+            <IconButton label="Se déconnecter" disabled={loggingOut} onClick={logout}>
               <LogOut size={18} />
             </IconButton>
           </div>
@@ -153,7 +170,8 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
-        {error && (
+        {!state && (tab === 'transferts' || tab === 'recherche') && <Loading error={error} retry={refresh} />}
+        {error && state && (
           <div className="mb-5">
             <Note tone="bad">{error} Les informations affichées peuvent être anciennes.</Note>
           </div>

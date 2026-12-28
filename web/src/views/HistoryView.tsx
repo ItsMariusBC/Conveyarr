@@ -1,6 +1,6 @@
 import { useApi, type HistoryEntry } from '../api'
 import { bytes, duration, when } from '../format'
-import { cx, Empty, Name, Note, Page } from '../ui'
+import { cx, Empty, Loading, Name, Note, Page } from '../ui'
 
 const results = {
   imported: { label: 'Importé', tone: 'text-done-ink' },
@@ -9,10 +9,11 @@ const results = {
 }
 
 export function HistoryView() {
-  const { data, error } = useApi<HistoryEntry[]>('/history', 10000)
+  const { data, error, refresh } = useApi<HistoryEntry[]>('/history', 10000)
   return (
     <Page title="Historique">
-      {error && <Note tone="bad">{error}</Note>}
+      {!data && <Loading error={error} retry={refresh} />}
+      {data && error && <Note tone="bad">{error}</Note>}
       {data?.length === 0 && <Empty title="Rien pour l'instant">Les transferts terminés apparaîtront ici.</Empty>}
       {!!data?.length && (
         <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
