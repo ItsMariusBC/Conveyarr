@@ -16,17 +16,17 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 )
 
-// Record is a finished story, kept in the history.
+// Record describes a transfer when it leaves the queue.
 type Record struct {
-	Name     string `json:"name"`
-	Category string `json:"category"`
-	Size     int64  `json:"size"`
-	Result   string `json:"result"` // imported, removed, failed
-	Error    string `json:"error,omitempty"`
-	Cached   bool   `json:"cached"`
-	RemoteS  int64  `json:"remoteSeconds"`
-	LocalS   int64  `json:"localSeconds"`
-	EndedAt  int64  `json:"endedAt"`
+	Name           string `json:"name"`
+	Category       string `json:"category"`
+	Size           int64  `json:"size"`
+	Result         string `json:"result"` // imported, removed, failed, unverified
+	Error          string `json:"error,omitempty"`
+	Cached         bool   `json:"cached"`
+	DeleteFiles    bool   `json:"deleteFiles"`
+	ElapsedSeconds int64  `json:"elapsedSeconds,omitempty"`
+	EndedAt        int64  `json:"endedAt"`
 }
 
 // List returns every item, first in queue first.
@@ -363,7 +363,8 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 			active = append(active, f.GID)
 		}
 	}
-	done, rec := it.Phase == Done, record(it)
+	inst, tracked := it.importer(set)
+	rec := record(it, tracked)
 	e.mu.Unlock()
 
 	var err error
@@ -394,7 +395,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	kick(e.kickRemote)
 	slog.Info("retiré de la file", "nom", it.Name)
 
-	if inst, ok := it.importer(set); ok && done && rec.Result == "removed" {
+	if rec.Result == "unverified" {
 		e.wg.Go(func() {
 			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 			defer cancel()
@@ -402,31 +403,36 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 			if err != nil {
 				return
 			}
-			if ok, err := checkImport(ctx, inst, hash, it.AddedAt, queue, true); err == nil && ok {
+			imported, err := checkImport(ctx, inst, hash, it.AddedAt, queue, true)
+			if err != nil {
+				return
+			}
+			rec.Result = "removed"
+			if imported {
 				rec.Result = "imported"
-				if err := e.db.UpdateHistory(seq, rec); err != nil {
-					slog.Error("historique non mis à jour", "err", err)
-				}
+			}
+			if err := e.db.UpdateHistory(seq, rec); err != nil {
+				slog.Error("historique non mis à jour", "err", err)
 			}
 		})
 	}
 	return nil
 }
 
-func record(it *Item) Record {
+func record(it *Item, tracked bool) Record {
 	total, _ := it.size()
-	r := Record{Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed"}
+	r := Record{Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: *it.Removing}
 	switch {
 	case it.Imported:
 		r.Result = "imported"
 	case it.Phase == Failed:
 		r.Result = "failed"
+	case tracked && it.Phase == Done:
+		// Commit this before the asynchronous check, including on shutdown.
+		r.Result = "unverified"
 	}
-	if !it.RemoteDoneAt.IsZero() {
-		r.RemoteS = int64(it.RemoteDoneAt.Sub(it.AddedAt).Seconds())
-	}
-	if !it.DoneAt.IsZero() && !it.LocalStartAt.IsZero() {
-		r.LocalS = max(1, int64(it.DoneAt.Sub(it.LocalStartAt).Seconds()))
+	if !it.AddedAt.IsZero() && it.DoneAt.After(it.AddedAt) {
+		r.ElapsedSeconds = max(1, int64(it.DoneAt.Sub(it.AddedAt).Seconds()))
 	}
 	return r
 }

@@ -79,11 +79,11 @@ export interface HistoryEntry {
   name: string
   category: string
   size: number
-  result: 'imported' | 'removed' | 'failed'
+  result: 'imported' | 'removed' | 'failed' | 'unverified'
   error?: string
   cached: boolean
-  remoteSeconds: number
-  localSeconds: number
+  deleteFiles?: boolean
+  elapsedSeconds?: number
   endedAt: number
 }
 

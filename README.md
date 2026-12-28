@@ -154,6 +154,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
   en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
+- **Historique** : tu y retrouves les transferts retirés de la file. Si Radarr
+  ou Sonarr ne répond pas au retrait, vérifie l’import dans l’application.
 - **Pause** : elle arrête le transfert vers ton serveur et l’import. Debrid-Link
   continue de son côté.
 - **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers

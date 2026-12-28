@@ -259,7 +259,7 @@ function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; o
     }
     try {
       await api('DELETE', `/items/${t.hash}?files=${done && files ? 1 : 0}`)
-      toast('Transfert supprimé')
+      toast(done && files ? 'Transfert supprimé' : 'Transfert retiré, fichiers gardés')
       await refresh()
       onClose()
     } catch (e) {
@@ -275,7 +275,7 @@ function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; o
         {done ? (
           <Check label="Supprimer aussi les fichiers téléchargés" checked={files} onChange={setFiles} />
         ) : (
-          <p className="text-sm text-muted">Les fichiers déjà commencés sont effacés.</p>
+          <p className="text-sm text-muted">Les fichiers déjà téléchargés restent sur ton serveur.</p>
         )}
       </fieldset>
       {error && <div className="mt-4"><Note tone="bad">{error}</Note></div>}
