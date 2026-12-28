@@ -67,8 +67,10 @@ func TestLinkKeepsTheKey(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { forwarded = true }))
 	defer other.Close()
 	for name, h := range map[string]http.HandlerFunc{
-		"cut":      func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
-		"redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL+"?"+r.URL.RawQuery, 307) },
+		"cut": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+"?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+		},
 		"not http": func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"success":true,"data":"file:///secret"}`)
 		},

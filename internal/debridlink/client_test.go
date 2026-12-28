@@ -284,7 +284,7 @@ func TestRetryAfterWithoutEnvelope(t *testing.T) {
 		c := client(t, func(w http.ResponseWriter, _ *http.Request) {
 			calls++
 			w.Header().Set("Retry-After", header)
-			http.Error(w, "too many requests", 429)
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
 		})
 		for range 2 {
 			_, err := c.AddURL(t.Context(), "test")

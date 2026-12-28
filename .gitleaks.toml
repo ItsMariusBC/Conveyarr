@@ -1,0 +1,11 @@
+# Règles par défaut de gitleaks, plus les fausses clés des tests, exceptées par leur valeur exacte.
+# Jamais par chemin : un vrai secret posé à côté passerait inaperçu.
+title = "conveyarr"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fausse clé de Radarr et Sonarr (internal/arr/arr_test.go)"
+targetRules = ["generic-api-key"]
+regexes = ['''^0123456789abcdef$''']

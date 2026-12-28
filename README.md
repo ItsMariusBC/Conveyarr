@@ -292,12 +292,29 @@ Les tests lancent un vrai `aria2c` et de faux services Debrid-Link et TorBox
 npm run dev
 ```
 
-Pour publier une version, crée-la dans la page Releases de GitHub avec un nouveau
-tag comme `v1.2.3` ou `v1.2.3-rc.1`, ou pousse ce tag : GitHub lance les tests,
-puis publie l'image. `latest`, `1` et `1.2` suivent la version stable la plus haute
-de leur série, les préversions ne gardent que leur tag complet. En cas d'échec,
-relance les tâches dans **Actions → Publication** : créer une version sur un tag
-qui existe déjà ne relance rien.
+GitHub vérifie chaque pull request et chaque commit de `main`
+([`ci.yml`](.github/workflows/ci.yml)) : style, secrets, failles, licences, tests
+du serveur, puis essai de l’image Docker sur Intel et sur ARM. Les scripts de
+`.github/scripts` se lancent aussi à la main, par exemple :
+
+```bash
+.github/scripts/server.sh lint
+```
+
+Pour publier une version, pose un tag comme `v1.2.3` ou `v1.2.3-rc.1` sur `main` :
+
+```bash
+git tag v1.2.3 && git push origin v1.2.3
+```
+
+La même CI se lance, puis publie sur `ghcr.io` l’image qu’elle vient d’essayer et
+crée la version sur GitHub. `latest`, `1` et `1.2` suivent la version stable la plus
+haute de leur série, les préversions ne gardent que leur tag complet. Une version
+publiée n’est jamais remplacée. En cas d’échec, relance les tâches dans
+**Actions → CI**.
+
+À la toute première publication, GitHub crée le paquet en privé et la CI s’arrête
+en te le signalant : rends-le public dans ses réglages, puis relance la tâche.
 
 | Dossier | Contenu |
 | --- | --- |

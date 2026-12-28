@@ -598,7 +598,7 @@ func TestRateLimitSurvivesRestart(t *testing.T) {
 	calls := 0
 	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		http.Error(w, "limited", 429)
+		http.Error(w, "limited", http.StatusTooManyRequests)
 	})
 	e.Add(AddRequest{Magnet: seedMagnet("a")})
 	dl := debridlink.New(e.services[0].Endpoint(), func() string { return "test" })
