@@ -15,10 +15,14 @@ import (
 
 // Settings is everything the user can configure in the interface.
 type Settings struct {
+	// Provider is the seedbox service in use, with its key, scope and account.
+	Provider      string `json:"provider"`
 	DebridKey     string `json:"debridKey"`
 	DebridScope   string `json:"debridScope,omitempty"`
 	DebridAccount string `json:"debridAccount,omitempty"`
-	// CachedOnly refuses torrents that Debrid-Link does not already have.
+	// OtherDebrids keeps the access to the services not in use.
+	OtherDebrids map[string]DebridAccess `json:"otherDebrids,omitempty"`
+	// CachedOnly refuses torrents that the seedbox does not already have.
 	CachedOnly bool `json:"cachedOnly"`
 	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
 	// they are deleted here.
@@ -52,6 +56,21 @@ type Settings struct {
 	ClientPass string `json:"clientPass"`
 }
 
+// DebridAccess is what Conveyarr remembers of a seedbox service.
+type DebridAccess struct {
+	Key     string `json:"key"`
+	Scope   string `json:"scope"`
+	Account string `json:"account,omitempty"`
+}
+
+// Debrid returns the access saved for a service.
+func (s Settings) Debrid(provider string) DebridAccess {
+	if provider == s.Provider {
+		return DebridAccess{s.DebridKey, s.DebridScope, s.DebridAccount}
+	}
+	return s.OtherDebrids[provider]
+}
+
 func defaults() Settings {
 	return Settings{
 		RemoveRemote: true,
@@ -79,6 +98,9 @@ func RandomToken(n int) string {
 func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
 
 func (s *Settings) normalize() {
+	if s.Provider == "" {
+		s.Provider = "debridlink" // the only service of the first versions
+	}
 	s.DebridKey = strings.TrimSpace(s.DebridKey)
 	if s.DebridScope == "" {
 		s.DebridScope = RandomToken(16)
@@ -144,6 +166,7 @@ func (c *Config) Get() Settings {
 	defer c.mu.RUnlock()
 	s := c.s
 	s.RevokedSessions = maps.Clone(s.RevokedSessions)
+	s.OtherDebrids = maps.Clone(s.OtherDebrids)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
 	s.IgnoreExt = append([]string(nil), s.IgnoreExt...)
 	return s
@@ -155,6 +178,7 @@ func (c *Config) Update(fn func(*Settings) error) error {
 	defer c.mu.Unlock()
 	s := c.s
 	s.RevokedSessions = maps.Clone(s.RevokedSessions)
+	s.OtherDebrids = maps.Clone(s.OtherDebrids)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
 	if err := fn(&s); err != nil {
 		return err

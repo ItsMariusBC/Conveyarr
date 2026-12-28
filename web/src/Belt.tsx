@@ -22,13 +22,15 @@ const importText: Record<string, string> = {
   ignored: 'ignoré',
 }
 
-export function stages(t: Transfer, app?: AppRef): Stage[] {
+const seedbox = 'la seedbox'
+
+export function stages(t: Transfer, app?: AppRef, service = seedbox): Stage[] {
   const failedHere = t.phase === 'failed' && t.errorKind === 'local'
   const failedRemote = t.phase === 'failed' && !failedHere
   const name = app?.name ?? 'Dossier'
 
   const r = t.remotePercent / 100
-  let remote: Stage = { name: 'Debrid-Link', text: t.cached ? 'déjà en cache' : 'prêt', fill: 1, tone: 'done' }
+  let remote: Stage = { name: service, text: t.cached ? 'déjà en cache' : 'prêt', fill: 1, tone: 'done' }
   if (failedRemote) remote = { ...remote, fill: r, text: `${percent(r)} · échec`, tone: 'bad' }
   else if (t.phase === 'pending') remote = { ...remote, text: "en attente d'envoi", fill: 0, tone: 'idle' }
   else if (t.phase === 'remote' || (failedHere && r < 1 && !t.cached)) {
@@ -79,11 +81,11 @@ const toneFill: Record<Tone, string> = {
 }
 const width = (s: Stage) => ({ width: `${Math.min(1, Math.max(0, s.fill)) * 100}%` })
 
-/** The path of a transfer: Debrid-Link, then aria2, then the application. */
-export function Belt({ transfer, app }: { transfer: Transfer; app?: AppRef }) {
+/** The path of a transfer: the seedbox, then aria2, then the application. */
+export function Belt({ transfer, app, service }: { transfer: Transfer; app?: AppRef; service: string }) {
   return (
     <ol className="grid grid-cols-3 gap-1 sm:grid-cols-[1fr_1.4fr_0.8fr]">
-      {stages(transfer, app).map((s, i) => (
+      {stages(transfer, app, service).map((s, i) => (
         <li key={i} className="min-w-0">
           <div className={cx('h-2.5 overflow-hidden bg-base-content/15', i === 0 && 'rounded-l-full', i === 2 && 'rounded-r-full')}>
             <div className={cx('h-full transition-[width] duration-700 ease-linear', s.tone === 'moving' ? 'belt-moving' : toneFill[s.tone])} style={width(s)} />
@@ -121,7 +123,7 @@ export interface Status {
   tone: 'idle' | 'active' | 'good' | 'warn' | 'bad'
 }
 
-export function statusOf(t: Transfer, app?: AppRef): Status {
+export function statusOf(t: Transfer, app: AppRef | undefined, service: string): Status {
   if (t.phase === 'failed') return { label: 'En échec', tone: 'bad' }
   if (t.phase === 'done') {
     if (!app || t.imported) return { label: t.imported ? 'Importé' : 'Terminé', tone: 'good' }
@@ -132,7 +134,7 @@ export function statusOf(t: Transfer, app?: AppRef): Status {
   if (t.paused) return { label: 'En pause', tone: 'idle' }
   if (t.phase === 'remote') {
     if (t.stalled && !t.remoteWait) return { label: 'Sans progrès', tone: 'warn' }
-    return { label: 'Sur Debrid-Link', tone: t.remoteSpeed > 0 && !t.remoteWait ? 'active' : 'idle' }
+    return { label: `Sur ${service}`, tone: t.remoteSpeed > 0 && !t.remoteWait ? 'active' : 'idle' }
   }
   if (t.phase === 'local' && t.speed > 0) return { label: 'Téléchargement', tone: 'active' }
   return { label: 'En attente', tone: 'idle' }
@@ -144,8 +146,8 @@ export function StatusBadge({ status }: { status: Status }) {
   return <span className={cx('badge badge-sm font-medium whitespace-nowrap', badges[status.tone])}>{status.label}</span>
 }
 
-export function eta(t: Transfer): string | undefined {
+export function eta(t: Transfer, service = seedbox): string | undefined {
   if (t.paused || t.eta <= 0 || (t.phase !== 'local' && t.phase !== 'remote')) return
   if (t.speed > 0) return `encore ${duration(t.eta)} vers ton serveur`
-  if (t.remoteSpeed > 0 && !t.remoteWait && !t.stalled) return `encore ${duration(t.eta)} sur Debrid-Link`
+  if (t.remoteSpeed > 0 && !t.remoteWait && !t.stalled) return `encore ${duration(t.eta)} sur ${service}`
 }

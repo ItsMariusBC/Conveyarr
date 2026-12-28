@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, message, type Settings } from '../api'
+import { api, debrids, message, type Settings } from '../api'
 import { Button, Note, useToast } from '../ui'
 import { Group, SectionTitle, Setting, TextSetting } from './SettingsParts'
 
@@ -13,6 +13,7 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
   setChanges: (next: Changes | ((current: Changes) => Changes)) => void
   hidden: boolean
 }) {
+  const service = debrids[settings.provider].name
   const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
   const [original, setOriginal] = useState(values)
   const s = { ...values, ...changes }
@@ -97,7 +98,7 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
           </Group>
           <Group title="Torrents">
             {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
-            {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: 'Sur Debrid-Link. 0 pour ne jamais abandonner.' })}
+            {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${service}. 0 pour ne jamais abandonner.` })}
             {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Conveyarr demande une mise en liste noire. L’application décide si elle relance la recherche.')}
           </Group>
           <Group title="Fichiers">
@@ -105,8 +106,8 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
             <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
           </Group>
           <Group title="Après l’import">
-            {toggle('removeRemote', 'Nettoyer Debrid-Link', 'Seuls les torrents ajoutés par Conveyarr sont retirés.')}
-            {s.removeRemote && amount('seedPrivateHours', 'Partager les torrents de trackers privés pendant', 1440, { unit: 'h', hint: 'Ils restent sur Debrid-Link jusque-là. Tes fichiers sont importés sans attendre.' })}
+            {toggle('removeRemote', `Nettoyer ${service}`, 'Seuls les torrents ajoutés par Conveyarr sont retirés.')}
+            {s.removeRemote && amount('seedPrivateHours', 'Partager les torrents de trackers privés pendant', 1440, { unit: 'h', hint: `Ils restent sur ${service} jusque-là. Tes fichiers sont importés sans attendre.` })}
           </Group>
         </div>
       </div>

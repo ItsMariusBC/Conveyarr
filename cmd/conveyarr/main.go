@@ -1,5 +1,5 @@
 // Conveyarr replaces qBittorrent for Radarr, Sonarr and Prowlarr: torrents go
-// through Debrid-Link and files come back with aria2.
+// through Debrid-Link or TorBox and files come back with aria2.
 package main
 
 import (
@@ -13,15 +13,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/server"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
+	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
 
 var version = "dev"
@@ -157,7 +160,14 @@ func run(port string, logs *server.Logs) error {
 	} else if aria, err = aria2.Spawn(ctx, env("ARIA2_BIN", "aria2c"), config, downloads, func() aria2.Tuning { return cfg.Get().Tuning() }); err != nil {
 		return err
 	}
-	dl := debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return cfg.Get().DebridKey })
+	debrids := []debrid.Client{
+		debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return "" }),
+		torbox.New(os.Getenv("TORBOX_API_URL")),
+	}
+	dl := debrids[0]
+	if i := slices.IndexFunc(debrids, func(c debrid.Client) bool { return c.ID() == cfg.Get().Provider }); i > 0 {
+		dl = debrids[i]
+	}
 	eng, err := engine.New(db, cfg, dl, aria, downloads)
 	if err != nil {
 		cancel()
@@ -166,7 +176,7 @@ func run(port string, logs *server.Logs) error {
 	}
 	eng.Start(ctx)
 
-	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy}
+	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy, Debrids: debrids}
 	srv := httpServer(signals, web.Handler())
 	serving = true
 	watcherDone := make(chan struct{})

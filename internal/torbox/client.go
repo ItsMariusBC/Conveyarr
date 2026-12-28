@@ -1,0 +1,513 @@
+// Package torbox is a client for the torrents of the TorBox API v1.
+// Reference: https://api-docs.torbox.app
+package torbox
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
+)
+
+// DefaultBase is the public API root.
+const DefaultBase = "https://api.torbox.app"
+
+const (
+	name     = "TorBox"
+	pageSize = 1000 // also the API's default
+	// Beyond this, one list with every file costs less than one call each.
+	maxSingle = 10
+)
+
+// codes translates TorBox's errors into those the engine handles. Any other
+// keeps its own code and explanation.
+var codes = map[string]string{
+	"NO_AUTH": "badToken", "BAD_TOKEN": "badToken",
+	"AUTH_ERROR": "access_denied", "PLAN_RESTRICTED_FEATURE": "access_denied", "UPGRADE_REQUIRED": "access_denied",
+	"RATE_LIMIT_EXCEEDED": "floodDetected",
+	"MONTHLY_LIMIT":       "maxTorrent", "COOLDOWN_LIMIT": "maxTorrent",
+	"ACTIVE_LIMIT":                   "maxTransfer",
+	"DAILY_BANDWIDTH_LIMIT_EXCEEDED": "maxData",
+	"DOWNLOAD_TOO_LARGE":             "torrentTooBig",
+	"BOZO_TORRENT":                   "badTorrentFile",
+	"ITEM_NOT_ALLOWED":               "infringingFile",
+	"DOWNLOAD_NOT_CACHED":            "notAddTorrent",
+	"ITEM_NOT_FOUND":                 "badId", "NOT_OWNER": "badId",
+}
+
+var french = map[string]string{
+	"PLAN_RESTRICTED_FEATURE": "ton abonnement ne donne pas accès à cette fonction",
+	"UPGRADE_REQUIRED":        "ton abonnement ne donne pas accès à cette fonction",
+	"MONTHLY_LIMIT":           "limite mensuelle de téléchargements atteinte",
+	"DOWNLOAD_TOO_LARGE":      "torrent trop gros pour ton abonnement",
+	"DOWNLOAD_NOT_CACHED":     "le torrent n'est pas dans le cache",
+}
+
+func failure(code, message string) *debrid.Error {
+	return &debrid.Error{Service: name, Code: code, Message: message}
+}
+
+// Client calls the API. It is safe for concurrent use.
+type Client struct {
+	base string
+	key  string
+	http *http.Client
+	*debrid.Blocks
+}
+
+// New returns a client without key.
+func New(base string) *Client {
+	return &Client{
+		base: strings.TrimRight(cmp.Or(base, DefaultBase), "/"),
+		http: &http.Client{
+			Timeout: 45 * time.Second,
+			// Following a redirect would send it the URL of Link, with the key.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		Blocks: debrid.NewBlocks(),
+	}
+}
+
+// ID implements debrid.Client.
+func (c *Client) ID() string { return "torbox" }
+
+// Name implements debrid.Client.
+func (c *Client) Name() string { return name }
+
+// Endpoint implements debrid.Client.
+func (c *Client) Endpoint() string { return c.base }
+
+// WithKey pins all calls to one key, keeping the same account's rate limits.
+func (c *Client) WithKey(key string) debrid.Client {
+	copy := *c
+	copy.key = key
+	return &copy
+}
+
+// ForAccount returns a client with its own rate limits.
+func (c *Client) ForAccount(key string) debrid.Client {
+	return &Client{base: c.base, key: key, http: c.http, Blocks: debrid.NewBlocks()}
+}
+
+func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.Reader, ctype string, out any) error {
+	if c.key == "" {
+		return failure("badToken", "clé API TorBox non configurée")
+	}
+	if until := c.Until(endpoint); time.Now().Before(until) {
+		e := failure("floodDetected", debrid.French["floodDetected"])
+		e.RetryAt = until
+		return e
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+"/v1/api/"+path, body)
+	if err != nil {
+		return errors.New("requête TorBox invalide")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("User-Agent", "Conveyarr")
+	req.Header.Set("Accept", "application/json")
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	res, raw, err := debrid.Send(c.http, name, req)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Success bool            `json:"success"`
+		Error   string          `json:"error"`
+		Detail  string          `json:"detail"`
+		Data    json.RawMessage `json:"data"`
+	}
+	bad := json.Unmarshal(raw, &env) != nil
+	if bad && res.StatusCode == http.StatusTooManyRequests {
+		env.Error = "RATE_LIMIT_EXCEEDED"
+	} else if noData := len(env.Data) == 0 || string(env.Data) == "null"; bad || env.Success && env.Error == "" && (res.StatusCode/100 != 2 || out != nil && noData) {
+		e := failure("internalError", fmt.Sprintf("réponse inattendue (HTTP %d)", res.StatusCode))
+		e.Status = res.StatusCode
+		return e
+	}
+	// Nothing to list is a success with ITEM_NOT_FOUND.
+	if env.Success && env.Error == "" {
+		if out == nil {
+			return nil
+		}
+		if err := json.Unmarshal(env.Data, out); err != nil {
+			return fmt.Errorf("réponse TorBox illisible : %w", err)
+		}
+		return nil
+	}
+	code := cmp.Or(codes[env.Error], env.Error)
+	if code == "" || res.StatusCode >= 500 {
+		code = "internalError"
+	}
+	e := failure(code, cmp.Or(french[env.Error], debrid.French[codes[env.Error]], env.Detail))
+	e.Status = res.StatusCode
+	if code == "floodDetected" {
+		e.RetryAt = c.Block(endpoint, debrid.RetryAfter(res.Header.Get("Retry-After"), time.Minute))
+	}
+	return e
+}
+
+// Account returns the user's account.
+func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
+	var u struct {
+		ID      int64  `json:"id"`
+		Email   string `json:"email"`
+		Plan    int    `json:"plan"` // 0 is the free one
+		Expires string `json:"premium_expires_at"`
+	}
+	if err := c.do(ctx, "GET", "account", "user/me", nil, "", &u); err != nil {
+		return debrid.Account{}, err
+	}
+	if u.ID == 0 {
+		return debrid.Account{}, errors.New("compte TorBox sans identifiant")
+	}
+	a := debrid.Account{ID: strconv.FormatInt(u.ID, 10), Username: cmp.Or(u.Email, "TorBox"), AccountType: min(u.Plan, 1)}
+	if at, err := time.Parse(time.RFC3339, u.Expires); err == nil {
+		a.PremiumLeft = max(0, int64(time.Until(at).Seconds()))
+	}
+	return a, nil
+}
+
+// Limits only checks that the plan gives access to the torrents: the API does
+// not publish any counter.
+func (c *Client) Limits(ctx context.Context) (map[string]debrid.Limit, error) {
+	err := c.do(ctx, "GET", "list", "torrents/mylist?files=false&limit=1", nil, "", nil)
+	if debrid.Code(err) == "badId" { // no torrent yet
+		err = nil
+	}
+	return nil, err
+}
+
+type row struct {
+	ID       int64   `json:"id"`
+	Hash     string  `json:"hash"`
+	Name     string  `json:"name"`
+	Size     int64   `json:"size"`
+	State    string  `json:"download_state"`
+	Progress float64 `json:"progress"` // up to 1
+	Speed    float64 `json:"download_speed"`
+	Seeds    int     `json:"seeds"`
+	Peers    int     `json:"peers"`
+	Finished bool    `json:"download_finished"`
+	Present  bool    `json:"download_present"` // on TorBox's storage
+	Files    []struct {
+		ID     int64  `json:"id"`
+		Name   string `json:"name"` // with the folders
+		Short  string `json:"short_name"`
+		Size   int64  `json:"size"`
+		Zipped bool   `json:"zipped"`
+	} `json:"files"`
+
+	queued bool // ID is the one of the queue
+}
+
+func (r row) ready() bool { return r.Finished && r.Present && !r.queued }
+
+// id keeps the hash of a queued torrent: it gets another ID when it starts.
+func (r row) id() string {
+	if r.queued {
+		return fmt.Sprintf("q%d:%s", r.ID, strings.ToLower(r.Hash))
+	}
+	return strconv.FormatInt(r.ID, 10)
+}
+
+func (r row) progress() (status int, percent float64) {
+	state := strings.ToLower(r.State)
+	is := func(prefixes ...string) bool {
+		for _, p := range prefixes {
+			if strings.HasPrefix(state, p) {
+				return true
+			}
+		}
+		return false
+	}
+	percent = min(r.Progress*100, 99.9)
+	switch {
+	case r.queued:
+		return debrid.StatusQueued, 0
+	case r.ready():
+		return debrid.StatusFinished, 100
+	case is("failed", "error", "missing", "expired"):
+		return debrid.StatusDownloading, percent // it will not move: let the engine give up
+	case r.Finished || r.Progress >= 1: // on its way to the storage
+		return debrid.StatusVerifying, percent
+	case is("paused", "stopped"):
+		return debrid.StatusPaused, percent
+	case is("queued"):
+		return debrid.StatusQueued, percent
+	case is("checking"):
+		return debrid.StatusVerifying, percent
+	}
+	return debrid.StatusDownloading, percent
+}
+
+func (r row) torrent() debrid.Torrent {
+	t := debrid.Torrent{ID: r.id(), Name: r.Name, Hash: r.Hash, Speed: int64(r.Speed), Peers: r.Seeds + r.Peers, TotalSize: r.Size}
+	t.Status, t.Percent = r.progress()
+	if !r.ready() || r.Files == nil {
+		return t
+	}
+	t.Nodes = make([]debrid.Node, len(r.Files))
+	for i, f := range r.Files {
+		id := fmt.Sprintf("%d/%d", r.ID, f.ID)
+		t.Nodes[i] = debrid.Node{Type: "file", ID: id, URL: id, Name: cmp.Or(f.Name, f.Short), Size: f.Size, Percent: 100, Index: &i}
+		t.IsZip = t.IsZip || f.Zipped
+	}
+	return t
+}
+
+func (c *Client) pages(ctx context.Context, endpoint, path string) ([]row, error) {
+	var out []row
+	for {
+		var page []row
+		err := c.do(ctx, "GET", endpoint, fmt.Sprintf("%s&bypass_cache=true&offset=%d&limit=%d", path, len(out), pageSize), nil, "", &page)
+		if debrid.Code(err) == "badId" { // the list ends here
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range page {
+			if r.ID <= 0 {
+				return nil, errors.New("torrent TorBox sans identifiant")
+			}
+		}
+		out = append(out, page...)
+		if len(page) < pageSize {
+			return out, nil
+		}
+	}
+}
+
+func (c *Client) torrents(ctx context.Context, files bool) ([]row, error) {
+	return c.pages(ctx, "list", fmt.Sprintf("torrents/mylist?files=%t", files))
+}
+
+func (c *Client) queue(ctx context.Context) ([]row, error) {
+	rows, err := c.pages(ctx, "queue", "queued/getqueued?type=torrent")
+	for i := range rows {
+		rows[i].queued = true
+	}
+	return rows, err
+}
+
+// all reads the queue first: a torrent that starts meanwhile is seen twice
+// rather than never.
+func (c *Client) all(ctx context.Context) ([]row, error) {
+	queued, err := c.queue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.torrents(ctx, false)
+	return append(queued, rows...), err
+}
+
+// find returns the torrents by the ID asked for, with badId if any is missing.
+func (c *Client) find(ctx context.Context, ids []string) (map[string]row, error) {
+	read := func(ctx context.Context) ([]row, error) { return c.torrents(ctx, false) }
+	for _, id := range ids {
+		if strings.HasPrefix(id, "q") {
+			read = c.all
+		}
+	}
+	rows, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID, byHash := map[string]row{}, map[string]row{}
+	for _, r := range rows {
+		byID[r.id()] = r
+		if !r.queued {
+			byHash[strings.ToLower(r.Hash)] = r
+		}
+	}
+	out := map[string]row{}
+	for _, id := range ids {
+		r, ok := byID[id]
+		if _, hash, queued := strings.Cut(id, ":"); !ok && queued {
+			r, ok = byHash[hash]
+		}
+		if ok {
+			out[id] = r
+		} else {
+			err = failure("badId", debrid.French["badId"])
+		}
+	}
+	return out, err
+}
+
+// List implements debrid.Client. TorBox only gives the files of a finished
+// torrent.
+func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torrent, error) {
+	found, missing := c.find(ctx, ids)
+	if missing != nil && found == nil {
+		return nil, missing
+	}
+	var ready []string
+	for id, r := range found {
+		if r.ready() {
+			ready = append(ready, id)
+		}
+	}
+	if len(ready) > maxSingle {
+		rows, err := c.torrents(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		byID := map[int64]row{}
+		for _, r := range rows {
+			byID[r.ID] = r
+		}
+		for _, id := range ready {
+			if r, ok := byID[found[id].ID]; ok {
+				found[id] = r
+			}
+		}
+	} else {
+		for _, id := range ready {
+			var r row
+			err := c.do(ctx, "GET", "item", fmt.Sprintf("torrents/myitem?bypass_cache=true&id=%d", found[id].ID), nil, "", &r)
+			if err != nil && debrid.Code(err) != "badId" {
+				return nil, err
+			}
+			if err == nil {
+				found[id] = r
+			}
+		}
+	}
+	out := map[string]debrid.Torrent{}
+	for id, r := range found {
+		out[id] = r.torrent()
+	}
+	return out, missing
+}
+
+// Activity implements debrid.Client.
+func (c *Client) Activity(ctx context.Context, ids []string) (map[string]debrid.Activity, error) {
+	found, err := c.find(ctx, ids)
+	out := map[string]debrid.Activity{}
+	for id, r := range found {
+		t := r.torrent()
+		out[id] = debrid.Activity{Status: t.Status, Percent: t.Percent, Speed: t.Speed, Peers: t.Peers, Size: t.TotalSize}
+	}
+	return out, err
+}
+
+// Seedbox implements debrid.Client. It includes the queue.
+func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
+	rows, err := c.all(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		out[r.id()] = strings.ToLower(r.Hash)
+	}
+	return out, nil
+}
+
+// Add implements debrid.Client.
+func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if len(r.File) > 0 {
+		part, err := w.CreateFormFile("file", r.Name+".torrent")
+		if err != nil {
+			return debrid.Torrent{}, err
+		}
+		part.Write(r.File)
+	} else {
+		w.WriteField("magnet", r.Magnet)
+	}
+	w.WriteField("allow_zip", "false") // from 100 files on, there would be a single ZIP
+	w.WriteField("details", "true")
+	w.WriteField("add_only_if_cached", strconv.FormatBool(r.CachedOnly))
+	if r.Seed {
+		w.WriteField("seed", "2") // always
+	}
+	w.Close()
+	var added struct {
+		Hash    string `json:"hash"`
+		ID      int64  `json:"torrent_id"`
+		Queued  int64  `json:"queued_id"`
+		Details *row   `json:"details"`
+	}
+	err := c.do(ctx, "POST", "add", "torrents/createtorrent", &buf, w.FormDataContentType(), &added)
+	if code := debrid.Code(err); code == "DUPLICATE_ITEM" || code == "DIFF_ISSUE" {
+		// The account, or its queue, may already have it.
+		rows, listErr := c.all(ctx)
+		if listErr != nil {
+			return debrid.Torrent{}, listErr
+		}
+		for _, old := range rows {
+			if strings.EqualFold(old.Hash, r.Hash) {
+				return old.torrent(), nil
+			}
+		}
+	}
+	switch hash := cmp.Or(added.Hash, r.Hash); {
+	case err != nil:
+		return debrid.Torrent{}, err
+	case added.Details != nil && added.Details.ID > 0:
+		return added.Details.torrent(), nil
+	case added.ID > 0:
+		return row{ID: added.ID, Hash: hash}.torrent(), nil
+	case added.Queued > 0:
+		return row{ID: added.Queued, Hash: hash, queued: true}.torrent(), nil
+	}
+	return debrid.Torrent{}, errors.New("ajout TorBox sans identifiant valide")
+}
+
+// Link asks for a direct link, which only starts a download during 3 hours.
+func (c *Client) Link(ctx context.Context, id string) (string, error) {
+	torrent, file, _ := strings.Cut(id, "/")
+	q := url.Values{"token": {c.key}, "torrent_id": {torrent}, "file_id": {file}}
+	var link string
+	if err := c.do(ctx, "GET", "link", "torrents/requestdl?"+q.Encode(), nil, "", &link); err != nil {
+		return "", err
+	}
+	if u, err := url.Parse(link); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
+		return "", errors.New("lien TorBox invalide")
+	}
+	return link, nil
+}
+
+// Remove implements debrid.Client. The API deletes one torrent at a time.
+func (c *Client) Remove(ctx context.Context, ids ...string) ([]string, error) {
+	var confirmed []string
+	var missing error
+	for _, id := range ids {
+		path, field := "torrents/controltorrent", "torrent_id"
+		number := id
+		if q, _, queued := strings.Cut(id, ":"); queued {
+			path, field, number = "queued/controlqueued", "queued_id", strings.TrimPrefix(q, "q")
+		}
+		n, err := strconv.ParseInt(number, 10, 64)
+		if err != nil {
+			return confirmed, errors.New("identifiant TorBox invalide")
+		}
+		body, _ := json.Marshal(map[string]any{"operation": "delete", field: n})
+		err = c.do(ctx, "POST", "remove", path, bytes.NewReader(body), "application/json", nil)
+		if debrid.Code(err) == "badId" {
+			missing = err
+			continue
+		}
+		if err != nil {
+			return confirmed, err
+		}
+		confirmed = append(confirmed, id)
+	}
+	return confirmed, missing
+}

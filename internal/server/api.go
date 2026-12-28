@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
@@ -248,7 +249,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"items": s.Engine.Summaries(), "status": s.Engine.Status(), "apps": apps,
-		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
+		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "", "provider": set.Provider,
 	}
 	if set.DebridKey != "" {
 		if account := s.accountStatus(); account != nil {
@@ -317,6 +318,8 @@ func (s *Server) addResult(known map[string]bool, hash string, err error) addRes
 // publicSettings is what the interface may see and change. Secrets are write
 // only.
 type publicSettings struct {
+	Provider      string   `json:"provider"`
+	SavedKeys     []string `json:"savedKeys"` // services that have a key
 	DebridKey     string   `json:"debridKey,omitempty"`
 	HasKey        bool     `json:"hasKey"`
 	CachedOnly    bool     `json:"cachedOnly"`
@@ -347,7 +350,14 @@ type publicArr struct {
 }
 
 func (s *Server) publicSettings(set engine.Settings) publicSettings {
+	saved := []string{}
+	for _, dl := range s.Debrids {
+		if set.Debrid(dl.ID()).Key != "" {
+			saved = append(saved, dl.ID())
+		}
+	}
 	return publicSettings{
+		Provider: set.Provider, SavedKeys: saved,
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
@@ -372,13 +382,14 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	s.tuningMu.Lock()
 	defer s.tuningMu.Unlock()
 	// Decode over the current values so a missing field stays untouched.
-	in := s.publicSettings(s.Engine.Config.Get())
+	current := s.Engine.Config.Get()
+	in := s.publicSettings(current)
 	if json.Unmarshal(raw, &in) != nil {
 		fail(w, http.StatusBadRequest, "réglages illisibles")
 		return
 	}
-	if in.DebridKey != "" {
-		s.saveKey(w, r, strings.TrimSpace(in.DebridKey))
+	if key := strings.TrimSpace(in.DebridKey); key != "" || in.Provider != current.Provider {
+		s.saveKey(w, r, in.Provider, cmp.Or(key, current.Debrid(in.Provider).Key))
 		return
 	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
@@ -400,20 +411,36 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true, "applied": !s.tuningPending})
 }
 
-func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
+// saveKey uses this key, and its service, only once it works.
+func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, provider, key string) {
 	dl := s.Engine.DebridClient()
-	candidate := debridlink.New(dl.Base, func() string { return key })
-	candidate.HTTP = dl.HTTP
+	if dl.ID() != provider {
+		i := slices.IndexFunc(s.Debrids, func(c debrid.Client) bool { return c.ID() == provider })
+		if i < 0 {
+			fail(w, http.StatusBadRequest, "service inconnu")
+			return
+		}
+		dl = s.Debrids[i]
+	}
+	if key == "" {
+		fail(w, http.StatusBadRequest, "aucune clé enregistrée pour "+dl.Name())
+		return
+	}
+	refused := "clé non enregistrée. "
+	if key == s.Engine.Config.Get().Debrid(provider).Key {
+		refused = "service inchangé. "
+	}
+	candidate := dl.ForAccount(key)
 	info, err := readAccount(r.Context(), candidate)
 	if err != nil {
 		code := http.StatusBadGateway
 		if keyRejected(err) {
 			code = http.StatusBadRequest
 		}
-		fail(w, code, "clé non enregistrée. "+err.Error())
+		fail(w, code, refused+err.Error())
 		return
 	}
-	if err = s.Engine.SetDebridKey(r.Context(), key, info.identity); err == nil {
+	if err = s.Engine.SetDebrid(r.Context(), candidate, key, info.identity); err == nil {
 		s.accountMu.Lock()
 		s.account, s.accAt = &info, time.Now()
 		s.accountMu.Unlock()

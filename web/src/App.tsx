@@ -1,6 +1,6 @@
 import { ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, LOGGED_OUT, message, useApi, type State } from './api'
+import { api, debrids, LOGGED_OUT, message, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
 import { Logo } from './Logo'
@@ -180,7 +180,8 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
 function StatusBar({ state, rate, version }: { state: State; rate: number; version: string }) {
   const { status, account, hasKey } = state
   const { dayCount, daySize } = account?.limits ?? {}
-  const problem = !status.ariaReady ? 'aria2 ne répond pas' : !hasKey ? 'Clé Debrid-Link manquante' : account && !account.ok || status.debridError ? 'Debrid-Link à vérifier' : undefined
+  const service = debrids[state.provider].name
+  const problem = !status.ariaReady ? 'aria2 ne répond pas' : !hasKey ? 'Débrideur à connecter' : account && !account.ok || status.debridError ? `${service} à vérifier` : undefined
   const quotas = [
     dayCount && `${dayCount.current} sur ${count(dayCount.value, 'torrent')}`,
     daySize && `${bytes(daySize.current)} sur ${bytes(daySize.value)}`,
@@ -189,9 +190,9 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
     <footer className="flex h-8 shrink-0 items-center gap-x-5 overflow-hidden border-t border-base-300 bg-base-200 px-4 text-xs whitespace-nowrap text-muted tabular-nums md:px-5">
       <span className="flex items-center gap-2">
         <span aria-hidden className={cx('status', problem ? 'status-error' : 'status-success')} />
-        {problem ?? (account ? 'Debrid-Link connecté' : 'Vérification…')}
+        {problem ?? (account ? `${service} connecté` : 'Vérification…')}
       </span>
-      {account?.ok && (
+      {account?.ok && state.provider === 'debridlink' && ( // TorBox gives no counter
         <span className="max-lg:hidden">
           {account.limitsAt && quotas.length ? `Quota du jour à ${clock(account.limitsAt)} : ${quotas.join(', ')}` : 'Quota du jour indisponible'}
         </span>

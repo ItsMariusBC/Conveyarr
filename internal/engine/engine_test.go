@@ -20,10 +20,12 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
+	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
 
 type rig struct {
@@ -37,7 +39,7 @@ type rig struct {
 	remote string // RPC address of an aria2 that runs elsewhere
 }
 
-// newRig starts an engine with a real aria2 and a fake Debrid-Link.
+// newRig starts an engine with a real aria2 and a fake Debrid-Link or TorBox.
 func newRig(t *testing.T, set func(*engine.Settings)) *rig {
 	t.Helper()
 	t.Parallel()
@@ -81,7 +83,10 @@ func (r *rig) start(set func(*engine.Settings)) {
 	} else if aria, err = aria2.Spawn(ctx, "aria2c", r.dir, root, func() aria2.Tuning { return cfg.Get().Tuning() }); err != nil {
 		r.Fatal(err)
 	}
-	dl := debridlink.New(r.url+"/api/v2", func() string { return cfg.Get().DebridKey })
+	var dl debrid.Client = debridlink.New(r.url+"/api/v2", func() string { return cfg.Get().DebridKey })
+	if cfg.Get().Provider == "torbox" {
+		dl = torbox.New(r.url)
+	}
 	r.eng, err = engine.New(db, cfg, dl, aria, root)
 	if err != nil {
 		r.Fatal(err)
@@ -264,7 +269,7 @@ func TestNeverDeletesTheUsersTorrents(t *testing.T) {
 	r := newRig(t, nil)
 	r.seed("Film.mkv", 1000)
 	link, _ := magnet("Film.mkv")
-	if _, err := r.eng.Debrid.AddURL(context.Background(), link); err != nil { // by the user
+	if _, err := r.eng.Debrid.Add(context.Background(), debrid.Request{Magnet: link}); err != nil { // by the user
 		t.Fatal(err)
 	}
 	hash := r.add("Film.mkv")

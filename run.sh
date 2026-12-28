@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compile et lance Conveyarr sur cet ordinateur (macOS ou Linux), sans Docker.
 #
-#   ./run.sh          avec ton compte Debrid-Link
-#   ./run.sh --demo   avec un faux Debrid-Link, pour essayer sans rien toucher
+#   ./run.sh          avec ton compte Debrid-Link ou TorBox
+#   ./run.sh --demo   avec un faux débrideur, pour essayer sans rien toucher
 #
 # Conveyarr n'écoute que sur cet ordinateur. Pour y accéder depuis le réseau :
 #   CONVEYARR_BIND=0.0.0.0 ./run.sh
@@ -41,7 +41,7 @@ if [ "${1:-}" = --demo ]; then
   trap 'kill "$pid" 2>/dev/null || true' EXIT
   read -r addr <&3
   exec 3<&-
-  export DEBRIDLINK_API_URL="http://$addr/api/v2" DEBRIDLINK_API_KEY=demo
+  export DEBRIDLINK_API_URL="http://$addr/api/v2" DEBRIDLINK_API_KEY=demo TORBOX_API_URL="http://$addr"
 fi
 
 url="http://localhost:$CONVEYARR_PORT"

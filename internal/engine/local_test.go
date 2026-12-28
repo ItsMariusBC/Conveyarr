@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 )
 
@@ -25,9 +26,9 @@ func localItem(t *testing.T, e *Engine) (*Item, *File) {
 	return it, f
 }
 
-func details(t *testing.T, size int, url string) debridlink.Torrent {
+func details(t *testing.T, size int, url string) debrid.Torrent {
 	t.Helper()
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	src := fmt.Sprintf(`{"id":"torrent","files":[{"id":"f","name":"film.mkv","downloadPercent":100,"size":%d,"downloadUrl":%q}]}`, size, url)
 	if err := json.Unmarshal([]byte(src), &tor); err != nil {
 		t.Fatal(err)
@@ -226,7 +227,7 @@ func TestPlanChangeKeepsPendingStop(t *testing.T) {
 	e := fileEngine(t)
 	it, f := localItem(t, e)
 	f.GID = "old"
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	json.Unmarshal([]byte(`{"id":"torrent","files":[{"id":"g","name":"new.mkv","size":100,"downloadPercent":100,"downloadUrl":"url"}]}`), &tor)
 	e.applyTorrent(it, tor, Settings{})
 	if len(it.Stopping) != 1 || it.Stopping[0] != "old" || len(e.nextFiles(1, 0)) != 0 {
@@ -457,7 +458,7 @@ func TestSizeFailureDuringReplanStopsKeptDownload(t *testing.T) {
 	writeFile(t, e.partPath(it, f), "short")
 	e.fileComplete(it, f)
 	it.Files = append(it.Files, &File{Path: "other", ID: "old", GID: "active"})
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"torrent","files":[{"id":"new","name":"film.mkv","size":100,"downloadPercent":100},{"id":"next","name":"other"}]}`), &tor); err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +508,7 @@ func TestEmptyFile(t *testing.T) {
 		e := fileEngine(t)
 		it := &Item{Hash: strings.Repeat("a", 40), Name: "Film", Phase: Local}
 		e.items[it.Hash] = it
-		var tor debridlink.Torrent
+		var tor debrid.Torrent
 		json.Unmarshal(fmt.Appendf(nil, `{"id":"t","totalSize":%d,"files":[
 			{"id":"f","name":"film.mkv","downloadPercent":100,"size":100,"downloadUrl":"http://test/film"},
 			{"id":"e","name":"empty.srt","downloadPercent":100}]}`, total), &tor)

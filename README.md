@@ -1,18 +1,20 @@
 # Conveyarr
 
 Conveyarr remplace qBittorrent pour Radarr, Sonarr et Prowlarr. Les torrents
-passent par ton compte [Debrid-Link](https://debrid-link.com), puis
+passent par ton compte [Debrid-Link](https://debrid-link.com) ou
+[TorBox](https://torbox.app), puis
 [aria2](https://aria2.github.io) rapatrie les fichiers sur ton serveur avec
 plusieurs connexions. Radarr et Sonarr importent chacun leurs téléchargements.
 
 ```
-Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ aria2 ──▸ import
+Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ou TorBox ──▸ aria2 ──▸ import
 ```
 
 - **Rien à régler dans Radarr et Sonarr** : un clic sur « Connecter » y ajoute
   Conveyarr, qui vérifie aussi que le dossier est bien partagé.
 - **Rapide** : un torrent déjà en cache démarre aussitôt. Pour une saison,
-  chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres.
+  chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres
+  (TorBox attend la fin du torrent).
 - **Se répare tout seul** : un torrent sans sources, refusé ou sans vidéo passe
   en liste noire dans Radarr ou Sonarr, qui peut alors chercher une autre
   version.
@@ -33,7 +35,7 @@ brew install go node aria2
 
 Le lanceur vise http://localhost:8585. Si tu limites l’écoute à une autre
 adresse, ouvre-la toi-même. `./run.sh --demo` lance l’interface avec un
-faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
+faux débrideur et des fichiers vides, pour essayer sans compte : des magnets à
 coller s'affichent dans le terminal. La démo utilise son propre aria2 et garde
 ses réglages et ses téléchargements dans `demo/`, même si tu as défini d'autres
 chemins dans ton environnement.
@@ -75,7 +77,7 @@ docker compose up -d --no-deps --wait --wait-timeout 90 conveyarr
 ```
 
 Compose attend que l'interface réponde sur `/health`. Cette sonde ne vérifie
-pas Debrid-Link. En cas d'échec, consulte `docker compose ps` et
+pas ton débrideur. En cas d'échec, consulte `docker compose ps` et
 `docker compose logs conveyarr`.
 
 Ouvre http://localhost:8585 ou utilise l’adresse IP privée du serveur,
@@ -85,9 +87,10 @@ port sur un réseau de confiance tant que le compte n’existe pas. Toute
 personne qui y a accès depuis ce réseau peut le créer.
 
 1. Crée ton compte.
-2. Dans les réglages, colle ta
-   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey). Conveyarr
-   vérifie la clé avant de remplacer celle que tu as déjà enregistrée.
+2. Dans les réglages, choisis ton débrideur et colle ta clé API
+   [Debrid-Link](https://debrid-link.com/webapp/apikey) ou
+   [TorBox](https://torbox.app/settings). Conveyarr vérifie la clé avant de
+   l’utiliser ou de remplacer celle que tu as déjà enregistrée.
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
    Sur le réseau Compose, indique par exemple `http://radarr:7878` pour Radarr
    et `http://conveyarr:8585` pour l'adresse de Conveyarr vue par tes applications.
@@ -137,7 +140,7 @@ des dossiers distincts et d'autres ports hôtes pour chaque service.
 | `CONVEYARR_TRUSTED_PROXY` | | Adresse IP du seul proxy autorisé à indiquer l’adresse des visiteurs |
 | `CONVEYARR_CONFIG` | `/config` | Réglages et état |
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
-| `DEBRIDLINK_API_KEY` | | Clé utilisée si aucune n'est enregistrée |
+| `DEBRIDLINK_API_KEY` | | Clé Debrid-Link utilisée si aucune n'est enregistrée |
 | `ARIA2_RPC_URL`, `ARIA2_RPC_SECRET` | | Utiliser un aria2 existant au lieu de celui fourni. Il doit voir le même dossier, au même chemin. Conveyarr lui impose ses limites de vitesse et de téléchargements simultanés |
 | `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
 | `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
@@ -158,7 +161,7 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
 - **Historique** : tu y retrouves les transferts retirés de la file. Si Radarr
   ou Sonarr ne répond pas au retrait, vérifie l’import dans l’application.
-- **Pause** : elle arrête le transfert vers ton serveur et l’import. Debrid-Link
+- **Pause** : elle arrête le transfert vers ton serveur et l’import. Le débrideur
   continue de son côté.
 - **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers
   terminés. Un fichier inachevé qui a perdu son `.aria2` repart de zéro.
@@ -175,7 +178,7 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Options de qBittorrent sans effet** : disposition des fichiers (chaque torrent
   a son dossier), ordre des morceaux et démarrage forcé, qui respecte la file.
 - **Progression** : Radarr et Sonarr affichent ce qui est arrivé sur ton serveur.
-  Le téléchargement sur Debrid-Link se suit dans Conveyarr.
+  Le téléchargement par le débrideur se suit dans Conveyarr.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
@@ -183,22 +186,26 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Nettoyage de la seedbox** : Conveyarr ne retire que les torrents qu’il a
   ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
 - **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
-  reste partagé sur Debrid-Link pendant 72 h après la fin du téléchargement.
+  reste partagé sur ton débrideur pendant 72 h après la fin du téléchargement.
   Règle cette durée selon ce que ton tracker impose. Si Radarr ou Sonarr demande
   une durée plus longue, elle s’applique. Seul un fichier `.torrent` indique que
   le tracker est privé. Conveyarr essaie donc le fichier avant le magnet quand
   Prowlarr propose les deux.
-- **Changement de compte Debrid-Link** : les transferts repartent avec les
+- **Changement de débrideur ou de compte** : les transferts repartent avec les
   fichiers déjà rapatriés, et les torrents de l’ancien compte y restent. Une
-  nouvelle clé du même compte ne change rien à la file.
-- **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
+  nouvelle clé du même compte ne change rien à la file. Conveyarr garde la clé
+  de chaque débrideur : tu peux revenir au premier sans la ressaisir.
+- **Torrent supprimé sur le site du débrideur** pendant un transfert :
   Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
-- **Torrent refusé dès l’ajout** par Debrid-Link : il n’est pas mis en liste
+- **Torrent refusé dès l’ajout** par le débrideur : il n’est pas mis en liste
   noire, mais Radarr et Sonarr ne peuvent pas le redemander pendant 1 h ou 24 h
   selon la raison. Un ajout depuis Conveyarr redemande toujours.
 - **Limites de Debrid-Link** : les compteurs sous la file sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
-  télécharger comptent dans ces quotas.
+  télécharger comptent dans ces quotas. TorBox ne publie pas de compteurs :
+  Conveyarr n’en affiche pas et réessaie plus tard quand une limite est atteinte.
+- **File d’attente de TorBox** : un torrent y attend une place selon ton
+  abonnement, puis Conveyarr le suit automatiquement.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
   Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
   `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
@@ -216,7 +223,7 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 go test ./...
 ```
 
-Les tests lancent un vrai `aria2c` et un faux Debrid-Link
+Les tests lancent un vrai `aria2c` et de faux services Debrid-Link et TorBox
 (`internal/fakedebrid`). Pour l'interface, lance Conveyarr puis, dans `web` :
 
 ```bash
@@ -233,7 +240,9 @@ qui existe déjà ne relance rien.
 | Dossier | Contenu |
 | --- | --- |
 | `internal/engine` | File d'attente, suivi, reprise, nettoyage |
+| `internal/debrid` | Ce que le moteur attend d'un débrideur |
 | `internal/debridlink` | Client de l'API Debrid-Link v2 |
+| `internal/torbox` | Client de l'API TorBox v1 |
 | `internal/aria2` | Lancement et pilotage d'aria2 |
 | `internal/arr` | Radarr, Sonarr et Prowlarr |
 | `internal/server` | API qBittorrent émulée et API de l'interface |

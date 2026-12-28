@@ -1,0 +1,240 @@
+package fakedebrid
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
+)
+
+func boxed(w http.ResponseWriter, data any) {
+	send(w, 200, map[string]any{"success": true, "error": nil, "detail": "ok", "data": data})
+}
+
+func unboxed(w http.ResponseWriter, status int, code string) {
+	send(w, status, map[string]any{"success": false, "error": code, "detail": "Detail of " + code, "data": nil})
+}
+
+// nothing is TorBox's answer when there is nothing to show.
+func nothing(w http.ResponseWriter) {
+	send(w, 404, map[string]any{"success": true, "error": "ITEM_NOT_FOUND", "detail": "nothing found", "data": nil})
+}
+
+// torbox answers the routes under /v1/api.
+func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/v1/api")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.box == nil {
+		s.box = map[string]*entry{}
+	}
+	if s.calls == nil {
+		s.torrents, s.calls = map[string]*entry{}, map[string]int{}
+	}
+	s.calls["torbox"+path]++
+	if s.Fault != nil {
+		if status, code := s.Fault(r); status != 0 {
+			unboxed(w, status, code)
+			return
+		}
+	}
+	if key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); key == "" || key == "bad" {
+		unboxed(w, 401, "BAD_TOKEN")
+		return
+	}
+	q := r.URL.Query()
+	switch r.Method + " " + path {
+	case "GET /user/me":
+		boxed(w, map[string]any{"id": 42, "email": "demo@example.com", "plan": 2, "premium_expires_at": time.Now().Add(90*24*time.Hour + time.Hour).Format(time.RFC3339)})
+	case "GET /torrents/mylist", "GET /queued/getqueued":
+		queued := path == "/queued/getqueued"
+		rows := []any{}
+		for _, e := range slices.SortedFunc(maps.Values(s.box), func(a, b *entry) int { return cmp.Compare(boxID(b), boxID(a)) }) {
+			if s.queued(e) == queued {
+				rows = append(rows, s.boxRow(e, q.Get("files") != "false"))
+			}
+		}
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		limit, _ := strconv.Atoi(cmp.Or(q.Get("limit"), "1000"))
+		if rows = rows[min(offset, len(rows)):]; len(rows) == 0 {
+			nothing(w)
+			return
+		}
+		boxed(w, rows[:min(limit, len(rows))])
+	case "GET /torrents/myitem":
+		e := s.box[q.Get("id")]
+		if e == nil || s.queued(e) {
+			nothing(w)
+			return
+		}
+		boxed(w, s.boxRow(e, true))
+	case "GET /torrents/requestdl":
+		e, n := s.box[q.Get("torrent_id")], q.Get("file_id")
+		if q.Get("token") == "" {
+			unboxed(w, 401, "NO_AUTH")
+			return
+		}
+		i, err := strconv.Atoi(n)
+		if e == nil || err != nil || i < 0 || i >= len(e.files) {
+			unboxed(w, 404, "ITEM_NOT_FOUND")
+			return
+		}
+		if s.boxRow(e, false)["download_present"] != true {
+			unboxed(w, 404, "DOWNLOAD_NOT_CACHED")
+			return
+		}
+		link := fmt.Sprintf("http://%s/dl/%s/%s", r.Host, e.files[i].id, url.PathEscape(filepath.Base(e.files[i].rel)))
+		if e.links++; e.links == 1 && strings.Contains(e.name, "EXPIRED") {
+			link += "?expired=1"
+		}
+		boxed(w, link)
+	case "POST /torrents/createtorrent":
+		s.boxAdd(w, r)
+	case "POST /torrents/controltorrent", "POST /queued/controlqueued":
+		var body struct {
+			Operation string `json:"operation"`
+			Torrent   int    `json:"torrent_id"`
+			Queued    int    `json:"queued_id"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Operation != "delete" {
+			unboxed(w, 400, "INVALID_OPTION")
+			return
+		}
+		queued := path == "/queued/controlqueued"
+		id := strconv.Itoa(body.Torrent + body.Queued)
+		if e := s.box[id]; e == nil || s.queued(e) != queued {
+			unboxed(w, 409, "NOT_OWNER")
+			return
+		}
+		delete(s.box, id)
+		boxed(w, nil)
+	default:
+		unboxed(w, 404, "ENDPOINT_NOT_FOUND")
+	}
+}
+
+// BoxNames returns the names of TorBox's torrents, queue included.
+func (s *Server) BoxNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []string{}
+	for _, e := range s.box {
+		out = append(out, e.name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A torrent that leaves the queue gets another ID.
+func (s *Server) queued(e *entry) bool {
+	if !strings.Contains(e.name, "QUEUED") || e.started {
+		return false
+	}
+	if time.Since(e.added) < s.Delay {
+		return true
+	}
+	delete(s.box, e.id)
+	s.added++
+	e.id, e.started = strconv.Itoa(1000+s.added), true
+	s.box[e.id] = e
+	return false
+}
+
+func boxID(e *entry) int {
+	n, _ := strconv.Atoi(e.id)
+	return n
+}
+
+func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
+	pct, _ := s.progress(e)
+	state, present := "cached", pct >= 100
+	switch {
+	case strings.Contains(e.name, "DEAD"):
+		state = "stalled (no seeds)"
+	case strings.Contains(e.name, "PREPARE") && !present:
+		state, pct = "completed", 100 // not on the storage yet
+	case !e.known():
+		state = "metaDL"
+	case !present:
+		state = "downloading"
+	}
+	speed := 0
+	if state == "downloading" {
+		speed = 12_000_000
+	}
+	row := map[string]any{
+		"id": boxID(e), "hash": e.hash, "name": e.name, "size": total(e), "created_at": e.created.Format(time.RFC3339), "download_state": state,
+		"seeds": 3, "peers": 1, "progress": pct / 100, "download_speed": speed, "download_present": present, "download_finished": pct >= 100, "files": nil,
+	}
+	if withFiles && present {
+		files := []any{}
+		for i, f := range e.files {
+			files = append(files, map[string]any{"id": i, "md5": nil, "name": filepath.ToSlash(f.rel), "short_name": filepath.Base(f.rel), "size": f.size, "zipped": false})
+		}
+		row["files"] = files
+	}
+	return row
+}
+
+func (s *Server) boxAdd(w http.ResponseWriter, r *http.Request) {
+	var meta torrent.Meta
+	var err error
+	if f, _, ferr := r.FormFile("file"); ferr == nil {
+		data, readErr := io.ReadAll(f)
+		if f.Close(); readErr != nil {
+			unboxed(w, 400, "BAD_REQUEST")
+			return
+		}
+		meta, err = torrent.ParseFile(data)
+	} else {
+		meta, err = torrent.ParseMagnet(r.FormValue("magnet"))
+	}
+	if err != nil {
+		unboxed(w, 400, "BOZO_TORRENT")
+		return
+	}
+	for _, e := range s.box {
+		if e.hash == meta.Hash {
+			unboxed(w, 409, "DUPLICATE_ITEM")
+			return
+		}
+	}
+	if strings.Contains(meta.Name, "BANNED") {
+		unboxed(w, 403, "ITEM_NOT_ALLOWED")
+		return
+	}
+	s.added++
+	e, err := s.load(strconv.Itoa(1000+s.added), meta)
+	if err != nil {
+		unboxed(w, 500, "DOWNLOAD_SERVER_ERROR")
+		return
+	}
+	for i := range e.files {
+		e.files[i].id = "box" + e.files[i].id
+	}
+	cached := !slices.ContainsFunc([]string{"SLOW", "DEAD", "PREPARE", "META", "QUEUED"}, func(w string) bool { return strings.Contains(e.name, w) })
+	if !cached && r.FormValue("add_only_if_cached") == "true" {
+		unboxed(w, 404, "DOWNLOAD_NOT_CACHED")
+		return
+	}
+	s.box[e.id] = e
+	if s.queued(e) {
+		boxed(w, map[string]any{"hash": e.hash, "name": e.name, "queued_id": boxID(e)})
+		return
+	}
+	data := map[string]any{"hash": e.hash, "torrent_id": boxID(e), "auth_id": "demo"}
+	if r.FormValue("details") == "true" {
+		data["details"] = s.boxRow(e, true)
+	}
+	boxed(w, data)
+}

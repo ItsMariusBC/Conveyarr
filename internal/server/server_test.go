@@ -26,11 +26,13 @@ import (
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/server"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
+	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
 
 const (
@@ -97,6 +99,7 @@ func testRig(t *testing.T, dl *fakedebrid.Server, withAria bool) *rig {
 	}
 	eng.Start(ctx)
 	s := &server.Server{Engine: eng, DB: db, Logs: server.NewLogs(slog.DiscardHandler), Version: "test"}
+	s.Debrids = []debrid.Client{debridlink.New(fake.URL+"/api/v2", nil), torbox.New(fake.URL)}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { srv.Close(); cancel(); eng.Wait(); db.Close(); fake.Close() })
 	return &rig{t, srv.URL, eng}
@@ -660,6 +663,45 @@ func TestDebridKey(t *testing.T) {
 	}
 	code, body := r.api(c, "GET", "/state", nil)
 	r.want("limits timestamp", code, body, 200, `"limitsAt":`)
+}
+
+func TestSwitchDebrid(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	put := func(what string, body map[string]any, code int, want string) {
+		t.Helper()
+		got, out := r.api(c, "PUT", "/settings", body)
+		r.want(what, got, out, code, want)
+		if strings.Contains(out, "secret") {
+			t.Errorf("%s shows a key", what)
+		}
+	}
+	shows := func(want string) {
+		t.Helper()
+		code, body := r.api(c, "GET", "/settings", nil)
+		r.want("settings", code, body, 200, want)
+		if strings.Contains(body, "secret") {
+			t.Error("the settings show a key")
+		}
+	}
+	put("no key yet", map[string]any{"provider": "torbox"}, 400, "aucune clé enregistrée pour TorBox")
+	put("bad key", map[string]any{"provider": "torbox", "debridKey": "bad"}, 400, "TorBox : clé API invalide")
+	put("unknown service", map[string]any{"provider": "other", "debridKey": "x"}, 400, "service inconnu")
+	shows(`"provider":"debridlink","savedKeys":["debridlink"]`)
+	put("switch", map[string]any{"provider": "torbox", "debridKey": "secret-box-key", "maxConcurrent": 1}, 200, `"premiumDays":90`)
+	shows(`"provider":"torbox","savedKeys":["debridlink","torbox"]`)
+	code, body := r.api(c, "GET", "/state", nil)
+	r.want("state", code, body, 200, `"provider":"torbox"`)
+	if strings.Contains(body, "secret") {
+		t.Error("the state shows a key")
+	}
+	put("transfer settings", map[string]any{"maxConcurrent": 3}, 200, `"ok":true`)
+	put("back without typing the key", map[string]any{"provider": "debridlink"}, 200, `"ok":true`)
+	set := r.eng.Config.Get()
+	if set.Provider != "debridlink" || set.DebridKey != "secret-debrid-key" || set.Debrid("torbox").Key != "secret-box-key" || set.MaxConcurrent != 3 {
+		t.Errorf("wrong settings: %s, %d", set.Provider, set.MaxConcurrent)
+	}
 }
 
 func TestSlowAccount(t *testing.T) {
