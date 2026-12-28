@@ -446,3 +446,20 @@ func TestPauseBeforeRename(t *testing.T) {
 	}
 	checkFile(t, e.partPath(it, it.Files[0]), "data")
 }
+
+func TestSizeFailureDuringReplanStopsKeptDownload(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.sizeRetried, f.SourceID = true, partial
+	writeFile(t, e.partPath(it, f), "short")
+	e.fileComplete(it, f)
+	it.Files = append(it.Files, &File{Path: "other", ID: "old", GID: "active"})
+	var tor debridlink.Torrent
+	if err := json.Unmarshal([]byte(`{"id":"torrent","files":[{"id":"new","name":"film.mkv","size":100,"downloadPercent":100},{"id":"next","name":"other"}]}`), &tor); err != nil {
+		t.Fatal(err)
+	}
+	e.applyTorrent(it, tor, Settings{})
+	if it.ErrorKind != FailLocal || len(it.Stopping) != 1 || it.Stopping[0] != "active" {
+		t.Fatal("lost the active download while rebuilding the list")
+	}
+}

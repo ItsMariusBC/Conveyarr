@@ -73,12 +73,14 @@ func TestPurgeAllPages(t *testing.T) {
 	c := rpcClient(t, func(method string, args []json.RawMessage) string {
 		switch method {
 		case "aria2.tellWaiting":
-			if string(args[1]) == "0" {
-				var n int
-				json.Unmarshal(args[2], &n)
+			// aria2 starts jobs at the head while the queue is paged.
+			var offset, n int
+			json.Unmarshal(args[1], &offset)
+			json.Unmarshal(args[2], &n)
+			if offset == -1 {
 				return `{"result":[` + strings.Repeat(`{"gid":"other","dir":"/elsewhere"},`, n-1) + `{"gid":"other","dir":"/elsewhere"}]}`
 			}
-			if !removed {
+			if offset == -1-n && !removed {
 				return `{"result":[{"gid":"ours","dir":"/work/item"}]}`
 			}
 		case "aria2.forceRemove":

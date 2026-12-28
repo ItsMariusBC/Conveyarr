@@ -534,7 +534,6 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
 			for i, n := range it.Files {
 				if f := old[n.Path]; f != nil {
-					e.refreshFile(it, f, fs[i])
 					it.Files[i] = f
 					delete(old, n.Path)
 				}
@@ -547,10 +546,10 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 				kick(e.kickArr)
 				return
 			}
-		} else {
-			for i, f := range it.Files {
-				e.refreshFile(it, f, fs[i])
-			}
+		}
+		// A size check can fail the item and stop every other file.
+		for i, f := range it.Files {
+			e.refreshFile(it, f, fs[i])
 		}
 	}
 	e.applyProgress(it, t.Status, t.Percent, t.Speed, t.Peers)

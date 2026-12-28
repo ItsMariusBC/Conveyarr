@@ -512,10 +512,10 @@ func (c *Client) PurgeUnder(ctx context.Context, dir string) error {
 		Dir string `json:"dir"`
 	}
 	keys := []string{"gid", "dir"}
-	// Collect first: removing entries shifts offsets in the waiting queue.
+	// Count from the tail: aria2 may start jobs at the head between pages.
 	const page = 1000
 	var jobs []entry
-	for offset := 0; ; offset += page {
+	for offset := -1; ; offset -= page {
 		var waiting []entry
 		if err := c.call(ctx, &waiting, "aria2.tellWaiting", offset, page, keys); err != nil {
 			return err
