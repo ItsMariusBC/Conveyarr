@@ -99,7 +99,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
 
   const rate = state?.items.reduce((n, i) => n + i.speed, 0) ?? 0
   useEffect(() => {
-    document.title = rate > 0 ? `${speed(rate)} · Conveyarr` : 'Conveyarr'
+    document.title = rate > 0 ? `${speed(rate)} vers ton serveur · Conveyarr` : 'Conveyarr'
     return () => { document.title = 'Conveyarr' }
   }, [rate])
 

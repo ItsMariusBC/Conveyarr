@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 )
 
 // Phase is a step on the way from the magnet to Radarr/Sonarr.
@@ -210,6 +212,8 @@ type View struct {
 	Paused        bool       `json:"paused"`
 	Cached        bool       `json:"cached"`
 	Stalled       bool       `json:"stalled"`
+	IdleSeconds   int64      `json:"idleSeconds,omitempty"`
+	RemoteWait    string     `json:"remoteWait,omitempty"`
 	Priority      int64      `json:"-"`
 	Size          int64      `json:"size"`
 	Completed     int64      `json:"completed"`
@@ -338,7 +342,23 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	case it.Phase == Remote && v.RemoteSpeed > 0:
 		v.ETA = int64(float64(it.TotalSize) * (1 - it.RemotePercent/100) / float64(it.remoteSpeed))
 	}
-	v.Stalled = it.Phase == Remote && !it.Paused && !it.observedAt.IsZero() && it.Idle > 2*time.Minute
+	if it.Phase == Remote && !it.Paused {
+		switch {
+		case !it.observedAt.IsZero():
+			v.IdleSeconds = int64(it.Idle.Seconds())
+			v.Stalled = it.Idle > 2*time.Minute
+		case it.maint || it.advancedAt.IsZero():
+			v.RemoteWait = "suivi indisponible"
+		case it.remoteStatus == debridlink.StatusQueued:
+			v.RemoteWait = "en file"
+		case it.remoteStatus == debridlink.StatusVerifying:
+			v.RemoteWait = "vérification"
+		case it.remoteStatus == debridlink.StatusPaused:
+			v.RemoteWait = "en pause"
+		default:
+			v.RemoteWait = "en attente"
+		}
+	}
 
 	if it.Phase == Done {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)

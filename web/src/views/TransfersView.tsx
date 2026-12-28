@@ -90,6 +90,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         </Empty>
       ) : null}
 
+      {state.account?.ok && <Quotas state={state} />}
       {target && <DeleteDialog transfer={target} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
     </Page>
   )
@@ -97,11 +98,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
 
 function Summary({ state }: { state: State }) {
   const rate = state.items.reduce((n, i) => n + i.speed, 0)
-  const l = state.account?.limits
-  const facts: [string, ReactNode][] = [['Vitesse', rate > 0 ? <span className="text-move-ink">{speed(rate)}</span> : 'à l’arrêt']]
-  if (l?.dayCount) facts.push(['Torrents du jour', `${l.dayCount.current} sur ${l.dayCount.value}`])
-  if (l?.daySize) facts.push(['Volume du jour', `${bytes(l.daySize.current)} sur ${bytes(l.daySize.value)}`])
-  if (state.account?.ok) facts.push(['Quotas Debrid-Link', state.account.limitsAt && (l?.dayCount || l?.daySize) ? `relevés à ${clock(state.account.limitsAt)}` : 'indisponibles'])
+  const facts: [string, ReactNode][] = [['Vers ton serveur', rate > 0 ? <span className="text-move-ink">{speed(rate)}</span> : 'à l’arrêt']]
   if (state.status.diskTotal > 0) facts.push(['Disque libre', bytes(state.status.diskFree)])
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
@@ -112,6 +109,20 @@ function Summary({ state }: { state: State }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+function Quotas({ state }: { state: State }) {
+  const { dayCount, daySize } = state.account?.limits ?? {}
+  const at = state.account?.limitsAt
+  const facts = [
+    dayCount && `${dayCount.current} sur ${dayCount.value} torrents`,
+    daySize && `${bytes(daySize.current)} sur ${bytes(daySize.value)}`,
+  ].filter(Boolean)
+  return (
+    <p className="mt-4 text-sm text-muted tabular-nums">
+      {at && facts.length ? `Quotas Debrid-Link du jour à ${clock(at)} · ${facts.join(' · ')}` : 'Quotas Debrid-Link indisponibles'}
+    </p>
   )
 }
 
@@ -217,9 +228,9 @@ function Files({ transfer: t }: { transfer: Transfer }) {
   const status = (f: TransferFile) => {
     if (f.skip) return 'ignoré'
     if (f.done) return 'téléchargé'
-    if (f.completed > 0) return percent(f.completed / f.size) + (f.speed > 0 ? ` · ${speed(f.speed)}` : '')
+    if (f.completed > 0) return 'aria2 ' + percent(f.completed / f.size) + (f.speed > 0 ? ` · ${speed(f.speed)}` : '')
     if (f.remote >= 100) return 'en attente'
-    return `Debrid-Link ${Math.floor(f.remote)} %`
+    return `Debrid-Link ${percent(f.remote / 100)}`
   }
   return (
     <div className="mt-4 text-sm">

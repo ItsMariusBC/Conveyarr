@@ -191,7 +191,7 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Torrent refusé dès l’ajout** par Debrid-Link : il n’est pas mis en liste
   noire, mais Radarr et Sonarr ne peuvent pas le redemander pendant 1 h ou 24 h
   selon la raison. Un ajout depuis Conveyarr redemande toujours.
-- **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
+- **Limites de Debrid-Link** : les compteurs sous la file sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.

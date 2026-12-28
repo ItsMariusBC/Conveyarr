@@ -22,6 +22,8 @@ export interface Transfer {
   paused: boolean
   cached: boolean
   stalled: boolean
+  idleSeconds?: number
+  remoteWait?: string
   size: number
   completed: number
   progress: number

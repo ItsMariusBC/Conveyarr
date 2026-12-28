@@ -985,3 +985,24 @@ func TestTemporaryControlIsReserved(t *testing.T) {
 		t.Fatal("aria2 could overwrite the existing temporary file")
 	}
 }
+
+func TestTransferMeasurements(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Hash: "a", Phase: Remote, RemotePercent: 29, Idle: 3 * time.Minute, peers: 5, observedAt: time.Now(), remoteStatus: debridlink.StatusDownloading}
+	e.items[it.Hash] = it
+	check := func(want string) {
+		t.Helper()
+		raw, _ := json.Marshal(e.Summaries()[0])
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("missing %s in %s", want, raw)
+		}
+	}
+	check(`"idleSeconds":180`)
+	e.applyProgress(it, debridlink.StatusVerifying, 29, 0, 0)
+	check(`"remoteWait":"vérification"`)
+	if e.view(it).Stalled {
+		t.Error("verification reported as stalled")
+	}
+	e.applyProgress(it, debridlink.StatusQueued, 29, 0, 0)
+	check(`"remoteWait":"en file"`)
+}
