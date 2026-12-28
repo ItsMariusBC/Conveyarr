@@ -1,6 +1,6 @@
 import { ArrowDown, Download, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, message, type Release, type State } from '../api'
+import { api, message, type RefreshState, type Release, type State } from '../api'
 import { CategorySelect, useDestination } from '../AddDialog'
 import { bytes, count, day } from '../format'
 import { Button, control, cx, Empty, Name, Note, Page, useToast } from '../ui'
@@ -12,7 +12,7 @@ const kinds = [
 ] as const
 const sorts = { seeders: 'Sources', size: 'Taille', date: 'Date' }
 
-export function SearchView({ state, refresh }: { state: State; refresh: () => void }) {
+export function SearchView({ state, refresh }: { state: State; refresh: RefreshState }) {
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('2000')
   const select = useDestination(state, kinds.find((k) => k.id === kind)!.app)
@@ -71,6 +71,8 @@ export function SearchView({ state, refresh }: { state: State; refresh: () => vo
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
+      const latest = await refresh()
+      if (!latest || !select.available(latest)) throw new Error('Impossible de confirmer la destination. Le torrent n’a pas été envoyé.')
       await api('POST', '/grab', { token: r.token, category: destination.category })
       setSent((s) => ({ ...s, [r.token]: 'done' }))
       toast('Torrent envoyé à Debrid-Link')

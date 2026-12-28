@@ -1,6 +1,6 @@
 import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, message, type AppRef, type State, type Transfer, type TransferFile } from '../api'
+import { api, message, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
 import { Belt, eta } from '../Belt'
 import { bytes, count, percent, speed } from '../format'
 import { Button, Check, cx, Dialog, Empty, IconButton, Name, Note, Page, useToast } from '../ui'
@@ -12,7 +12,7 @@ const filters = [
   { id: 'failed', label: 'En échec', match: (t: Transfer) => t.phase === 'failed' },
 ] as const
 
-export function TransfersView({ state, refresh, onAdd }: { state: State; refresh: () => Promise<void>; onAdd: () => void }) {
+export function TransfersView({ state, refresh, onAdd }: { state: State; refresh: RefreshState; onAdd: () => void }) {
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
   const [deleting, setDeleting] = useState<Pick<Transfer, 'hash' | 'addedAt'>>()
   const [pending, setPending] = useState<Record<string, string>>({})
@@ -232,7 +232,7 @@ function Files({ files, transfer: t }: { files: TransferFile[]; transfer: Transf
   )
 }
 
-function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; onClose: () => void; refresh: () => Promise<void> }) {
+function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; onClose: () => void; refresh: RefreshState }) {
   const [files, setFiles] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -241,6 +241,13 @@ function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; o
   const remove = async () => {
     setBusy(true)
     setError(undefined)
+    const latest = await refresh()
+    const current = latest?.items.find((item) => item.hash === t.hash && item.addedAt === t.addedAt)
+    if (!current || (current.phase === 'done') !== done) {
+      setError(latest ? 'Le transfert a changé. Vérifie ton choix avant de confirmer.' : 'Impossible de vérifier le transfert. Réessaie.')
+      setBusy(false)
+      return
+    }
     try {
       await api('DELETE', `/items/${t.hash}?files=${done && files ? 1 : 0}`)
       toast('Transfert supprimé')

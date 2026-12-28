@@ -56,8 +56,10 @@ function defaultChoice(options: Destination[]) {
 export function useDestination(state: State, kind?: AppKind) {
   const options = destinations(state, kind)
   const [choice, setChoice] = useState(() => defaultChoice(options))
-  const value = options.find((d) => d.category === choice.category && d.id === choice.id)
-  return { options, value, onChange: setChoice, reset: (next?: AppKind) => setChoice(defaultChoice(destinations(state, next))) }
+  const matches = (d: Destination) => d.category === choice.category && d.id === choice.id
+  const available = (latest: State) => destinations(latest, kind).some(matches)
+  const reset = (next?: AppKind) => setChoice(defaultChoice(destinations(state, next)))
+  return { options, value: options.find(matches), onChange: setChoice, reset, available }
 }
 
 export function CategorySelect({ options, value, onChange, id }: { options: Destination[]; value?: Destination; onChange: (v: Destination) => void; id?: string }) {

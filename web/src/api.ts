@@ -69,6 +69,8 @@ export interface State {
   account?: Account
 }
 
+export type RefreshState = () => Promise<State | undefined>
+
 export interface HistoryEntry {
   name: string
   category: string
@@ -205,9 +207,11 @@ export function useApi<T>(path: string, every = 0) {
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
+    let result: T | undefined
     try {
       const d = await api<T>('GET', path, undefined, controller.signal)
       if (!controller.signal.aborted) {
+        result = d
         setData(d)
         setError(undefined)
       }
@@ -219,6 +223,7 @@ export function useApi<T>(path: string, every = 0) {
         if (!document.hidden) refresh()
       }, every)
     }
+    return result
   }, [path, every])
 
   useEffect(() => {

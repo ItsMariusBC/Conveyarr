@@ -1,10 +1,10 @@
 import { Pencil, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { api, message, useApi, type Account, type AppConfig, type AppKind, type Settings } from '../api'
+import { api, message, useApi, type Account, type AppConfig, type AppKind, type RefreshState, type Settings } from '../api'
 import { count } from '../format'
 import { Button, Check, control, cx, Dialog, Field, IconButton, Loading, Note, Page, TextField, useToast } from '../ui'
 
-export function SettingsView({ account, refreshState }: { account?: Account; refreshState: () => Promise<void> }) {
+export function SettingsView({ account, refreshState }: { account?: Account; refreshState: RefreshState }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
   const reload = async () => {
     await Promise.all([refresh(), refreshState()])
