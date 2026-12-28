@@ -208,7 +208,18 @@ export function Segment<T extends string>({ label, items, value, onChange }: {
   }
 
   return (
-    <div ref={root} role="radiogroup" aria-label={label} className="segment" onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}>
+    <div
+      ref={root}
+      role="radiogroup"
+      aria-label={label}
+      className="segment"
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
+      // The page may have moved since: the click of a finger would press what has taken this place.
+      onTouchEnd={(e) => e.cancelable && e.preventDefault()}
+    >
       {items.map((item, i) => (
         <button
           key={item.value}

@@ -1,4 +1,4 @@
-import { Download04Icon, FileExportIcon, FileZipIcon, MagnetIcon, PencilEdit02Icon, PlayCircleIcon, PlayIcon, Radar01Icon, StopCircleIcon, Timer02Icon } from '@hugeicons/core-free-icons'
+import { Delete02Icon, Download04Icon, FileExportIcon, FileZipIcon, MagnetIcon, PencilEdit02Icon, PlayCircleIcon, PlayIcon, Radar01Icon, StopCircleIcon, Timer02Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useState, type ReactNode } from 'react'
 import { CategorySelect, useDestination } from '../AddDialog'
 import { api, debrids, message, names, type Seedbox, type ServiceAction, type Shared, type SharedFile, type State } from '../api'
@@ -10,13 +10,14 @@ const actions = [
   { id: 'plan', label: 'Choisir la fin du partage', icon: Timer02Icon, main: true },
   { id: 'start', label: 'Démarrer maintenant', icon: PlayCircleIcon },
   { id: 'resume', label: 'Reprendre', icon: PlayIcon },
+  { id: 'stop', label: 'Arrêter l’envoi', icon: StopCircleIcon },
   { id: 'reannounce', label: 'Chercher des pairs', icon: Radar01Icon },
   { id: 'fetch', label: 'Télécharger sur ton serveur', icon: Download04Icon },
   { id: 'edit', label: 'Nom et étiquettes', icon: PencilEdit02Icon },
   { id: 'zip', label: 'Télécharger en ZIP', icon: FileZipIcon, single: true },
   { id: 'export', label: 'Exporter le .torrent', icon: FileExportIcon, single: true },
   { id: 'magnet', label: 'Copier le magnet', icon: MagnetIcon, single: true },
-  { id: 'remove', label: 'Arrêter et retirer', icon: StopCircleIcon, danger: true, main: true },
+  { id: 'remove', label: 'Arrêter et retirer', icon: Delete02Icon, danger: true, main: true },
 ] as const
 export type SharingAction = (typeof actions)[number]['id']
 
@@ -25,6 +26,7 @@ export function allows(s: Shared, action: SharingAction, can: ServiceAction[] = 
   switch (action) {
     case 'start': return can.includes('start') && inQueue
     case 'resume': return can.includes('resume') && !inQueue && s.state === 'paused'
+    case 'stop': return can.includes('stop') && s.state === 'sharing' && !s.busy
     case 'reannounce': return can.includes('reannounce') && !inQueue && !s.cached && s.state !== 'failed'
     case 'fetch': return !s.transfer && s.state !== 'failed'
     case 'edit': return can.includes('edit') && !inQueue
@@ -136,9 +138,25 @@ export function StopDialog(props: Props) {
   const date = required(targets)
   const several = targets.length > 1
   return (
+    <ActionDialog {...props} title={several ? `Arrêter l’envoi de ${count(targets.length, 'torrent')} ?` : 'Arrêter l’envoi de ce torrent ?'} action="stop" label="Arrêter l’envoi" done="Envoi arrêté">
+      <p>{several ? 'Ils restent' : 'Il reste'} sur {services} avec {several ? 'leurs' : 'ses'} fichiers, sans être {several ? 'envoyés' : 'envoyé'} aux autres. Conveyarr ne peut pas relancer l’envoi ensuite.</p>
+      {date > 0 && <Early date={date} />}
+    </ActionDialog>
+  )
+}
+
+const Early = ({ date }: { date: number }) => <Note tone="bad">Le tracker privé ou l’application demande de partager jusqu’au {when(date)}. Partir avant peut être sanctionné.</Note>
+
+export function RemoveDialog(props: Props) {
+  const { targets } = props
+  const services = names([...new Set(targets.map((s) => s.provider))])
+  const date = required(targets)
+  const several = targets.length > 1
+  return (
     <ActionDialog {...props} title={several ? `Retirer ${count(targets.length, 'torrent')} ?` : 'Arrêter et retirer ce torrent ?'} action="remove" label="Retirer" danger done={several ? `${targets.length} torrents retirés` : 'Torrent retiré'}>
       <p>{several ? 'Ils seront supprimés' : 'Il sera supprimé'} de {services}. Les fichiers déjà sur ton serveur restent.</p>
-      {date > 0 && <Note tone="bad">Le tracker privé ou l’application demande de partager jusqu’au {when(date)}. Partir avant peut être sanctionné.</Note>}
+      {targets.some((s) => s.provider === 'debridlink' && s.state === 'sharing') && <p>{debrids.debridlink.name} ne permet pas d’arrêter l’envoi sans supprimer le torrent.</p>}
+      {date > 0 && <Early date={date} />}
       {targets.some((s) => !s.managed && !s.transfer) && <Note>{several ? 'Certains n’ont pas été ajoutés' : 'Il n’a pas été ajouté'} par Conveyarr.</Note>}
     </ActionDialog>
   )

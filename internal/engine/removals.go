@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -49,6 +50,14 @@ func removalFor(it *Item, set Settings) removal {
 	r := removal{Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
 	r.extend(set)
 	return r
+}
+
+// wasShared leaves out the torrents that leave as soon as they are complete.
+func (r removal) wasShared(set Settings) bool {
+	if r.DoneAt.IsZero() || r.Plan.Mode == PlanHours && r.Plan.Hours == 0 {
+		return false
+	}
+	return r.Plan.Mode != "" || set.SeedHours > 0 || r.After.After(r.DoneAt)
 }
 
 func withRemoval(queue []removal, r removal) []removal {
@@ -210,13 +219,20 @@ func (e *Engine) runRemovals(b *seedbox) {
 	if !slices.Contains(e.boxes, b) {
 		return
 	}
+	var ended []string
 	e.removals = slices.DeleteFunc(e.removals, func(r removal) bool {
 		if sent[r.ID] != r || !slices.Contains(confirmed, r.ID) {
 			return false
 		}
 		delete(sent, r.ID)
+		if r.wasShared(set) {
+			ended = append(ended, withRatio(cmp.Or(r.Name, r.Hash), b.ratio(r)))
+		}
 		return true
 	})
+	if len(ended) > 0 {
+		e.tell(AlertShared, "Partage terminé sur "+dl.Name(), ended...)
+	}
 	if err != nil || len(sent) > 0 {
 		slog.Warn("retraits sur "+dl.Name()+" non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
 		b.nextRemoval = time.Now().Add(time.Minute)

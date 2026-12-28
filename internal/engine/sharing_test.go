@@ -278,6 +278,11 @@ func TestOwnActions(t *testing.T) {
 	if s := r.shared("Mon film"); s.State != "downloading" {
 		t.Errorf("wrong %+v", s)
 	}
+	r.until("shared", 45*time.Second, func() bool { return r.shared("Mon film").State == "sharing" })
+	r.ok(r.eng.DoShared(t.Context(), on(paused), debrid.Stop))
+	if s := r.shared("Mon film"); s.State != "kept" {
+		t.Errorf("wrong %+v", s)
+	}
 	errs := r.eng.DoShared(t.Context(), append(on(paused), on(link)...), debrid.Reannounce)
 	if errs[0] != nil || errs[1] == nil {
 		t.Error(errs)

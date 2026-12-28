@@ -93,7 +93,7 @@ func (s *Server) apiSharedAction(w http.ResponseWriter, r *http.Request) {
 		}
 	case "fetch":
 		errs = s.Engine.Fetch(ctx, in.Targets, in.Category)
-	case debrid.Reannounce, debrid.Resume, debrid.Start:
+	case debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop:
 		errs = s.Engine.DoShared(ctx, in.Targets, action)
 	default:
 		fail(w, http.StatusNotFound, "action inconnue")

@@ -583,6 +583,7 @@ func (e *Engine) RemoveShared(ctx context.Context, targets []Target) []error {
 			ids[i] = w.t.ID
 		}
 		gone, err := e.removeNow(ctx, b, clients[b], ids)
+		slog.Info("retirés de "+clients[b].Name()+" à ta demande", "nombre", len(gone))
 		for _, w := range group {
 			if !slices.Contains(gone, w.t.ID) {
 				errs[w.n] = cmp.Or(err, errors.New("suppression non confirmée par "+clients[b].Name()))
@@ -625,7 +626,6 @@ func (e *Engine) removeNow(ctx context.Context, b *seedbox, dl debrid.Client, id
 			gone = append(gone, more...)
 		}
 	}
-	slog.Info("retirés de "+dl.Name()+" à ta demande", "nombre", len(gone))
 	return gone, err
 }
 

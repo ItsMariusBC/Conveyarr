@@ -1,10 +1,11 @@
-import { ArrowRight01Icon, CloudIcon, Download04Icon, GridViewIcon, UserCircleIcon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, CloudIcon, Notification01Icon, Download04Icon, GridViewIcon, UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useId, useState, type ComponentProps, type ReactNode } from 'react'
 import { api, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
 import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Segment } from '../Segment'
 import { Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { Alerts, places } from './SettingsAlerts'
 import { Apps } from './SettingsApps'
 import { Downloads, type Changes } from './SettingsDownloads'
 import { Group, SectionTitle, TextSetting } from './SettingsParts'
@@ -13,6 +14,7 @@ const sections = [
   { id: 'debrideur', label: 'Débrideur', icon: CloudIcon },
   { id: 'applications', label: 'Applications', icon: GridViewIcon },
   { id: 'telechargement', label: 'Téléchargement', icon: Download04Icon },
+  { id: 'alertes', label: 'Alertes', icon: Notification01Icon },
   { id: 'compte', label: 'Compte', icon: UserCircleIcon },
 ] as const
 
@@ -50,6 +52,7 @@ export function SettingsView({ section, state, refreshState, session }: {
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
     telechargement: Object.keys(changes).length ? { text: 'Modifications à enregistrer', tone: 'text-warning' } : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
+    alertes: { text: !data.alertShared && !data.alertExpiry && !data.alertFull ? 'Aucune alerte' : `Dans Conveyarr${data.alertTo && ` et ${places[data.alertTo]}`}` },
     compte: { text: data.username },
   }
   const item = 'flex w-full cursor-pointer items-center gap-3 rounded-field px-3 text-left transition-colors min-h-14'
@@ -91,6 +94,7 @@ export function SettingsView({ section, state, refreshState, session }: {
           <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
         </Section>
         <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
+        <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
         <Section title="Compte" intro="Il protège l’accès à cette interface." hidden={current?.id !== 'compte'}>
           <Credentials username={data.username} />
         </Section>

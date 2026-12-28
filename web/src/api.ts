@@ -96,6 +96,8 @@ export interface State {
   /** The main one first, empty without any key. */
   debrids: Debrid[]
   seeds: number
+  /** Those the user has not seen. */
+  alerts: number
 }
 
 /** The service of a transfer, if one already has it. */
@@ -147,7 +149,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'edit' | 'choose' | 'export'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -188,6 +190,18 @@ export interface LogLine {
   text: string
 }
 
+export interface Alert {
+  id: number
+  at: number
+  kind: 'shared' | 'expiry' | 'full'
+  text: string
+  /** Of the torrents. */
+  names?: string[]
+}
+
+/** Where the alerts also go, empty for nowhere. */
+export type AlertTo = '' | 'discord' | 'ntfy' | 'webhook'
+
 export interface AppConfig extends AppRef {
   url: string
   apiKey?: string
@@ -206,6 +220,13 @@ export interface Settings {
   seedPrivateHours: number
   /** 0 to look only at the hours. */
   seedRatio: number
+  /** Ends a sharing when a transfer waits for a place on a full account. */
+  makeRoom: boolean
+  alertShared: boolean
+  alertExpiry: boolean
+  alertFull: boolean
+  alertTo: AlertTo
+  hasAlertURL: boolean
   autoBlocklist: boolean
   stallMinutes: number
   maxConcurrent: number
@@ -277,6 +298,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
+  if (path === '/alerts') return data.every((a) => Number.isFinite(a?.id) && typeof a.text === 'string')
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')

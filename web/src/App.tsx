@@ -135,9 +135,13 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     { label: 'Se déconnecter', icon: Logout03Icon, disabled: loggingOut, onClick: logout },
   ]
   const links = (className: (active: boolean) => string, labelClass: string) => tabs.map(({ id, label, icon }) => (
-    <a key={id} href={`#/${id}`} aria-current={tab === id ? 'page' : undefined} className={className(tab === id)}>
-      <Icon icon={icon} size={20} className={tab === id ? 'text-primary' : undefined} />
+    <a key={id} href={`#/${id}${id === 'journal' && state?.alerts ? '/alertes' : ''}`} aria-current={tab === id ? 'page' : undefined} className={className(tab === id)}>
+      <span className="relative">
+        <Icon icon={icon} size={20} className={tab === id ? 'text-primary' : undefined} />
+        {id === 'journal' && !!state?.alerts && <span aria-hidden className="badge badge-neutral badge-xs absolute -top-1.5 left-3.5 tabular-nums">{Math.min(state.alerts, 99)}</span>}
+      </span>
       <span className={labelClass}>{label}</span>
+      {id === 'journal' && !!state?.alerts && <span className="sr-only">{count(state.alerts, 'nouvelle alerte', 'nouvelles alertes')}</span>}
     </a>
   ))
 
@@ -168,7 +172,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
           {tab === 'historique' && <HistoryView />}
           {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} />}
-          {tab === 'journal' && <LogsView />}
+          {tab === 'journal' && <LogsView section={section} />}
         </main>
         {state && <StatusBar state={state} rate={rate} version={version} />}
         <nav aria-label="Navigation principale" className="dock relative shrink-0 border-base-300 bg-base-200 md:hidden">

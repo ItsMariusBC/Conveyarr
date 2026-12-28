@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api, inUse, message, names, type Settings } from '../api'
-import { Button, Note, useToast } from '../ui'
-import { Group, SectionTitle, Setting, TextSetting } from './SettingsParts'
+import { useToast } from '../ui'
+import { Group, SaveBar, SectionTitle, Setting, TextSetting, Toggle } from './SettingsParts'
 
 type Values = Omit<Settings, 'ignoreExt'> & { ignoreExt: string }
 export type Changes = Partial<Values>
@@ -72,10 +72,8 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
       )}
     </Setting>
   )
-  const toggle = (k: 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples', label: string, hint: string) => (
-    <Setting label={label} hint={hint}>
-      {(id, hintId) => <input id={id} type="checkbox" aria-describedby={hintId} checked={s[k]} onChange={(e) => set(k, e.target.checked)} className="toggle checked:border-neutral checked:bg-neutral checked:text-neutral-content" />}
-    </Setting>
+  const toggle = (k: 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples' | 'makeRoom', label: string, hint: string) => (
+    <Toggle label={label} hint={hint} checked={s[k]} onChange={(checked) => set(k, checked)} />
   )
 
   return (
@@ -110,22 +108,11 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
             {s.removeRemote && amount('seedHours', 'Partager les torrents pendant', 1440, { unit: 'h', hint: `Après leur téléchargement, ils restent sur ${service} jusque-là. Tes fichiers sont importés sans attendre.` })}
             {s.removeRemote && amount('seedPrivateHours', 'Au moins, pour les trackers privés', 1440, { unit: 'h', hint: 'La plus longue des deux durées s’applique.' })}
             {s.removeRemote && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée. Le minimum des trackers privés reste respecté.' })}
+            {s.removeRemote && toggle('makeRoom', 'Faire de la place quand un compte est plein', 'Si un transfert attend une place, le partage au meilleur ratio s’arrête. Le minimum des trackers privés et les fins que tu as choisies restent respectés.')}
           </Group>
         </div>
       </div>
-      {(changed.length > 0 || busy || error) && (
-        <div className="space-y-3 border-t border-base-300 bg-base-200 px-4 py-3 md:px-6">
-          {conflict && <Note tone="bad">Un réglage que tu modifies a changé ailleurs. Si tu enregistres, ta saisie le remplacera.</Note>}
-          {error && <Note tone="bad">{error}</Note>}
-          {(changed.length > 0 || busy) && (
-            <div className="flex max-w-180 items-center justify-end gap-2">
-              <p role="status" className="mr-auto text-sm text-muted max-[24rem]:sr-only">Modifications non enregistrées</p>
-              <Button disabled={busy} onClick={() => { setChanges({}); setError(undefined) }}>Annuler</Button>
-              <Button type="submit" tone="strong" busy={busy}>Enregistrer</Button>
-            </div>
-          )}
-        </div>
-      )}
+      <SaveBar changed={changed.length > 0} busy={busy} conflict={conflict} error={error} onCancel={() => { setChanges({}); setError(undefined) }} />
     </form>
   )
 }

@@ -89,6 +89,29 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
+	private("POST /api/alerts/seen", func(w http.ResponseWriter, r *http.Request) {
+		if in, ok := decode[struct {
+			ID int64 `json:"id"` // of the last one shown
+		}](w, r); ok {
+			s.Engine.SeeAlerts(in.ID)
+			writeJSON(w, 200, map[string]bool{"ok": true})
+		}
+	})
+	private("POST /api/alerts/test", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := decode[publicSettings](w, r)
+		if !ok {
+			return
+		}
+		address, err := in.alertAddress(s.Engine.Config.Get())
+		if err == nil && in.AlertTo == "" {
+			err = errors.New("choisis où envoyer les alertes")
+		}
+		if err == nil {
+			err = s.Engine.TestAlert(r.Context(), in.AlertTo, address)
+		}
+		s.reply(w, err, map[string]bool{"ok": true})
+	})
 	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
 	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
 
@@ -264,6 +287,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
+		"alerts": s.Engine.NewAlerts(),
 	})
 }
 
@@ -348,6 +372,13 @@ type publicSettings struct {
 	SeedHours     int      `json:"seedHours"`
 	SeedPrivate   int      `json:"seedPrivateHours"`
 	SeedRatio     float64  `json:"seedRatio"`
+	MakeRoom      bool     `json:"makeRoom"`
+	AlertShared   bool     `json:"alertShared"`
+	AlertExpiry   bool     `json:"alertExpiry"`
+	AlertFull     bool     `json:"alertFull"`
+	AlertTo       string   `json:"alertTo"`
+	AlertURL      string   `json:"alertURL,omitempty"`
+	HasAlertURL   bool     `json:"hasAlertURL"`
 	StallMinutes  int      `json:"stallMinutes"`
 	MaxConcurrent int      `json:"maxConcurrent"`
 	Connections   int      `json:"connections"`
@@ -371,6 +402,19 @@ type publicArr struct {
 	Category string `json:"category"`
 }
 
+// alertAddress returns the address typed by the user, or the saved one as long
+// as it is for the same service.
+func (in publicSettings) alertAddress(set engine.Settings) (string, error) {
+	address := strings.TrimSpace(in.AlertURL)
+	if in.AlertTo == "" {
+		return "", nil
+	}
+	if address == "" && in.AlertTo == set.AlertTo {
+		return set.AlertURL, nil
+	}
+	return address, engine.CheckAlertURL(in.AlertTo, address)
+}
+
 func (s *Server) publicSettings(set engine.Settings) publicSettings {
 	saved := []string{}
 	for _, dl := range s.Engine.Services() {
@@ -383,6 +427,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
+		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
 }
@@ -416,6 +461,13 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		address, err := in.alertAddress(*set)
+		if err != nil {
+			return err
+		}
+		set.AlertTo, set.AlertURL = in.AlertTo, address
+		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
+		set.MakeRoom = in.MakeRoom
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
