@@ -50,7 +50,7 @@ func rpcClient(t *testing.T, reply func(string, []json.RawMessage) string) *Clie
 
 func TestStatusesDistinguishMissing(t *testing.T) {
 	c := rpcClient(t, func(string, []json.RawMessage) string {
-		return `{"result":[{"code":1,"message":"GID a is not found"},{"code":1,"message":"file not found"},[],[{"status":"invalid"}],[{"status":"active"}]]}`
+		return `{"result":[{"code":1,"message":"GID a is not found"},{"code":1,"message":"Unauthorized"},[],[{"status":"invalid"}],[{"status":"active"}]]}`
 	})
 	got, err := c.Statuses(t.Context(), []string{"a", "b", "c", "d", "e"})
 	if err == nil || len(got) != 2 || !got["a"].Missing || got["e"].State != "active" {
@@ -191,5 +191,24 @@ func TestPreviousAriaMustStop(t *testing.T) {
 	}
 	if stopPrevious(t.Context(), conf) == nil {
 		t.Fatal("ignored a refused shutdown")
+	}
+}
+
+func TestStaleConfigurationDoesNotBlock(t *testing.T) {
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	conf := filepath.Join(t.TempDir(), "aria2.conf")
+	port := strings.TrimPrefix(other.URL, "http://127.0.0.1:")
+	if err := os.WriteFile(conf, []byte("rpc-listen-port="+port+"\nrpc-secret=test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopPrevious(t.Context(), conf); err != nil {
+		t.Error("another program took the port:", err)
+	}
+	if err := os.Chmod(conf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopPrevious(t.Context(), conf); err != nil {
+		t.Error("file from another user:", err)
 	}
 }

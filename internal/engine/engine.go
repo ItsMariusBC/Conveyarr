@@ -629,8 +629,13 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 				return
 			}
 		}
+		var sum int64
+		for _, f := range fs {
+			sum += f.Size
+		}
 		// A size check can fail the item and stop every other file.
 		for i, f := range it.Files {
+			f.empty = fs[i].Size == 0 && sum > 0 && sum == t.TotalSize
 			e.refreshFile(it, f, fs[i])
 		}
 	}

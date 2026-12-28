@@ -141,7 +141,7 @@ func TestLostAddReply(t *testing.T) {
 			}
 			return ""
 		case "system.multicall":
-			return `{"result":[[{"status":"active","completedLength":"0"}]]}`
+			return `{"result":[[{"status":"active","completedLength":"0","downloadSpeed":"1"}]]}`
 		}
 		return `{"result":"OK"}`
 	})
@@ -341,10 +341,13 @@ func TestPauseFollowsAria(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.localTick()
+		if v, _ := e.Item(it.Hash); v.Paused != pause || v.Notice != "" {
+			t.Fatalf("aria2 had no time to answer: %+v", v)
+		}
+		e.localTick()
 		if v, _ := e.Item(it.Hash); v.Paused == pause || v.Notice == "" {
 			t.Fatalf("refusal hidden: %+v", v)
 		}
-		e.localTick()
 		if pause {
 			state = "paused"
 		} else {
@@ -461,5 +464,61 @@ func TestSizeFailureDuringReplanStopsKeptDownload(t *testing.T) {
 	e.applyTorrent(it, tor, Settings{})
 	if it.ErrorKind != FailLocal || len(it.Stopping) != 1 || it.Stopping[0] != "active" {
 		t.Fatal("lost the active download while rebuilding the list")
+	}
+}
+
+func TestSlowPauseIsNotAFailure(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID, it.Paused = "a", true
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		if m == "system.multicall" {
+			return `{"result":[[{"status":"active"}]]}`
+		}
+		return `{"error":{"code":1,"message":"busy"}}`
+	})
+	for range 6 {
+		e.localTick()
+	}
+	if it.Phase != Local || f.GID == "" {
+		t.Fatalf("a slow pause failed the download: %s", it.Error)
+	}
+}
+
+// aria2 reports nothing for a download that waits for its turn after a restart.
+func TestWaitingDownloadKeepsProgress(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID, f.Completed, f.ariaState = "a", 60, "paused"
+	if v, _ := e.Item(it.Hash); v.Paused || v.Notice != "" {
+		t.Errorf("waiting for a slot is not a pause: %+v", v)
+	}
+	fakeAria(t, e, func(string, []json.RawMessage) string {
+		return `{"result":[[{"status":"waiting","completedLength":"0"}]]}`
+	})
+	e.localTick()
+	if f.Completed != 60 {
+		t.Errorf("progress dropped to %d", f.Completed)
+	}
+}
+
+func TestEmptyFile(t *testing.T) {
+	for total, want := range map[int]bool{100: true, 200: false} {
+		e := fileEngine(t)
+		it := &Item{Hash: strings.Repeat("a", 40), Name: "Film", Phase: Local}
+		e.items[it.Hash] = it
+		var tor debridlink.Torrent
+		json.Unmarshal(fmt.Appendf(nil, `{"id":"t","totalSize":%d,"files":[
+			{"id":"f","name":"film.mkv","downloadPercent":100,"size":100,"downloadUrl":"http://test/film"},
+			{"id":"e","name":"empty.srt","downloadPercent":100}]}`, total), &tor)
+		e.applyTorrent(it, tor, Settings{})
+		for _, r := range e.nextFiles(5, 0) {
+			if r.f.ID == "e" {
+				e.start(r, Settings{})
+			}
+		}
+		if f := it.Files[1]; f.Done != want || it.needsURL() == want {
+			t.Errorf("total %d: %+v", total, f)
+		}
 	}
 }

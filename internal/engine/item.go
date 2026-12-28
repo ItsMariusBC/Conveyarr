@@ -55,6 +55,7 @@ type File struct {
 	ariaState   string
 	pauseTries  int
 	url         string
+	empty       bool // confirmed by the total size of the torrent
 	speed       int64
 	conns       int
 	retries     int
@@ -170,7 +171,7 @@ func (it *Item) remoteReady() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.GID == "" {
+		if f.ready() && f.url == "" && f.GID == "" && !f.empty {
 			return true
 		}
 	}
@@ -239,14 +240,11 @@ func (e *Engine) view(it *Item) View {
 	if it.Paused {
 		v.RemoteSpeed, v.Peers = 0, 0
 	}
-	var active, paused bool
 	for _, f := range it.Files {
-		if f.GID != "" {
-			switch f.ariaState {
-			case "active", "waiting":
-				active = true
-			case "paused":
-				paused = true
+		if f.GID != "" && f.pauseTries > 1 { // the first try gets a second to work
+			v.Paused, v.Notice = !it.Paused, "aria2 n’a pas encore confirmé la reprise"
+			if it.Paused {
+				v.Notice = "aria2 n’a pas encore confirmé la pause"
 			}
 		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
@@ -256,15 +254,6 @@ func (e *Engine) view(it *Item) View {
 		v.Speed += f.speed
 		v.Conns += f.conns
 		v.Files = append(v.Files, fv)
-	}
-
-	if active || paused {
-		v.Paused = !active
-		if it.Paused && active {
-			v.Notice = "aria2 n’a pas encore confirmé la pause"
-		} else if !it.Paused && paused && v.Notice == "" {
-			v.Notice = "aria2 n’a pas encore confirmé la reprise"
-		}
 	}
 
 	local := 0.0

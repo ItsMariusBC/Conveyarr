@@ -100,7 +100,7 @@ func (e *Engine) localTick() {
 		if it.Paused == (st.State == "paused") {
 			f.pauseTries = 0
 		}
-		if !st.Missing && st.State != "removed" {
+		if st.Completed > 0 || st.Speed > 0 { // unknown until the download starts
 			f.Completed = st.Completed
 		}
 		switch {
@@ -222,7 +222,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			if !f.ready() || now.Before(f.next) {
 				continue
 			}
-			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && f.url == "" {
+			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && f.url == "" && !f.empty {
 				continue
 			}
 			left := e.missingSpace(it, f)
@@ -272,9 +272,6 @@ func (e *Engine) start(r ref, set Settings) {
 		}
 		return
 	}
-	if f.url == "" {
-		return
-	}
 	err := e.checkPart(it)
 	if os.IsNotExist(err) { // restored configuration without the downloads
 		if err = e.reservePart(it); err == nil {
@@ -282,12 +279,23 @@ func (e *Engine) start(r ref, set Settings) {
 		}
 	}
 	if err == nil {
-		err = prepareFile(e.partDir(it), f.Path, f.SourceID == partial)
+		dir, ours := e.partDir(it), f.SourceID == partial
+		e.mu.Unlock() // a slow disk must not block the interface
+		err = prepareFile(dir, f.Path, ours)
+		e.mu.Lock()
+		if e.items[it.Hash] != it || !slices.Contains(it.Files, f) || !it.canStart() || f.url == "" && !f.empty {
+			return
+		}
 	}
 	if err != nil {
 		it.setFailed(FailLocal, "préparation du fichier impossible : "+err.Error())
 		e.save(it)
 		slog.Error("fichier de téléchargement inaccessible", "err", err)
+		return
+	}
+	if f.empty {
+		f.SourceID = partial
+		e.fileComplete(it, f)
 		return
 	}
 	gid, path, url := RandomToken(8), e.partPath(it, f), f.url
@@ -323,12 +331,12 @@ func (e *Engine) start(r ref, set Settings) {
 func (e *Engine) changePause(r ref) {
 	it, f := r.it, r.f
 	gid, paused := f.GID, it.Paused
-	action, label := e.Aria.Resume, "la reprise"
+	action := e.Aria.Resume
 	if paused {
-		action, label = e.Aria.Pause, "la pause"
+		action = e.Aria.Pause
 	}
-	if f.pauseTries >= 3 {
-		it.setFailed(FailLocal, "aria2 ne confirme pas "+label+" du téléchargement")
+	if f.pauseTries >= 3 && !paused {
+		it.setFailed(FailLocal, "aria2 ne confirme pas la reprise du téléchargement")
 		e.save(it)
 		return
 	}
@@ -343,8 +351,7 @@ func (e *Engine) changePause(r ref) {
 	}
 	if err == nil || aria2.Rejected(err) {
 		f.pauseTries++
-	}
-	if err != nil {
+	} else {
 		slog.Warn("commande aria2 à reprendre", "err", err)
 	}
 }

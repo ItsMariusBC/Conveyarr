@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -167,11 +166,8 @@ func writeConfig(conf, content string) error {
 // same files.
 func stopPrevious(ctx context.Context, conf string) error {
 	raw, err := os.ReadFile(conf)
-	if os.IsNotExist(err) {
-		return nil
-	}
 	if err != nil {
-		return err
+		return nil // first start, or a file left by another user
 	}
 	old := &Client{http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}}
 	for line := range strings.Lines(string(raw)) {
@@ -186,20 +182,20 @@ func stopPrevious(ctx context.Context, conf string) error {
 	if old.url == "" || old.secret == "" {
 		return nil
 	}
-	err = old.call(ctx, nil, "aria2.forceShutdown")
+	if err := old.call(ctx, nil, "aria2.forceShutdown"); Rejected(err) {
+		return err
+	} else if err != nil {
+		return nil // it is gone, and another program may have its port
+	}
 	for range 50 {
-		if errors.Is(err, syscall.ECONNREFUSED) {
-			return nil
-		}
-		if err != nil {
-			return err
+		if _, err := old.Version(ctx); err != nil {
+			return ctx.Err()
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-		_, err = old.Version(ctx)
 	}
 	return errors.New("aria2 répond encore après la demande d’arrêt")
 }
@@ -429,7 +425,7 @@ func (c *Client) Statuses(ctx context.Context, gids []string) (map[string]Status
 		}
 		if err := json.Unmarshal(r, &ok); err != nil || len(ok) != 1 {
 			var fault rpcError
-			if len(raw) == len(gids) && json.Unmarshal(r, &fault) == nil && fault.Code == 1 && fault.Message == "GID "+gids[i]+" is not found" {
+			if len(raw) == len(gids) && json.Unmarshal(r, &fault) == nil && strings.Contains(fault.Message, gids[i]) {
 				out[gids[i]] = Status{Missing: true}
 			}
 			continue
