@@ -1199,3 +1199,80 @@ func TestBadIDChecksOnlyAffectedGroup(t *testing.T) {
 		t.Fatal("account check invalidated an unrelated transfer", e.items["a"].Phase, b.Phase)
 	}
 }
+
+func TestChangingInventory(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	e.items[it.Hash] = it
+	for i, name := range []string{"A", "B", "B", "B"} {
+		var tor debridlink.Torrent
+		body := fmt.Appendf(nil, `{"id":"s","status":8,"downloadPercent":100,"totalSize":9,"files":[{"id":"f","name":%q,"size":4,"downloadPercent":100}]}`, name)
+		if err := json.Unmarshal(body, &tor); err != nil {
+			t.Fatal(err)
+		}
+		e.applyTorrent(it, tor, Settings{})
+		if (it.Phase == Local) != (i >= 2) {
+			t.Errorf("reading %d: %s", i+1, it.Phase)
+		}
+	}
+}
+
+func TestFinishedEmptyInventoryCanBeRetried(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	e.items[it.Hash] = it
+	var tor debridlink.Torrent
+	if err := json.Unmarshal([]byte(`{"id":"s","status":100,"downloadPercent":100,"files":[]}`), &tor); err != nil {
+		t.Fatal(err)
+	}
+	e.applyTorrent(it, tor, Settings{})
+	if it.Phase != Remote {
+		t.Fatal(it.Phase)
+	}
+	e.applyTorrent(it, tor, Settings{})
+	if it.Phase != Failed || badRelease(it.ErrorKind) {
+		t.Fatal("no way to recover from an empty list", it.Phase)
+	}
+	if err := e.Retry(it.Hash); err != nil || it.Phase != Remote {
+		t.Fatal(err, it.Phase)
+	}
+}
+
+func TestRestoreUnreadyFile(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.Percent = 56
+	if err := e.save(it); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restart.item(it.Hash); got.Phase != Remote {
+		t.Fatal("no poll after restoring a file under verification", got.Phase)
+	}
+}
+
+func TestPartialListsKeepFinishedEpisodes(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	e.items[it.Hash] = it
+	a := `{"id":"a","name":"A.mkv","size":4,"downloadPercent":100,"downloadUrl":"a"}`
+	b := `{"id":"b","name":"B.mkv","size":4,"downloadPercent":100,"downloadUrl":"b"}`
+	for i, files := range []string{a, b, a + "," + b} {
+		var tor debridlink.Torrent
+		if err := json.Unmarshal([]byte(`{"id":"s","status":4,"totalSize":8,"files":[`+files+`]}`), &tor); err != nil {
+			t.Fatal(err)
+		}
+		e.applyTorrent(it, tor, Settings{})
+		if i == 0 {
+			f := it.Files[0]
+			writeFile(t, e.partPath(it, f), "data")
+			e.fileComplete(it, f)
+		}
+	}
+	if it.Phase != Local || !it.Files[0].Done {
+		t.Fatal("a temporary omission lost a finished download")
+	}
+}

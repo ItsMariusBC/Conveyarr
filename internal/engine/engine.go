@@ -154,6 +154,9 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			it.AppID = inst.ID
 		}
 		e.restoreFiles(it)
+		if it.Phase == Local && it.RemoteID != "" && !it.remoteReady() {
+			it.Phase, it.Cached = Remote, false
+		}
 		if r, ok := e.rejected[hash]; ok && it.Phase == Pending && it.Submitting && time.Now().Before(r.Until) {
 			it.Submitting = false
 			it.setFailed(FailSubmission, r.Message)
@@ -681,9 +684,9 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		it.Phase, it.notice, it.attempts, it.missing = Remote, "", 0, 0
 		it.advancedAt = time.Now()
 		it.Idle, it.observedAt = 0, time.Time{}
-		it.confirming = false
+		it.confirming = nil
 		e.applyTorrent(it, t, set)
-		it.confirming = false // /add can return preliminary metadata
+		it.confirming = nil // /add can return preliminary metadata
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur Debrid-Link", "nom", it.Name, "en cache", it.Cached)
 		if e.save(it) == nil {
@@ -813,49 +816,36 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 	}
 	fs, ordered := t.Files()
 	it.unordered = !ordered
-	if len(fs) == 0 || t.IsZip {
-		it.Incomplete, it.confirming = true, false
-	} else {
-		var sum int64
+	var sum int64
+	for _, f := range fs {
+		sum += f.Size
+	}
+	same := slices.EqualFunc(it.Files, fs, func(f *File, r debridlink.File) bool { return f.ID == r.ID })
+	replan := !same || it.Incomplete
+	complete := len(fs) > 0 && !t.IsZip && (sum == it.TotalSize || it.TotalSize == 0 && !replan)
+	// When totals disagree, compare consecutive detailed lists without their
+	// changing URLs, percentages or traversal order.
+	previous := it.confirming
+	it.confirming = nil
+	if !complete && !t.IsZip && t.Nodes != nil && !it.maint && remoteComplete(t.Status, t.Percent) {
+		it.confirming = make(map[string]int64, len(fs))
 		for _, f := range fs {
-			sum += f.Size
+			it.confirming[f.Path] = f.Size
 		}
-		same := slices.EqualFunc(it.Files, fs, func(f *File, r debridlink.File) bool { return f.ID == r.ID })
-		stable := it.confirming && len(it.Files) == len(fs)
-		if !same || it.Incomplete {
+		complete = previous != nil && maps.Equal(it.confirming, previous)
+	}
+	it.Incomplete = !complete || len(fs) == 0
+	if complete && len(fs) == 0 {
+		it.setFailed(FailLocal, "Debrid-Link ne fournit aucun fichier pour ce torrent. Réessaie plus tard.")
+		return
+	}
+	if len(fs) > 0 && !t.IsZip {
+		if replan {
 			if t.Name != "" {
 				it.Name = t.Name
 			}
-			// A torrent added again has new file IDs: keep what is here.
-			old := map[string]*File{}
-			for _, f := range it.Files {
-				old[f.Path] = f
-			}
-			it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
-			for i, n := range it.Files {
-				f := old[n.Path]
-				stable = stable && f != nil && f.Size == n.Size
-				if f != nil {
-					f.Skip = n.Skip && !f.Done
-					if f.Skip {
-						it.stopFile(f)
-					}
-					if f.ID != n.ID {
-						f.retries, f.next = 0, time.Time{}
-					}
-					it.Files[i] = f
-					delete(old, n.Path)
-				}
-			}
-			for _, f := range old {
-				it.stopFile(f)
-			}
+			it.replan(fs, set)
 		}
-		// Totals sometimes disagree even after the last file has arrived.
-		finished := remoteComplete(t.Status, t.Percent)
-		known := same && !it.Incomplete && it.TotalSize == 0
-		it.Incomplete = !known && sum != it.TotalSize && !(finished && stable)
-		it.confirming = it.Incomplete && finished
 		if !it.Incomplete && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
 			var excluded []string
 			for _, f := range it.Files {
@@ -868,15 +858,45 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			return
 		}
 		// A size check can fail the item and stop every other file.
-		for i, f := range it.Files {
-			f.empty = fs[i].Size == 0 && sum > 0 && !it.Incomplete
-			e.refreshFile(it, f, fs[i])
+		for i, r := range fs {
+			f := it.Files[i]
+			f.empty = r.Size == 0 && sum > 0 && !it.Incomplete
+			e.refreshFile(it, f, r)
 		}
 	}
 	if it.Phase == Local && !it.remoteReady() {
 		it.Phase, it.Cached = Remote, false
 	}
 	e.applyProgress(it, t.Status, t.Percent, t.Speed, t.Peers)
+}
+
+func (it *Item) replan(fs []debridlink.File, set Settings) {
+	// A torrent added again has new file IDs: keep what is here.
+	old := map[string]*File{}
+	for _, f := range it.Files {
+		old[f.Path] = f
+	}
+	it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
+	for i, n := range it.Files {
+		if f := old[n.Path]; f != nil {
+			f.Skip = n.Skip && !f.Done
+			if f.Skip {
+				it.stopFile(f)
+			}
+			if f.ID != n.ID {
+				f.retries, f.next = 0, time.Time{}
+			}
+			it.Files[i] = f
+			delete(old, n.Path)
+		}
+	}
+	for _, f := range old {
+		it.stopFile(f)
+		if it.Incomplete && (f.Done || f.SourceID != "" || f.Completed > 0) {
+			f.Percent, f.url = 0, ""
+			it.Files = append(it.Files, f)
+		}
+	}
 }
 
 func remoteComplete(status int, percent float64) bool {

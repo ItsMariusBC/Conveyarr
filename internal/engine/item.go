@@ -123,9 +123,9 @@ type Item struct {
 	remoteSpeed  int64
 	peers        int
 	maint        bool
-	unordered    bool      // file indexes cannot be used with /activity
-	confirming   bool      // previous detailed list of a finished torrent
-	advancedAt   time.Time // last remote progress
+	unordered    bool             // file indexes cannot be used with /activity
+	confirming   map[string]int64 // previous file sizes if the total disagrees
+	advancedAt   time.Time        // last remote progress
 	missing      int
 	observedAt   time.Time
 	attempts     int       // failed submissions
