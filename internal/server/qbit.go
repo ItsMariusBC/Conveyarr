@@ -110,7 +110,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	handle("torrents/start", resume)
 	handle("torrents/setForceStart", resume)
 	handle("torrents/delete", each(func(r *http.Request, h string) error {
-		return s.Engine.Delete(h, r.FormValue("deleteFiles") == "true")
+		return s.Engine.Delete(h, qbitBool(r.FormValue("deleteFiles")))
 	}))
 	handle("torrents/recheck", each(func(_ *http.Request, h string) error { return s.Engine.Retry(h) }))
 	handle("torrents/setCategory", each(func(r *http.Request, h string) error {
@@ -134,6 +134,8 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 		handle("torrents/"+p, ok)
 	}
 }
+
+func qbitBool(value string) bool { return strings.EqualFold(value, "true") }
 
 func splitList(v string) []string {
 	var out []string
@@ -330,7 +332,7 @@ func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
 	if key := r.FormValue("sort"); key != "" {
 		slices.SortStableFunc(out, func(a, b map[string]any) int { return compareAny(a[key], b[key]) })
 	}
-	if r.FormValue("reverse") == "true" {
+	if qbitBool(r.FormValue("reverse")) {
 		slices.Reverse(out)
 	}
 	if off, _ := strconv.Atoi(r.FormValue("offset")); off > 0 {
@@ -421,7 +423,7 @@ func (s *Server) qbitAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	added, err := s.addAll(r, "torrents", engine.AddRequest{
 		Category: r.FormValue("category"), Tags: splitList(r.FormValue("tags")), Automatic: true,
-		Paused: r.FormValue("paused") == "true" || r.FormValue("stopped") == "true",
+		Paused: qbitBool(r.FormValue("paused")) || qbitBool(r.FormValue("stopped")),
 	})
 	var reject *engine.RejectError
 	switch {

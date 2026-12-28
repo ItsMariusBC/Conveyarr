@@ -50,9 +50,23 @@ func newRig(t *testing.T) *rig {
 }
 
 func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
+	return testRig(t, dl, true)
+}
+
+func qbitRig(t *testing.T) (*rig, *http.Client) {
+	t.Helper()
+	r := testRig(t, &fakedebrid.Server{Dir: t.TempDir()}, false)
+	c := client()
+	set := r.eng.Config.Get()
+	code, body := r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	r.want("login", code, body, 200, "Ok.")
+	return r, c
+}
+
+func testRig(t *testing.T, dl *fakedebrid.Server, withAria bool) *rig {
 	t.Helper()
 	t.Parallel()
-	if _, err := exec.LookPath("aria2c"); err != nil {
+	if _, err := exec.LookPath("aria2c"); withAria && err != nil {
 		t.Skip("aria2c is not installed")
 	}
 	src, dir := dl.Dir, t.TempDir()
@@ -70,9 +84,12 @@ func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
 	root := filepath.Join(dir, "downloads")
 	os.Mkdir(root, 0o777)
 	ctx, cancel := context.WithCancel(context.Background())
-	aria, err := aria2.Spawn(ctx, "aria2c", dir, root, func() aria2.Tuning { return cfg.Get().Tuning() })
-	if err != nil {
-		t.Fatal(err)
+	aria := &aria2.Client{}
+	if withAria {
+		aria, err = aria2.Spawn(ctx, "aria2c", dir, root, func() aria2.Tuning { return cfg.Get().Tuning() })
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	eng, err := engine.New(db, cfg, debridlink.New(fake.URL+"/api/v2", func() string { return cfg.Get().DebridKey }), aria, root)
 	if err != nil {
@@ -216,7 +233,7 @@ func TestQbittorrent(t *testing.T) {
 	r.form(c, "torrents/setCategory", url.Values{"hashes": {strings.ToUpper(hash)}, "category": {"done"}})
 	_, body = r.form(c, "torrents/info", url.Values{"category": {"done"}})
 	r.want("category change, upper case hash", 200, body, 200, hash)
-	r.form(c, "torrents/delete", url.Values{"hashes": {hash}, "deleteFiles": {"true"}})
+	r.form(c, "torrents/delete", url.Values{"hashes": {hash}, "deleteFiles": {"True"}})
 	_, body = r.form(c, "torrents/info", nil)
 	r.want("after delete", 200, body, 200, "[]")
 	if _, err := os.Stat(list[0].ContentPath); err == nil {
@@ -227,6 +244,32 @@ func TestQbittorrent(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+set.ClientPass)
 	code, body = r.do(client(), req)
 	r.want("API key", code, body, 200, "v4.6")
+}
+
+func TestStoppedAdds(t *testing.T) {
+	r, c := qbitRig(t)
+	code, body := r.form(c, "torrents/add", url.Values{"urls": {film}, "paused": {"True"}})
+	r.want("paused magnet", code, body, 200, "Ok.")
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	f, _ := w.CreateFormFile("torrents", "x.torrent")
+	io.WriteString(f, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee")
+	w.WriteField("stopped", "TrUe")
+	w.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/v2/torrents/add", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	code, body = r.do(c, req)
+	r.want("stopped file", code, body, 200, "Ok.")
+	list := r.eng.List()
+	if len(list) != 2 {
+		t.Fatalf("got %d torrents", len(list))
+	}
+	for _, v := range list {
+		if !v.Paused || v.Phase != engine.Pending {
+			t.Errorf("%s started: %s", v.Hash, v.Phase)
+		}
+	}
 }
 
 func TestUploadAndSecrets(t *testing.T) {
