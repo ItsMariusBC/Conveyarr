@@ -377,7 +377,7 @@ func (e *Engine) checkPartial(it *Item) {
 		case st.Mode().IsRegular():
 			// Older versions, or a crash, did not record who created the file.
 			if control, err := localStat(dir, f.Path+".aria2"); err == nil && control.Mode().IsRegular() {
-				f.SourceID = partial
+				f.SourceID, f.resumed = partial, true
 				if st.Size() < f.Completed {
 					f.Completed = 0
 				}

@@ -102,6 +102,7 @@ func (e *Engine) localTick() {
 			f.pauseTries = 0
 		}
 		if st.Completed > 0 || st.Speed > 0 { // unknown until the download starts
+			e.received(it, f, st.Completed)
 			f.Completed = st.Completed
 		}
 		switch {
@@ -123,6 +124,7 @@ func (e *Engine) localTick() {
 			pending += e.missingSpace(it, f)
 		}
 	}
+	e.measure()
 	// One publication at a time: moving to another volume copies the files.
 	var finished *Item
 	if !e.publishing {
@@ -513,6 +515,7 @@ func (e *Engine) finalize(it *Item) {
 		e.mu.Unlock()
 		return
 	}
+	e.countFinished(it)
 	total, _ := it.size()
 	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
 	kick(e.kickArr)

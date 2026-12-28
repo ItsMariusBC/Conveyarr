@@ -118,7 +118,7 @@ func (e *Engine) needed(r removal) bool {
 }
 
 func (e *Engine) runRemovals(b *seedbox) {
-	e.followRatios(b)
+	e.followSharing(b)
 	e.mu.Lock()
 	set := e.Config.Get()
 	if b.mutating || time.Now().Before(b.nextRemoval) {

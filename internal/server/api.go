@@ -113,6 +113,15 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		s.reply(w, err, map[string]bool{"ok": true})
 	})
 	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
+	private("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
+		loc, err := time.LoadLocation(r.FormValue("tz")) // of the browser, where the days start
+		if err != nil {
+			loc = time.Local
+		}
+		stats, err := s.Engine.Stats(r.FormValue("period"), loc)
+		s.reply(w, err, stats)
+	})
+	private("GET /api/stats/speed", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Speeds()) })
 	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
 
 	private("GET /api/settings", s.apiSettings)

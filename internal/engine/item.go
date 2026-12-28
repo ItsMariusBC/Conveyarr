@@ -66,6 +66,7 @@ type File struct {
 	conns       int
 	retries     int
 	next        time.Time
+	resumed     bool // its next progress starts before this process
 }
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent >= 100) }
@@ -149,6 +150,7 @@ type Item struct {
 	arrReasons   []string
 	arrCheckedAt time.Time
 	arrError     string
+	counted      bool // this failure is in the statistics
 }
 
 func (it *Item) attemptStart() time.Time {

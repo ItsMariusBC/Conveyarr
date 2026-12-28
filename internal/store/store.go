@@ -17,6 +17,7 @@ var (
 	bFiles   = []byte("torrents")
 	bMeta    = []byte("meta")
 	bHistory = []byte("history")
+	bStats   = []byte("stats")
 )
 
 const historyMax = 500
@@ -31,7 +32,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bItems, bFiles, bMeta, bHistory} {
+		for _, b := range [][]byte{bItems, bFiles, bMeta, bHistory, bStats} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -226,4 +227,22 @@ func (s *Store) History() []json.RawMessage {
 		slog.Error("lecture de l’historique impossible", "err", err)
 	}
 	return out
+}
+
+// PutHour saves the statistics of an hour, counted since 1970.
+func (s *Store) PutHour(hour int64, v any) error {
+	return s.put(bStats, string(binary.BigEndian.AppendUint64(nil, uint64(hour))), v)
+}
+
+// EachHour calls fn with the saved statistics, from an hour to the last one.
+func (s *Store) EachHour(from int64, fn func(hour int64, raw []byte) error) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(bStats).Cursor()
+		for k, v := c.Seek(binary.BigEndian.AppendUint64(nil, uint64(from))); k != nil; k, v = c.Next() {
+			if err := fn(int64(binary.BigEndian.Uint64(k)), v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
