@@ -42,6 +42,9 @@ coller s'affichent dans le terminal.
 docker compose up -d --build
 ```
 
+L'image se construit pour les processeurs Intel et AMD, et pour ARM en 64 bits.
+Tout l'état est dans `/config` : c'est le seul dossier à sauvegarder.
+
 Ouvre ensuite http://adresse-du-serveur:8585 :
 
 1. Crée ton compte.
@@ -77,15 +80,21 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 | `CONVEYARR_CONFIG` | `/config` | Réglages et état |
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
 | `DEBRIDLINK_API_KEY` | | Clé utilisée si aucune n'est enregistrée |
-| `ARIA2_RPC_URL`, `ARIA2_RPC_SECRET` | | Utiliser un aria2 existant au lieu de celui fourni. Il doit voir le même dossier, au même chemin |
+| `ARIA2_RPC_URL`, `ARIA2_RPC_SECRET` | | Utiliser un aria2 existant au lieu de celui fourni. Il doit voir le même dossier, au même chemin. Conveyarr lui impose ses limites de vitesse et de téléchargements simultanés |
 | `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
 | `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
 
 ## Bon à savoir
 
-- **Trackers privés** : après l'import, le torrent est retiré de Debrid-Link et
-  n'est donc plus partagé. Décoche « Nettoyer Debrid-Link après l'import » si ton
-  tracker impose un temps de partage.
+- **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
+  reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
+  durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
+  `.torrent` marqués privés : un magnet ne dit pas s'il l'est.
+- **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
+  Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
+- **Release refusée** par Debrid-Link : les recherches automatiques de Radarr et
+  Sonarr l'ignorent pendant 1 h ou 24 h selon la raison. Un ajout à la main
+  redemande toujours.
 - **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
   affichés en haut des transferts.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
