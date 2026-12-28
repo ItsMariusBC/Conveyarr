@@ -1,12 +1,19 @@
 package aria2
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestResumeOnlyFromControl(t *testing.T) {
@@ -104,5 +111,83 @@ func TestRemoveKeepsUnconfirmedResult(t *testing.T) {
 	})
 	if err := c.Remove(t.Context(), "a"); err == nil {
 		t.Error("removal succeeded without confirmation")
+	}
+}
+
+func TestRetryConfiguration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		config := filepath.Join(dir, "config")
+		conf := filepath.Join(config, "aria2.conf")
+		bin := filepath.Join(dir, "test-aria2")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		c, err := Spawn(ctx, bin, config, dir, func() Tuning { return Tuning{} })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { cancel(); c.Wait() }()
+		synctest.Wait()
+		if err := os.Mkdir(config, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(conf, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(bin); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		st, err := os.Stat(conf)
+		if err != nil || st.Mode().Perm() != 0o600 || st.Size() == 0 {
+			t.Fatalf("private configuration not restored: %v %v", st, err)
+		}
+	})
+}
+
+func TestWaitForRemote(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"result":{"version":"1.37.0"}}`) }))
+	defer s.Close()
+	c := Remote(ctx, s.URL, "test", t.TempDir())
+	cancel()
+	c.Wait()
+	if c.done == nil || c.Ready() {
+		t.Fatal("remote watcher still active")
+	}
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (fn transport) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestSlowStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		c := Client{url: "http://test", http: &http.Client{Transport: transport(func(*http.Request) (*http.Response, error) {
+			if time.Since(start) < 12*time.Second {
+				return nil, errors.New("starting")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"version":"test"}}`))}, nil
+		})}}
+		c.waitReady(t.Context())
+		if !c.Ready() {
+			t.Fatal("stopped checking too early")
+		}
+	})
+}
+
+func TestPreviousAriaMustStop(t *testing.T) {
+	c := rpcClient(t, func(string, []json.RawMessage) string { return `{"error":{"code":1,"message":"busy"}}` })
+	conf := filepath.Join(t.TempDir(), "aria2.conf")
+	port := strings.TrimPrefix(c.url, "http://127.0.0.1:")
+	if err := os.WriteFile(conf, []byte("rpc-listen-port="+port+"\nrpc-secret=test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stopPrevious(t.Context(), conf) == nil {
+		t.Fatal("ignored a refused shutdown")
 	}
 }

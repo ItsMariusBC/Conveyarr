@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -40,7 +41,7 @@ type Client struct {
 	http   *http.Client
 	ready  atomic.Bool
 	alloc  string
-	done   chan struct{} // closed once our own process has ended
+	done   chan struct{} // closed once the process and its watcher have ended
 }
 
 func newHTTP() *http.Client {
@@ -50,8 +51,10 @@ func newHTTP() *http.Client {
 
 // Remote uses an aria2 that is already running, and watches it until ctx ends.
 func Remote(ctx context.Context, url, secret, downloadDir string) *Client {
-	c := &Client{url: url, secret: secret, http: newHTTP(), alloc: Allocation(downloadDir)}
+	c := &Client{url: url, secret: secret, http: newHTTP(), alloc: Allocation(downloadDir), done: make(chan struct{})}
 	go func() {
+		defer close(c.done)
+		defer c.ready.Store(false)
 		first := true
 		for ctx.Err() == nil {
 			_, err := c.Version(ctx)
@@ -95,15 +98,27 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 	// The secret goes through a private file, not the command line, which any
 	// local user can read.
 	conf := filepath.Join(configDir, "aria2.conf")
-	stopPrevious(ctx, conf)
-
 	go func() {
 		defer close(c.done)
-		wait := time.Second
+		var wait time.Duration
+		stopped := false
 		for ctx.Err() == nil {
-			if err := os.WriteFile(conf, []byte(c.config(port, downloadDir, tuning())), 0o600); err != nil {
-				slog.Error("écriture de aria2.conf impossible", "err", err)
+			select {
+			case <-ctx.Done():
 				return
+			case <-time.After(wait):
+			}
+			wait = min(max(wait*2, time.Second), 30*time.Second)
+			if !stopped {
+				if err := stopPrevious(ctx, conf); err != nil {
+					slog.Error("arrêt de l’ancien aria2 à vérifier", "err", err)
+					continue
+				}
+				stopped = true
+			}
+			if err := writeConfig(conf, c.config(port, downloadDir, tuning())); err != nil {
+				slog.Error("écriture de aria2.conf impossible", "err", err)
+				continue
 			}
 			cmd := exec.CommandContext(ctx, path, "--conf-path="+conf, "--stop-with-process="+strconv.Itoa(os.Getpid()))
 			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
@@ -114,8 +129,12 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 			if err := cmd.Start(); err != nil {
 				slog.Error("démarrage d'aria2 impossible", "err", err)
 			} else {
-				go c.waitReady(ctx)
+				run, cancel := context.WithCancel(ctx)
+				var watcher sync.WaitGroup
+				watcher.Go(func() { c.waitReady(run) })
 				err = cmd.Wait()
+				cancel()
+				watcher.Wait()
 				c.ready.Store(false)
 				if ctx.Err() != nil {
 					return
@@ -125,23 +144,34 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 			if time.Since(start) > time.Minute {
 				wait = time.Second
 			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(wait):
-			}
-			wait = min(wait*2, 30*time.Second)
 		}
 	}()
 	return c, nil
 }
 
+func writeConfig(conf, content string) error {
+	f, err := os.CreateTemp(filepath.Dir(conf), ".aria2-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(content)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), conf)
+}
+
 // stopPrevious stops the aria2 of a Conveyarr that was killed. aria2 takes a
 // few seconds to notice it by itself, and two processes must not write to the
 // same files.
-func stopPrevious(ctx context.Context, conf string) {
+func stopPrevious(ctx context.Context, conf string) error {
 	raw, err := os.ReadFile(conf)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	old := &Client{http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}}
 	for line := range strings.Lines(string(raw)) {
@@ -153,15 +183,25 @@ func stopPrevious(ctx context.Context, conf string) {
 			old.secret = v
 		}
 	}
-	if old.url == "" || old.secret == "" || old.call(ctx, nil, "aria2.forceShutdown") != nil {
-		return
+	if old.url == "" || old.secret == "" {
+		return nil
 	}
+	err = old.call(ctx, nil, "aria2.forceShutdown")
 	for range 50 {
-		if _, err := old.Version(ctx); err != nil {
-			return
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		_, err = old.Version(ctx)
 	}
+	return errors.New("aria2 répond encore après la demande d’arrêt")
 }
 
 // tail keeps the end of aria2's output, to explain an unexpected stop. aria2
@@ -215,7 +255,7 @@ func (c *Client) config(port int, dir string, t Tuning) string {
 }
 
 func (c *Client) waitReady(ctx context.Context) {
-	for range 100 {
+	for ctx.Err() == nil {
 		if _, err := c.Version(ctx); err == nil {
 			c.ready.Store(true)
 			return
