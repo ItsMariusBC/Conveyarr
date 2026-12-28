@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,10 +70,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Magnets à coller dans Conveyarr :")
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(listener.Addr()) // run.sh reads the bound address on stdout.
+	fmt.Fprintln(os.Stderr, "Magnets à coller dans Conveyarr :")
 	for _, e := range entries {
 		sum := sha1.Sum([]byte(e.Name()))
-		fmt.Printf("  magnet:?xt=urn:btih:%s&dn=%s\n", hex.EncodeToString(sum[:]), url.QueryEscape(e.Name()))
+		fmt.Fprintf(os.Stderr, "  magnet:?xt=urn:btih:%s&dn=%s\n", hex.EncodeToString(sum[:]), url.QueryEscape(e.Name()))
 	}
-	log.Fatal(http.ListenAndServe(*addr, &fakedebrid.Server{Dir: *dir, Delay: *delay}))
+	log.Fatal(http.Serve(listener, &fakedebrid.Server{Dir: *dir, Delay: *delay}))
 }

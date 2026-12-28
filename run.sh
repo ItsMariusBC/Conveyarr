@@ -25,27 +25,23 @@ fi
 
 export CONVEYARR_PORT="${CONVEYARR_PORT:-8585}"
 export CONVEYARR_BIND="${CONVEYARR_BIND:-127.0.0.1}"
-data=.
-if [ "${1:-}" = --demo ]; then
-  data=demo
-fi
-export CONVEYARR_CONFIG="${CONVEYARR_CONFIG:-$PWD/$data/config}"
-export CONVEYARR_DOWNLOADS="${CONVEYARR_DOWNLOADS:-$PWD/$data/downloads}"
 
 echo "Compilation de l'interface…"
-(cd web && npm ci --no-audit --no-fund --silent && npm run --silent build -- --logLevel error)
+(cd web && npm ci --no-audit --no-fund && npm run build -- --logLevel error)
 echo "Compilation de Conveyarr…"
 mkdir -p bin
 go build -o bin/conveyarr ./cmd/conveyarr
 
-pids=()
-trap '[ ${#pids[@]} -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true' EXIT
-if [ "$data" = demo ]; then
+if [ "${1:-}" = --demo ]; then
+  export CONVEYARR_CONFIG="$PWD/demo/config" CONVEYARR_DOWNLOADS="$PWD/demo/downloads"
+  unset ARIA2_RPC_URL ARIA2_RPC_SECRET ARIA2_BIN CONVEYARR_RESET_LOGIN
   go build -o bin/fakedebrid ./cmd/fakedebrid
-  mkdir -p demo/library
-  bin/fakedebrid -demo -dir demo/library &
-  pids+=($!)
-  export DEBRIDLINK_API_URL=http://127.0.0.1:8586/api/v2 DEBRIDLINK_API_KEY=demo
+  exec 3< <(exec bin/fakedebrid -demo -dir demo/library -addr 127.0.0.1:0)
+  pid=$!
+  trap 'kill "$pid" 2>/dev/null || true' EXIT
+  read -r addr <&3
+  exec 3<&-
+  export DEBRIDLINK_API_URL="http://$addr/api/v2" DEBRIDLINK_API_KEY=demo
 fi
 
 url="http://localhost:$CONVEYARR_PORT"

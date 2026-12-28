@@ -11,9 +11,19 @@ permissions:
 
 jobs:
   tests:
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Vérifie le format du tag
+        run: |
+          number='(0|[1-9][0-9]*)'
+          id="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          pattern="^v${number}[.]${number}[.]${number}(-$id([.]$id)*)?$"
+          if [[ ! $GITHUB_REF_NAME =~ $pattern || ${#GITHUB_REF_NAME} -gt 129 ]]; then
+            echo "::error::Utilise un tag comme v1.2.3 ou v1.2.3-rc.1, sans métadonnées et limité à 128 caractères après le v."
+            exit 1
+          fi
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -28,9 +38,21 @@ jobs:
         working-directory: web
       - run: go vet ./...
       - run: go test ./... -race
+      - name: Vérifie que le faux Debrid-Link répond à l'adresse annoncée
+        run: |
+          go build -o "$RUNNER_TEMP/fakedebrid" ./cmd/fakedebrid
+          exec 3< <(exec "$RUNNER_TEMP/fakedebrid" -addr 127.0.0.1:0 -dir "$(mktemp -d)")
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          read -r addr <&3
+          [[ $addr == 127.0.0.1:* ]]
+          curl -fsS -H 'Authorization: Bearer demo' "http://$addr/api/v2/account/infos"
 
   image:
     needs: tests
+    concurrency:
+      group: publication-ghcr
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -49,10 +71,8 @@ jobs:
         id: meta
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+          flavor: latest=false
+          tags: type=match,pattern=^v(.*)$,group=1
           labels: |
             org.opencontainers.image.title=Conveyarr
             org.opencontainers.image.description=Remplace qBittorrent pour Radarr, Sonarr et Prowlarr, via Debrid-Link et aria2
@@ -64,9 +84,37 @@ jobs:
           build-args: VERSION=${{ steps.meta.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-      # La version existe déjà si le tag a été créé depuis la page Releases.
-      - run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Conveyarr $GITHUB_REF_NAME"
+      - name: Actualise les alias et publie la version GitHub
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          latest=false
+          prerelease=false
+          if [[ $VERSION == *-* ]]; then
+            prerelease=true
+          else
+            image=${TAG%:*}
+            versions="$RUNNER_TEMP/versions"
+            skopeo list-tags "docker://$image" | jq -r '.Tags[]' |
+              grep -Ex '[0-9]+(\.[0-9]+){2}' | sort -Vr > "$versions"
+            if ! grep -Fxq "$VERSION" "$versions"; then
+              echo "::error::Le registre ne liste pas encore $TAG. Relance la publication."
+              exit 1
+            fi
+            for alias in latest "${VERSION%%.*}" "${VERSION%.*}"; do
+              top=$(awk -v a="$alias" 'a == "latest" || index($0, a ".") == 1 {print; exit}' "$versions")
+              if [[ $VERSION == "$top" ]]; then
+                docker buildx imagetools create -t "$image:$alias" "$TAG"
+                if [[ $alias == latest ]]; then latest=true; fi
+              fi
+            done
+          fi
+          flags=(--prerelease="$prerelease" --latest="$latest")
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" "${flags[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" "${flags[@]}" --verify-tag --generate-notes --title "Conveyarr $GITHUB_REF_NAME"
+          fi

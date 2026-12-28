@@ -20,7 +20,7 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ a
 
 ## Essayer sur ton ordinateur
 
-Il faut Go, Node et aria2. Sur macOS :
+Il te faut Go 1.27, Node 24 (les versions utilisées en CI) et aria2. Sur macOS :
 
 ```bash
 brew install go node aria2
@@ -32,29 +32,43 @@ brew install go node aria2
 
 L'interface s'ouvre sur http://localhost:8585. `./run.sh --demo` la lance avec un
 faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
-coller s'affichent dans le terminal.
+coller s'affichent dans le terminal. La démo utilise son propre aria2 et garde
+ses réglages et ses téléchargements dans `demo/`, même si tu as défini d'autres
+chemins dans ton environnement.
 
 ## Installer avec Docker
 
 L'image est publiée sur `ghcr.io/itsmariusbc/conveyarr`, pour les processeurs
-Intel, AMD et ARM en 64 bits. [`docker-compose.yml`](docker-compose.yml) contient
-un exemple complet.
+Intel, AMD et ARM en 64 bits. [`docker-compose.yml`](docker-compose.yml) installe
+aussi Radarr, Sonarr et Prowlarr. Tu les as déjà ? Ajoute `x-commun` et le
+service `conveyarr` à ton projet, sur le même réseau que tes applications.
+
+Place-toi à côté du fichier Compose avec le compte qui gère tes médias.
+Dans `.env`, donne à `PUID` la valeur de `id -u` et à `PGID` celle de `id -g`
+(par défaut, `1000` pour les deux). Crée les dossiers avec ce compte, sinon
+Docker les crée au nom de root :
 
 ```bash
-docker compose up -d
-```
-
-Pour mettre à jour :
-
-```bash
-docker compose pull
+mkdir -p data/downloads data/movies data/tv
 ```
 
 ```bash
-docker compose up -d
+docker compose up -d --wait --wait-timeout 90
 ```
 
-Tout l'état est dans `/config` : c'est le seul dossier à sauvegarder.
+Pour mettre à jour Conveyarr seul :
+
+```bash
+docker compose pull conveyarr
+```
+
+```bash
+docker compose up -d --no-deps --wait --wait-timeout 90 conveyarr
+```
+
+Compose attend que l'interface réponde sur `/health`. Cette sonde ne vérifie
+ni aria2 ni Debrid-Link. En cas d'échec, consulte `docker compose ps` et
+`docker compose logs conveyarr`.
 
 Ouvre ensuite http://adresse-du-serveur:8585 :
 
@@ -62,7 +76,9 @@ Ouvre ensuite http://adresse-du-serveur:8585 :
 2. Dans les réglages, colle ta
    [clé API Debrid-Link](https://debrid-link.com/webapp/apikey).
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
-   Clique sur « Connecter » pour chacun.
+   Sur le réseau Compose, indique par exemple `http://radarr:7878` pour Radarr
+   et `http://conveyarr:8585` pour l'adresse de Conveyarr vue par tes applications.
+   Clique sur « Connecter » pour chacune.
 
 ### Le point important : le dossier partagé
 
@@ -77,10 +93,25 @@ téléchargements et la médiathèque à l'intérieur :
 └── tv          ← Sonarr
 ```
 
-L'import est alors un simple déplacement, donc instantané. Donne aussi le même
-`PUID` et le même `PGID` à tous les conteneurs.
+Pour déplacer les données sur l'hôte, change la partie à gauche de `:` dans
+`volumes` (par exemple `/srv/medias:/data`). Sauvegarde `./config/conveyarr`,
+qui contient la base et les réglages. Si tu changes les chemins internes,
+adapte aussi les montages, les chemins partagés et tes sauvegardes.
+
+Utilise les mêmes `PUID` et `PGID` pour les trois services. Si tu les changes,
+arrête les services et donne au nouveau compte les droits d'écriture sur les
+téléchargements, fichiers en cours compris
+(`sudo chown -R 1140:1141 ./data/downloads` pour le compte `1140:1141`).
+Vérifie aussi les droits sur les médiathèques. Avec `user:` ou `--user`, prépare
+toi-même les droits sur `/config` et `/data/downloads` avant le démarrage.
 
 ## Variables d'environnement
+
+L'exemple lit `PUID`, `PGID`, `UMASK`, `TZ` (Europe/Paris) et `CONVEYARR_PORT`
+dans ton shell ou dans `.env`. Le port choisi s'applique à l'hôte et au
+conteneur. Ajoute les autres variables à `environment` du service `conveyarr`.
+Pour une seconde installation, utilise un autre nom de projet (`docker compose -p`),
+des dossiers distincts et d'autres ports hôtes pour chaque service.
 
 | Variable | Par défaut (Docker) | Rôle |
 | --- | --- | --- |
@@ -125,8 +156,12 @@ Les tests lancent un vrai `aria2c` et un faux Debrid-Link
 npm run dev
 ```
 
-Pour publier une version, crée-la dans la page Releases de GitHub avec un tag
-comme `v1.2.3`, ou pousse ce tag : GitHub lance les tests, puis publie l'image.
+Pour publier une version, crée-la dans la page Releases de GitHub avec un nouveau
+tag comme `v1.2.3` ou `v1.2.3-rc.1`, ou pousse ce tag : GitHub lance les tests,
+puis publie l'image. `latest`, `1` et `1.2` suivent la version stable la plus haute
+de leur série, les préversions ne gardent que leur tag complet. En cas d'échec,
+relance les tâches dans **Actions → Publication** : créer une version sur un tag
+qui existe déjà ne relance rien.
 
 | Dossier | Contenu |
 | --- | --- |
