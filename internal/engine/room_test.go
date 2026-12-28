@@ -1,8 +1,12 @@
 package engine_test
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,12 +64,34 @@ func TestNoRoomWithoutTheSetting(t *testing.T) {
 }
 
 func TestAlertAtTheEndOfASharing(t *testing.T) {
-	r := newRig(t, func(s *engine.Settings) { onTorBox(s); crowded(s) })
+	var mu sync.Mutex
+	sent := map[string][]string{}
+	service := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		var m engine.Message
+		json.NewDecoder(req.Body).Decode(&m)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, name := range append(m.Names, m.Title) {
+			name, _, _ = strings.Cut(name, " (ratio")
+			sent[name] = append(sent[name], m.Kind)
+		}
+	}))
+	defer service.Close()
+	r := newRig(t, func(s *engine.Settings) {
+		onTorBox(s)
+		crowded(s)
+		s.AlertTo, s.AlertURL, s.AlertSend, s.AlertNames = "webhook", service.URL+"/hook", engine.AlertKinds(), true
+	})
 	r.fake.Ratio = 2
 	hash := r.finish("SLOW.shared.mkv")
 	r.finish("Quick.mkv")
 	r.ok(r.eng.SetPlan(t.Context(), on(r.shared("SLOW.shared.mkv")), engine.Plan{Mode: engine.PlanRatio, Ratio: 1.5}))
 	r.until("alert", 20*time.Second, r.alert(engine.AlertShared, "SLOW.shared.mkv (ratio 2,00)"))
+	r.until("messages", 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Equal(sent["SLOW.shared.mkv"], []string{"added", "finished", "shared"}) && slices.Equal(sent["Quick.mkv"], []string{"added", "finished"})
+	})
 	if !r.left("SLOW.shared.mkv")() || hash == "" {
 		t.Error("the torrent is still there")
 	}

@@ -231,7 +231,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			}
 			left := e.missingSpace(it, f)
 			if left > 0 && free >= 0 && free-pending-diskReserve < left {
-				it.notice = "espace disque insuffisant"
+				e.diskFull(it)
 				f.next = now.Add(30 * time.Second)
 				continue
 			}
@@ -458,10 +458,15 @@ func (e *Engine) refreshFile(it *Item, f *File, remote debrid.File) {
 	f.sizeRetried = true
 }
 
+func (e *Engine) diskFull(it *Item) {
+	it.notice = "espace disque insuffisant"
+	e.tellOnce("disk", 20*time.Hour, AlertProblem, "Plus assez d’espace disque sur ton serveur, les téléchargements attendent")
+}
+
 // fileFailed schedules a new attempt with a fresh link.
 func (e *Engine) fileFailed(it *Item, f *File, code, msg string) {
 	if code == "9" { // disk full
-		it.notice = "espace disque insuffisant"
+		e.diskFull(it)
 		f.next = time.Now().Add(time.Minute)
 		return
 	}
@@ -518,6 +523,7 @@ func (e *Engine) finalize(it *Item) {
 	e.countFinished(it)
 	total, _ := it.size()
 	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
+	e.tellStep(AlertFinished, it)
 	kick(e.kickArr)
 	e.mu.Unlock()
 

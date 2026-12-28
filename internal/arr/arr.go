@@ -583,6 +583,77 @@ func (i Instance) Blocklist(ctx context.Context, queueID int) error {
 	return i.do(ctx, "DELETE", "/queue/"+strconv.Itoa(queueID), q, nil, nil)
 }
 
+// Media is the film or the series of a release. Everything may be empty.
+type Media struct {
+	Title   string
+	Episode string // or the season
+	Quality string
+	Poster  string // on a public site
+	Link    string
+}
+
+// Media reads the name of a release as the application does.
+func (i Instance) Media(ctx context.Context, release string) (Media, error) {
+	type work struct {
+		Title  string
+		Year   int
+		TmdbID int
+		Images []struct{ CoverType, RemoteURL string }
+	}
+	type info struct {
+		Quality struct{ Quality struct{ Name string } }
+	}
+	var r struct {
+		Movie, Series *work
+		Episodes      []struct {
+			SeasonNumber, EpisodeNumber int
+			Title                       string
+		}
+		ParsedMovieInfo, ParsedEpisodeInfo info
+	}
+	if err := i.do(ctx, "GET", "/parse", url.Values{"title": {release}}, nil, &r); err != nil {
+		return Media{}, err
+	}
+	m := Media{Quality: r.ParsedMovieInfo.Quality.Quality.Name + r.ParsedEpisodeInfo.Quality.Quality.Name}
+	if m.Quality == "Unknown" {
+		m.Quality = ""
+	}
+	w, page := r.Movie, "movie"
+	if w == nil {
+		w, page = r.Series, "tv"
+	}
+	if w == nil {
+		return m, nil
+	}
+	m.Title = w.Title
+	if r.Movie != nil && w.Year > 0 {
+		m.Title = fmt.Sprintf("%s (%d)", w.Title, w.Year)
+	}
+	if w.TmdbID > 0 {
+		m.Link = fmt.Sprintf("https://www.themoviedb.org/%s/%d", page, w.TmdbID)
+	}
+	for _, img := range w.Images {
+		if u, err := url.Parse(img.RemoteURL); img.CoverType == "poster" && err == nil && u.Hostname() != "" && strings.HasPrefix(u.Scheme, "http") {
+			// The original weighs several megabytes.
+			m.Poster = strings.Replace(img.RemoteURL, "image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w500/", 1)
+			break
+		}
+	}
+	if n := len(r.Episodes); n == 1 {
+		e := r.Episodes[0]
+		m.Episode = fmt.Sprintf("S%02dE%02d", e.SeasonNumber, e.EpisodeNumber)
+		if e.Title != "" {
+			m.Episode += ", " + e.Title
+		}
+	} else if n > 1 {
+		m.Episode = fmt.Sprintf("%d épisodes", n)
+		if s := r.Episodes[0].SeasonNumber; s == r.Episodes[n-1].SeasonNumber {
+			m.Episode = fmt.Sprintf("Saison %d, %s", s, m.Episode)
+		}
+	}
+	return m, nil
+}
+
 // Release is a Prowlarr search result.
 type Release struct {
 	GUID        string    `json:"guid"`

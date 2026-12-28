@@ -20,6 +20,7 @@ type seedbox struct {
 	rejected map[string]rejection
 	quota    rejection
 	err      string // for the interface
+	refused  bool   // the service does not accept the key or the account
 
 	activity, list poll
 	nextRemoval    time.Time // after a failed deletion
@@ -40,14 +41,19 @@ func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 
 // note remembers the last API error for the interface.
 func (b *seedbox) note(err error) {
-	switch code := debrid.Code(err); {
+	code := debrid.Code(err)
+	if b.refused = code == "badToken" || code == "access_denied" || code == "unverifiedEmail"; b.refused {
+		b.err = err.Error()
+		return
+	}
+	switch {
 	case err == nil:
 		b.err = ""
 		if b.full() {
 			b.err = b.quota.Message
 		}
-	case code == "" || code == "badToken" || code == "access_denied" || code == "floodDetected" ||
-		code == "unverifiedEmail" || code == "internalError" || code == "maxTorrent" || code == "maxData" || code == "maxTransfer":
+	case code == "" || code == "floodDetected" || code == "internalError" ||
+		code == "maxTorrent" || code == "maxData" || code == "maxTransfer":
 		b.err = err.Error()
 	}
 }

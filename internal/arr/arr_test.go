@@ -401,3 +401,28 @@ func TestOwnClient(t *testing.T) {
 		}
 	}
 }
+
+func TestMedia(t *testing.T) {
+	for reply, want := range map[string]Media{
+		`{"parsedMovieInfo":{"quality":{"quality":{"name":"WEBDL-1080p"}}},"movie":{"title":"Dune","year":2021,"tmdbId":1,"images":[{"coverType":"fanart","remoteUrl":"https://a/f.jpg"},{"coverType":"poster","url":"/MediaCover/1/poster.jpg","remoteUrl":"https://image.tmdb.org/t/p/original/p.jpg"}]}}`: {
+			Title: "Dune (2021)", Quality: "WEBDL-1080p", Poster: "https://image.tmdb.org/t/p/w500/p.jpg", Link: "https://www.themoviedb.org/movie/1"},
+		`{"series":{"title":"Dark","year":2017,"images":[{"coverType":"poster","remoteUrl":"/local.jpg"}]},"episodes":[{"seasonNumber":1,"episodeNumber":3,"title":"Past"}]}`: {
+			Title: "Dark", Episode: "S01E03, Past"},
+		`{"series":{"title":"Dark","tmdbId":2},"episodes":[{"seasonNumber":2,"episodeNumber":1},{"seasonNumber":2,"episodeNumber":2}]}`: {
+			Title: "Dark", Episode: "Saison 2, 2 épisodes", Link: "https://www.themoviedb.org/tv/2"},
+		`{"series":{"title":"Dark"},"episodes":[{"seasonNumber":1,"episodeNumber":1},{"seasonNumber":2,"episodeNumber":2}]}`: {
+			Title: "Dark", Episode: "2 épisodes"},
+		`{"title":"nothing","parsedMovieInfo":{"quality":{"quality":{"name":"Unknown"}}}}`: {},
+	} {
+		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/parse": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("title") != "A & B" {
+				t.Error("unexpected", r.URL)
+			}
+			fmt.Fprint(w, reply)
+		}})
+		got, err := i.Media(t.Context(), "A & B")
+		if err != nil || got != want {
+			t.Errorf("%+v instead of %+v, %v", got, want, err)
+		}
+	}
+}

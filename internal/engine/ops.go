@@ -20,6 +20,8 @@ import (
 type Record struct {
 	Name           string `json:"name"`
 	Category       string `json:"category"`
+	Provider       string `json:"provider,omitempty"`
+	App            string `json:"app,omitempty"`
 	Size           int64  `json:"size"`
 	Result         string `json:"result"` // imported, removed, failed, unverified
 	Error          string `json:"error,omitempty"`
@@ -377,6 +379,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	}
 	inst, tracked := it.importer(set)
 	rec := record(it, tracked)
+	rec.Provider, rec.App = e.origin(it)
 	e.mu.Unlock()
 
 	var err error
@@ -549,10 +552,12 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 	queue, err := inst.Queue(ctx)
 	e.mu.Lock()
 	if err != nil {
-		if !e.arrDown[inst.ID] {
+		if since, down := e.arrDown[inst.ID]; !down {
 			slog.Warn("file inaccessible, les imports attendent", "app", inst.Name, "err", err)
+			e.arrDown[inst.ID] = time.Now()
+		} else if time.Since(since) > 5*time.Minute { // it may only restart
+			e.tellOnce("down:"+inst.ID, 20*time.Hour, AlertProblem, inst.Name+" ne répond plus, les imports attendent")
 		}
-		e.arrDown[inst.ID] = true
 		current := e.Config.Get()
 		for _, j := range jobs {
 			if e.current(j, inst, current) {
@@ -562,7 +567,7 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 		e.mu.Unlock()
 		return
 	}
-	if e.arrDown[inst.ID] {
+	if _, down := e.arrDown[inst.ID]; down {
 		delete(e.arrDown, inst.ID)
 		slog.Info("application de nouveau joignable", "app", inst.Name)
 	}
@@ -642,6 +647,7 @@ func (e *Engine) updateImport(inst arr.Instance, j arrJob, q arr.QueueItem, impo
 		it.Imported, it.arrState = true, "imported"
 		e.releaseRemote(it, set)
 		slog.Info("importé", "nom", it.Name, "app", inst.Name)
+		e.tellStep(AlertImported, it)
 	} else if it.lost && q.State != "importing" && q.State != "importBlocked" {
 		if it.lost = !it.present(); it.lost {
 			e.filesLost(it)

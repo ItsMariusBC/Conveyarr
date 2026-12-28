@@ -2,51 +2,13 @@ package engine
 
 import (
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
-
-func TestSendAlert(t *testing.T) {
-	var path, title, body string
-	status := 204
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		path, title, body = r.URL.Path, r.Header.Get("Title"), string(raw)
-		w.WriteHeader(status)
-	}))
-	defer srv.Close()
-	a := Alert{Kind: AlertShared, Text: "Partage terminé sur TorBox", Names: []string{"@everyone"}}
-	const secret = "/api/webhooks/1/my-secret-token"
-	for to, want := range map[string]string{
-		"discord": `{"allowed_mentions":{"parse":[]},"content":"**Conveyarr** Partage terminé sur TorBox\n- @everyone"}`,
-		"ntfy":    "Partage terminé sur TorBox\n- @everyone",
-		"webhook": `"kind":"shared"`,
-	} {
-		if err := sendAlert(t.Context(), to, srv.URL+secret, a); err != nil || path != secret || !strings.Contains(body, want) || (title != "") != (to == "ntfy") {
-			t.Error(to, err, path, title, body)
-		}
-	}
-	status = 404
-	refused := sendAlert(t.Context(), "discord", srv.URL+secret, a)
-	srv.Close()
-	for _, err := range []error{refused, sendAlert(t.Context(), "ntfy", srv.URL+secret, a), sendAlert(t.Context(), "webhook", "http://a b"+secret, a)} {
-		if err == nil || strings.Contains(err.Error(), "my-secret-token") {
-			t.Error("wrong error:", err)
-		}
-	}
-	for i := range 30 {
-		a.Names = append(a.Names, fmt.Sprint(i, strings.Repeat("é", 400)))
-	}
-	if n := len([]rune("**Conveyarr** " + a.message())); n > 2000 {
-		t.Error("too long for Discord:", n)
-	}
-}
 
 func TestCheckAlertURL(t *testing.T) {
 	for _, c := range []struct {

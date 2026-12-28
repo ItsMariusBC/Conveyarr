@@ -42,8 +42,8 @@ type Engine struct {
 	items      map[string]*Item
 	deleting   map[string]bool
 	categories map[string]string
-	removals   []removal       // remote torrents left to delete
-	arrDown    map[string]bool // only used by arrTick
+	removals   []removal            // remote torrents left to delete
+	arrDown    map[string]time.Time // since when, only used by arrTick
 
 	alerts      alertBook
 	meter       meter
@@ -92,7 +92,7 @@ var ErrNotFound = errors.New("torrent inconnu")
 func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Client, root string) (*Engine, error) {
 	e := &Engine{
 		Config: cfg, services: services, Aria: aria, db: db, root: root,
-		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, arrDown: map[string]bool{},
+		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, arrDown: map[string]time.Time{},
 		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickLocal: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
 	}
 	if err := e.openAccounts(); err != nil {
@@ -327,6 +327,7 @@ func (e *Engine) save(it *Item) error {
 			it.AppID = inst.ID
 		}
 	}
+	e.countFailed(it)
 	err := e.db.PutItem(it.Hash, it)
 	if err != nil {
 		slog.Error("sauvegarde impossible", "nom", it.Name, "err", err)
@@ -743,6 +744,9 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		it.confirming = nil // /add can return preliminary metadata
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur "+dl.Name(), "nom", it.Name, "en cache", it.Cached)
+		if it.Resubmits == 0 {
+			e.tellStep(AlertAdded, it)
+		}
 		if e.save(it) == nil {
 			e.removals = slices.DeleteFunc(e.removals, func(r removal) bool { return r.Account == account && r.ID == t.ID })
 			e.saveRemovals()
