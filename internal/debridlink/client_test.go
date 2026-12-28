@@ -82,7 +82,8 @@ func TestFilesFollowTheActivityOrder(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"files":`+files+`}`), &tor); err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range tor.Files() {
+		fs, _ := tor.Files()
+		for _, f := range fs {
 			out = append(out, f.Path)
 		}
 		return out

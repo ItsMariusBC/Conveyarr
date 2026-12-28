@@ -970,3 +970,58 @@ func TestRemoteFileRechecked(t *testing.T) {
 		t.Fatal("did not resume", it.Phase, f)
 	}
 }
+
+func TestAmbiguousFileOrder(t *testing.T) {
+	for _, index := range []string{"", `"i":1,`, `"i":2,`} {
+		e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/seedbox/activity" {
+				fmt.Fprint(w, `{"success":true,"value":{"s":{"status":4,"downloadPercent":51,"files":[100,2]}}}`)
+				return
+			}
+			fmt.Fprint(w, `{"success":true,"value":[{"id":"s","totalSize":2,"status":4,"files":[
+				{"id":"a","i":1,"name":"A","size":1,"downloadPercent":2,"downloadUrl":"a"},
+				{"id":"b","i":0,"name":"B","size":1,"downloadPercent":100,"downloadUrl":"b"}]}]}`)
+		})
+		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+		e.items[it.Hash] = it
+		var tor debridlink.Torrent
+		body := fmt.Appendf(nil, `{"id":"s","status":4,"totalSize":2,"files":[
+			{"id":"a",%s"name":"A","size":1,"downloadUrl":"a"},{"id":"b","i":1,"name":"B","size":1,"downloadUrl":"b"}]}`, index)
+		if err := json.Unmarshal(body, &tor); err != nil {
+			t.Fatal(err)
+		}
+		e.applyTorrent(it, tor, Settings{})
+		e.remoteTick()
+		if starts := e.nextFiles(2, 0); len(starts) != 1 || starts[0].f.ID != "b" {
+			t.Errorf("index %q: wrong episode", index)
+		}
+	}
+}
+
+func TestRemoteProblemClears(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","status":4,"totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1,"downloadPercent":30}]}]}`)
+	})
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	e.items[it.Hash] = it
+	var tor debridlink.Torrent
+	if err := json.Unmarshal([]byte(`{"id":"s","status":4,"error":5,"errorString":"tracker indisponible","totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1}]}`), &tor); err != nil {
+		t.Fatal(err)
+	}
+	e.applyTorrent(it, tor, Settings{})
+	if !strings.Contains(it.notice, "tracker indisponible") || !it.observedAt.IsZero() {
+		t.Error("provider error not reported", it.notice)
+	}
+	e.remoteTick()
+	if it.notice != "" || it.maint || it.Files[0].Percent != 30 {
+		t.Error("provider error not cleared", it)
+	}
+	e.applyProgress(it, debridlink.StatusPaused, 30, 0, 0)
+	if !strings.Contains(it.notice, "pause") || !it.observedAt.IsZero() {
+		t.Error("remote pause not reported", it.notice)
+	}
+	e.applyProgress(it, debridlink.StatusDownloading, 30, 0, 0)
+	if it.notice != "" {
+		t.Error("stale pause", it.notice)
+	}
+}

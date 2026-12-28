@@ -141,7 +141,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 	}
 	set := cfg.Get()
 	err := db.EachItem(func(hash string, raw []byte) error {
-		it := &Item{}
+		it := &Item{unordered: true} // verify the stored order before using /activity
 		if err := json.Unmarshal(raw, it); err != nil {
 			slog.Error("transfert illisible, ignoré", "empreinte", hash, "err", err)
 			return nil
@@ -792,11 +792,22 @@ func (e *Engine) noteDebrid(err error) {
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 	it.RemoteID = t.ID
-	it.maint = t.SrvMaint || t.ErrorCode != 0
+	switch {
+	case t.ErrorString != "":
+		it.notice = "Debrid-Link : " + t.ErrorString
+	case t.ErrorCode != 0:
+		it.notice = fmt.Sprintf("Erreur %d sur Debrid-Link", t.ErrorCode)
+	case t.SrvMaint:
+		it.notice = "Maintenance sur Debrid-Link"
+	case it.maint:
+		it.notice = ""
+	}
+	it.maint = t.SrvMaint || t.ErrorCode != 0 || t.ErrorString != ""
 	if t.TotalSize > 0 {
 		it.TotalSize = t.TotalSize
 	}
-	fs := t.Files()
+	fs, ordered := t.Files()
+	it.unordered = !ordered
 	if len(fs) == 0 || t.IsZip {
 		it.Incomplete, it.confirming = true, false
 	} else {
@@ -860,6 +871,12 @@ func (e *Engine) applyProgress(it *Item, status int, percent float64, speed int6
 	}
 	if it.Phase != Remote {
 		return
+	}
+	const pause = "Torrent en pause sur Debrid-Link"
+	if !it.maint && status == debridlink.StatusPaused {
+		it.notice = pause
+	} else if it.notice == pause {
+		it.notice = ""
 	}
 	now := time.Now()
 	progress := percent > it.RemotePercent || speed > 0
@@ -957,7 +974,7 @@ func (e *Engine) remoteTick() {
 			default:
 				it.notice = "Debrid-Link ne donne pas encore le lien de téléchargement"
 			}
-		} else if it.noURLSince = (time.Time{}); it.Phase == Remote && (len(it.Files) == 0 || it.Incomplete) {
+		} else if it.noURLSince = (time.Time{}); it.Phase == Remote && (len(it.Files) == 0 || it.Incomplete || it.unordered || it.maint || remoteComplete(it.remoteStatus, it.RemotePercent)) {
 			details = append(details, it.RemoteID)
 		} else if it.Phase == Remote {
 			active = append(active, it.RemoteID)
@@ -1025,11 +1042,11 @@ func (e *Engine) remoteTick() {
 						f.Percent = a.Files[i]
 					}
 				} else {
-					details = append(details, id)
+					it.Incomplete = true
 				}
 				before, done := it.Phase, it.RemoteDoneAt
 				e.applyProgress(it, a.Status, a.Percent, a.Speed, a.Peers)
-				if it.needsURL() && !slices.Contains(details, id) {
+				if it.needsURL() || it.Incomplete || it.Phase == Remote && remoteComplete(a.Status, a.Percent) {
 					details = append(details, id)
 				}
 				if it.Phase != before || it.RemoteDoneAt != done {

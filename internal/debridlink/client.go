@@ -310,8 +310,8 @@ type Torrent struct {
 	Nodes       []node  `json:"files"`
 }
 
-// Files flattens the tree, ordered by the index that /seedbox/activity uses.
-func (t Torrent) Files() []File {
+// Files flattens the tree and reports whether /activity uses this order.
+func (t Torrent) Files() ([]File, bool) {
 	var out []File
 	var index []int
 	var walk func(ns []node, prefix string)
@@ -325,7 +325,7 @@ func (t Torrent) Files() []File {
 				walk(n.Files, p)
 				continue
 			}
-			i := len(out)
+			i := -1
 			if n.Index != nil {
 				i = *n.Index
 			}
@@ -338,11 +338,11 @@ func (t Torrent) Files() []File {
 	seen := make([]bool, len(out))
 	for k, i := range index {
 		if i < 0 || i >= len(out) || seen[i] {
-			return out
+			return out, false
 		}
 		sorted[i], seen[i] = out[k], true
 	}
-	return sorted
+	return sorted, true
 }
 
 // AddURL adds a magnet, or a bare hash. A bare hash is only accepted when the
