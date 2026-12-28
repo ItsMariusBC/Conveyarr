@@ -353,7 +353,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
-	dl := s.Engine.Debrid
+	dl := s.Engine.DebridClient()
 	candidate := debridlink.New(dl.Base, func() string { return key })
 	candidate.HTTP = dl.HTTP
 	info, err := readAccount(r.Context(), candidate)
@@ -365,17 +365,11 @@ func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
 		fail(w, code, "clé non enregistrée. "+err.Error())
 		return
 	}
-	s.accountMu.Lock()
-	err = s.Engine.Config.Update(func(set *engine.Settings) error {
-		set.DebridKey = key
-		return nil
-	})
-	if err == nil {
+	if err = s.Engine.SetDebridKey(r.Context(), key, info.identity); err == nil {
+		s.accountMu.Lock()
 		s.account, s.accAt = &info, time.Now()
-		dl.ResetBlocks()
-		s.Engine.RetryAll()
+		s.accountMu.Unlock()
 	}
-	s.accountMu.Unlock()
 	s.reply(w, err, map[string]any{"ok": true, "account": info})
 }
 

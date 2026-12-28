@@ -173,16 +173,22 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
   Relance la recherche après une heure ou si un résultat a expiré.
+- **Nettoyage de la seedbox** : Conveyarr ne retire que les torrents qu’il a
+  ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
 - **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
-  reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
-  durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
-  `.torrent` marqués privés. Conveyarr essaie donc le fichier avant le magnet
-  quand Prowlarr propose les deux.
+  reste partagé sur Debrid-Link pendant 72 h après la fin du téléchargement.
+  Règle cette durée selon ce que ton tracker impose. Si Radarr ou Sonarr demande
+  une durée plus longue, elle s’applique. Seul un fichier `.torrent` indique que
+  le tracker est privé. Conveyarr essaie donc le fichier avant le magnet quand
+  Prowlarr propose les deux.
+- **Changement de compte Debrid-Link** : les transferts repartent avec les
+  fichiers déjà rapatriés, et les torrents de l’ancien compte y restent. Une
+  nouvelle clé du même compte ne change rien à la file.
 - **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
   Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
 - **Torrent refusé dès l’ajout** par Debrid-Link : il n’est pas mis en liste
-  noire, mais les ajouts automatiques l’ignorent pendant 1 h ou 24 h selon la
-  raison. Un ajout à la main redemande toujours.
+  noire, mais Radarr et Sonarr ne peuvent pas le redemander pendant 1 h ou 24 h
+  selon la raison. Un ajout depuis Conveyarr redemande toujours.
 - **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.

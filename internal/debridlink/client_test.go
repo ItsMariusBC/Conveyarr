@@ -161,13 +161,150 @@ func TestRequests(t *testing.T) {
 	if tor, err := c.AddFile(ctx, "é.torrent", []byte("d4:infoe")); err != nil || tor.ID != "new" {
 		t.Errorf("add: %v, %v", tor, err)
 	}
-	if err := c.Remove(ctx, "a", "b"); err != nil {
+	if _, err := c.Remove(ctx, "a", "b"); err != nil {
 		t.Error(err)
 	}
-	if err := c.Remove(ctx); err != nil {
+	if _, err := c.Remove(ctx); err != nil {
 		t.Error("nothing to remove is not an error:", err)
 	}
 	if m, err := c.Activity(ctx, []string{"a"}); err != nil || len(m) != 0 {
 		t.Errorf("activity: %v, %v", m, err)
+	}
+}
+
+func TestInvalidSuccess(t *testing.T) {
+	for _, value := range []string{"null", "{}", `{"id":" "}`, `{"id":"a,b"}`, `{"id":"a"}`} {
+		c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+			if value == `{"id":"a"}` {
+				w.WriteHeader(503)
+			}
+			fmt.Fprintf(w, `{"success":true,"value":%s}`, value)
+		})
+		if _, err := c.AddURL(t.Context(), "test"); err == nil {
+			t.Errorf("accepted %s", value)
+		}
+	}
+	for _, value := range []string{"null", "[{}]", `{"a":null}`, `{"a":{}}`} {
+		c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"success":true,"value":%s}`, value)
+		})
+		if _, err := c.Activity(t.Context(), []string{"a"}); err == nil {
+			t.Errorf("accepted activity %s", value)
+		}
+	}
+}
+
+func TestPagination(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		id, next := "a", 3
+		if r.URL.Query().Get("page") == "3" {
+			id, next = "b", -1
+		}
+		value := fmt.Sprintf(`[{"id":%q}]`, id)
+		if r.URL.Path == "/seedbox/activity" {
+			value = fmt.Sprintf(`{%q:{"status":4,"downloadPercent":30}}`, id)
+		}
+		fmt.Fprintf(w, `{"success":true,"value":%s,"pagination":{"next":%d}}`, value, next)
+	})
+	ids := []string{"a", "b"}
+	if got, err := c.Seedbox(t.Context()); err != nil || len(got) != 2 {
+		t.Error(got, err)
+	}
+	if got, err := c.List(t.Context(), ids); err != nil || len(got) != 2 {
+		t.Error(got, err)
+	}
+	if got, err := c.Activity(t.Context(), ids); err != nil || len(got) != 2 {
+		t.Error(got, err)
+	}
+	loop := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"success":true,"value":[],"pagination":{"next":0}}`)
+	})
+	if _, err := loop.Seedbox(t.Context()); err == nil {
+		t.Error("accepted a loop")
+	}
+}
+
+func TestRequestSize(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		if len(r.RequestURI) > 8000 {
+			t.Errorf("URL too long (%d)", len(r.RequestURI))
+		}
+		if len(r.RequestURI) > 2000 {
+			w.WriteHeader(414)
+			return
+		}
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		if r.Method == "DELETE" {
+			ids = strings.Split(strings.Split(r.URL.Path, "/")[2], ",")
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "value": ids})
+			return
+		}
+		rows := []Torrent{}
+		act := map[string]Activity{}
+		for _, id := range ids {
+			rows = append(rows, Torrent{ID: id})
+			act[id] = Activity{Status: 4}
+		}
+		if r.URL.Path == "/seedbox/activity" {
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "value": act})
+		} else {
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "value": rows})
+		}
+	})
+	ids := make([]string, MaxIDs+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%019d", i)
+	}
+	if got, err := c.List(t.Context(), ids); err != nil || len(got) != len(ids) {
+		t.Error("list", len(got), err)
+	}
+	if got, err := c.Activity(t.Context(), ids); err != nil || len(got) != len(ids) {
+		t.Error("activity", len(got), err)
+	}
+	if _, err := c.Remove(t.Context(), ids...); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPartialRemoval(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"success":true,"value":["a"]}`)
+	})
+	if got, err := c.Remove(t.Context(), "a", "b"); err != nil || strings.Join(got, ",") != "a" {
+		t.Fatal("an unconfirmed deletion was acknowledged")
+	}
+}
+
+func TestRetryAfterWithoutEnvelope(t *testing.T) {
+	for _, header := range []string{"120", time.Now().UTC().Add(2 * time.Minute).Format(http.TimeFormat)} {
+		calls := 0
+		c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Retry-After", header)
+			http.Error(w, "too many requests", 429)
+		})
+		for range 2 {
+			_, err := c.AddURL(t.Context(), "test")
+			var de *Error
+			if !errors.As(err, &de) || de.Code != "floodDetected" || time.Until(de.RetryAt) < 115*time.Second || time.Until(de.RetryAt) > 121*time.Second {
+				t.Errorf("%v", err)
+			}
+		}
+		if calls != 1 {
+			t.Error("ignored Retry-After", calls)
+		}
+	}
+}
+
+func TestSmallerInventoryPages(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("perPage") == "500" {
+			w.WriteHeader(413)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"s"}],"pagination":{"next":-1}}`)
+	})
+	if got, err := c.Seedbox(t.Context()); err != nil || len(got) != 1 {
+		t.Error(got, err)
 	}
 }

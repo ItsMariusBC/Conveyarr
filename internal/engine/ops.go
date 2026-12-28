@@ -112,7 +112,7 @@ func (e *Engine) Retry(hash string) error {
 
 func retry(it *Item) {
 	it.noURLSince = time.Time{}
-	it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
+	it.nextTry, it.attempts, it.Resubmits, it.missing = time.Time{}, 0, 0, 0
 	for _, f := range it.Files {
 		f.retries, f.next, f.sizeRetried = 0, time.Time{}, false
 	}
@@ -162,16 +162,11 @@ func (e *Engine) RetryAll() {
 
 // SetPriority moves an item to the top or the bottom of the queue.
 func (e *Engine) SetPriority(hash string, top bool) error {
-	var lo, hi int64
-	for i, v := range e.List() {
-		if i == 0 || v.Priority < lo {
-			lo = v.Priority
-		}
-		if i == 0 || v.Priority > hi {
-			hi = v.Priority
-		}
-	}
 	return e.change(hash, func(it *Item) {
+		lo, hi := it.Priority, it.Priority
+		for _, v := range e.items {
+			lo, hi = min(lo, v.Priority), max(hi, v.Priority)
+		}
 		if top {
 			it.Priority = lo - 1
 		} else {
@@ -339,6 +334,12 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 		e.mu.Unlock()
 		return ErrNotFound
 	}
+	if it.Private || it.SeedMinutes > 0 {
+		if err := e.db.PutMeta("sharing:"+hash, sharing{it.Private, it.SeedMinutes}); err != nil {
+			e.mu.Unlock()
+			return err
+		}
+	}
 	if it.Removing == nil || *it.Removing != deleteFiles {
 		previous := it.Removing
 		it.Removing = &deleteFiles
@@ -378,10 +379,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	if !reporting {
 		delete(e.deleting, hash)
 	}
-	queue := e.removals
-	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID }) {
-		queue = append(queue, r)
-	}
+	queue := withRemoval(e.removals, removalFor(it, e.Config.Get()))
 	var seq uint64
 	if err == nil {
 		seq, err = e.db.FinishRemoval(hash, queue, rec)

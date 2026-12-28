@@ -115,19 +115,22 @@ func TestPrivateTorrentKeepsSeeding(t *testing.T) {
 	r.until("both done", 15*time.Second, func() bool { return r.phase(private, engine.Done)() && r.phase(public, engine.Done)() })
 	r.eng.Delete(private, true)
 	r.eng.Delete(public, true)
-	r.until("public removal", 10*time.Second, func() bool { return !slices.Contains(r.fake.Names(), "Public.mkv") })
+	if !slices.Contains(r.fake.Names(), "Public.mkv") {
+		t.Fatal("an unconfirmed public torrent was removed")
+	}
 	r.stop()
 	r.start(nil) // the delay survives a restart
-	time.Sleep(4 * time.Second)
 	if !slices.Contains(r.fake.Names(), "Private.mkv") {
 		t.Fatal("the private torrent stopped seeding at once")
 	}
-	// Adding it again, without delay this time, cancels the first plan.
+	// Lowering the delay cannot turn an ordinary success into a creation.
 	r.eng.Config.Update(func(s *engine.Settings) error { s.SeedPrivateHours = 0; return nil })
 	r.eng.Add(engine.AddRequest{File: file, Category: "radarr"})
 	r.until("done again", 15*time.Second, r.phase(private, engine.Done))
 	r.eng.Delete(private, true)
-	r.until("private removal", 10*time.Second, func() bool { return len(r.fake.Names()) == 0 })
+	if !slices.Contains(r.fake.Names(), "Private.mkv") {
+		t.Fatal("an unconfirmed private torrent was removed")
+	}
 }
 
 func TestRefusalIsRemembered(t *testing.T) {
@@ -201,7 +204,9 @@ func TestOldDatabase(t *testing.T) {
 	db.PutMeta("removals", []string{id}) // the format of the first version
 	db.Close()
 	r.start(nil)
-	r.until("removal planned by the old version", 10*time.Second, func() bool { return len(r.fake.Names()) == 0 })
+	if len(r.fake.Names()) != 1 || len(r.eng.List()) != 0 {
+		t.Fatal("legacy removal without account or provenance")
+	}
 }
 
 func TestSameNameTwice(t *testing.T) {

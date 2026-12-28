@@ -440,6 +440,7 @@ func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest
 }
 
 type accountInfo struct {
+	identity string
 	OK       bool                        `json:"ok"`
 	Error    string                      `json:"error,omitempty"`
 	Type     int                         `json:"type"`
@@ -464,7 +465,7 @@ func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error
 	if err != nil {
 		return accountInfo{Error: err.Error()}, err
 	}
-	info := accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+	info := accountInfo{identity: a.Identity(), OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
 	if info.Limits, err = dl.Limits(ctx); err != nil {
 		// The key may allow account access but not the seedbox.
 		if keyRejected(err) {
@@ -488,15 +489,26 @@ func (s *Server) accountStatus() *accountInfo {
 	}
 	if !s.accBusy && time.Since(s.accAt) >= ttl {
 		s.accBusy = true
-		key := s.Engine.Config.Get().DebridKey
+		dl := s.Engine.DebridClient()
 		go func() {
-			info, _ := readAccount(context.Background(), s.Engine.Debrid)
+			info, _ := readAccount(context.Background(), dl)
 			s.accountMu.Lock()
 			defer s.accountMu.Unlock()
 			s.accBusy = false
 			// A key saved meanwhile comes with its own, newer account.
-			if s.Engine.Config.Get().DebridKey == key {
+			if s.Engine.DebridClient() == dl {
 				s.account, s.accAt = &info, time.Now()
+				// Remember an environment key's account before the key expires.
+				if info.OK && s.Engine.Config.Get().DebridAccount == "" {
+					if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+						if set.DebridKey == dl.Key() {
+							set.DebridAccount = info.identity
+						}
+						return nil
+					}); err != nil {
+						slog.Warn("compte Debrid-Link non enregistré", "err", err)
+					}
+				}
 			}
 		}()
 	}

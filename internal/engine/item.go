@@ -20,11 +20,12 @@ const (
 
 // Kinds of failure.
 const (
-	FailRejected = "rejected" // Debrid-Link refuses this torrent for good
-	FailStalled  = "stalled"  // nobody shares it
-	FailNoFiles  = "nofiles"  // only junk inside
-	FailGone     = "gone"     // deleted from the seedbox
-	FailLocal    = "local"    // download or disk problem on this side
+	FailSubmission = "submission" // no evidence against this release
+	FailRejected   = "rejected"   // Debrid-Link refuses this torrent for good
+	FailStalled    = "stalled"    // nobody shares it
+	FailNoFiles    = "nofiles"    // only junk inside
+	FailGone       = "gone"       // deleted from the seedbox
+	FailLocal      = "local"      // download or disk problem on this side
 )
 
 // badRelease reports whether another release could succeed.
@@ -82,13 +83,19 @@ type Item struct {
 	AppID     string    `json:"appId,omitempty"`
 	RetriedAt time.Time `json:"retriedAt,omitzero"`
 
-	RemoteID      string    `json:"remoteId,omitempty"`
-	Owned         bool      `json:"owned,omitempty"`  // Conveyarr added it to the seedbox
-	Cached        bool      `json:"cached,omitempty"` // Debrid-Link already had it
-	RemotePercent float64   `json:"remotePercent"`
-	RemoteDoneAt  time.Time `json:"remoteDoneAt,omitzero"`
-	LocalStartAt  time.Time `json:"localStartAt,omitzero"`
-	DoneAt        time.Time `json:"doneAt,omitzero"`
+	Account       string        `json:"account,omitempty"`
+	Submitting    bool          `json:"submitting,omitempty"`
+	RemoteID      string        `json:"remoteId,omitempty"`
+	Owned         bool          `json:"owned,omitempty"`  // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"` // Debrid-Link already had it
+	RemotePercent float64       `json:"remotePercent"`
+	Idle          time.Duration `json:"idle,omitempty"`
+	Resubmits     int           `json:"resubmits,omitempty"`
+	SeedMinutes   int           `json:"seedMinutes,omitempty"`
+	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
+	RemoteDoneAt  time.Time     `json:"remoteDoneAt,omitzero"`
+	LocalStartAt  time.Time     `json:"localStartAt,omitzero"`
+	DoneAt        time.Time     `json:"doneAt,omitzero"`
 
 	TotalSize int64   `json:"totalSize"`
 	Files     []*File `json:"files,omitempty"`
@@ -117,7 +124,7 @@ type Item struct {
 	maint        bool
 	advancedAt   time.Time // last remote progress
 	missing      int
-	resubmits    int
+	observedAt   time.Time
 	attempts     int       // failed submissions
 	noURLSince   time.Time // finished on Debrid-Link, but without a link
 	nextTry      time.Time
@@ -298,7 +305,7 @@ func (e *Engine) view(it *Item) View {
 	case it.Phase == Remote && v.RemoteSpeed > 0:
 		v.ETA = int64(float64(it.TotalSize) * (1 - it.RemotePercent/100) / float64(it.remoteSpeed))
 	}
-	v.Stalled = it.Phase == Remote && !it.advancedAt.IsZero() && time.Since(it.advancedAt) > 2*time.Minute
+	v.Stalled = it.Phase == Remote && !it.Paused && !it.observedAt.IsZero() && it.Idle > 2*time.Minute
 
 	if it.Phase == Done {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)

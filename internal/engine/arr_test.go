@@ -33,7 +33,7 @@ func arrEngine(t *testing.T, handler http.HandlerFunc) (*Engine, *Item) {
 	e.Config.s.Arrs = []arr.Instance{{ID: "r", Kind: arr.Radarr, Name: "Radarr", URL: app.URL, Category: "movies", ClientID: 42}}
 	e.Config.s.AutoBlocklist, e.Config.s.RemoveRemote = true, true
 	e.Config.s.PublicURL, e.Config.s.ClientUser = "http://box:8585", "conveyarr"
-	it := &Item{Hash: strings.Repeat("a", 40), Name: "Movie", Category: "movies", AddedAt: time.Unix(100, 0), RemoteID: "remote", Owned: true}
+	it := &Item{Hash: strings.Repeat("a", 40), Name: "Movie", Category: "movies", AddedAt: time.Unix(100, 0), Account: "account", RemoteID: "remote", Owned: true}
 	e.items[it.Hash] = it
 	return e, it
 }

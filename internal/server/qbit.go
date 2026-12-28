@@ -547,8 +547,10 @@ func (s *Server) qbitAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Aucun torrent fourni", http.StatusBadRequest)
 		return
 	}
+	minutes, _ := strconv.Atoi(r.FormValue("seedingTimeLimit"))
 	added, err := s.addAll(r, "torrents", engine.AddRequest{
-		Category: r.FormValue("category"), Tags: splitList(r.FormValue("tags")), Automatic: true,
+		SeedMinutes: max(0, minutes),
+		Category:    r.FormValue("category"), Tags: splitList(r.FormValue("tags")), Automatic: true,
 		Paused: qbitBool(r.FormValue("paused")) || qbitBool(r.FormValue("stopped")),
 	})
 	var reject *engine.RejectError
