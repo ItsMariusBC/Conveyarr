@@ -107,7 +107,11 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
   Sonarr l'ignorent pendant 1 h ou 24 h selon la raison. Un ajout à la main
   redemande toujours.
 - **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
-  affichés en haut des transferts.
+  affichés en haut des transferts. Le premier affichage peut attendre la
+  vérification du compte.
+- L’interface vérifie la destination d’un résultat et le transfert à supprimer
+  juste avant l’envoi. Des commandes lancées depuis plusieurs onglets ou
+  applications peuvent encore se croiser.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
   Pour le servir sous `/conveyarr/`, redirige `/conveyarr` vers `/conveyarr/`
   et retire le préfixe avant de transmettre chaque requête à Conveyarr.
