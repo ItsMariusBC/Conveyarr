@@ -136,7 +136,9 @@ func (c *Client) blockedUntil(endpoint string) time.Time {
 
 type envelope struct {
 	Pagination *struct {
-		Next int `json:"next"`
+		Page  *int `json:"page"`
+		Pages int  `json:"pages"`
+		Next  int  `json:"next"`
 	} `json:"pagination"`
 	Success bool            `json:"success"`
 	Value   json.RawMessage `json:"value"`
@@ -410,7 +412,7 @@ func batches(ids []string, send func([]string) error) error {
 	return nil
 }
 
-func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read func(json.RawMessage) (int, error)) error {
+func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read func(int, json.RawMessage) (int, error)) error {
 	perPage := MaxIDs
 	q := url.Values{}
 	if len(ids) > 0 {
@@ -431,39 +433,26 @@ func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read 
 			}
 			return err
 		}
-		n, err := read(env.Value)
+		n, err := read(page, env.Value)
 		if err != nil {
 			return fmt.Errorf("réponse Debrid-Link illisible : %w", err)
 		}
-		if env.Pagination == nil {
+		p := env.Pagination
+		if p == nil {
 			if len(ids) > 0 || n < perPage {
 				return nil
 			}
 			page++
-		} else if next := env.Pagination.Next; next == -1 {
-			return nil
-		} else if next <= page {
+			continue
+		}
+		if p.Page != nil && *p.Page != page || p.Pages > 0 && p.Next == -1 && page+1 != p.Pages || p.Next != -1 && p.Next <= page {
 			return errors.New("pagination Debrid-Link incohérente")
-		} else {
-			page = next
 		}
+		if p.Next == -1 {
+			return nil
+		}
+		page = p.Next
 	}
-}
-
-func (c *Client) list(ctx context.Context, ids []string, keep func(Torrent)) error {
-	return c.pages(ctx, "list", ids, func(raw json.RawMessage) (int, error) {
-		var ts []Torrent
-		if err := json.Unmarshal(raw, &ts); err != nil {
-			return 0, err
-		}
-		for _, t := range ts {
-			if !validID(t.ID) {
-				return 0, errors.New("torrent sans identifiant valide")
-			}
-			keep(t)
-		}
-		return len(ts), nil
-	})
 }
 
 // List returns full details of the given torrents, by ID. Passing explicit IDs
@@ -471,7 +460,19 @@ func (c *Client) list(ctx context.Context, ids []string, keep func(Torrent)) err
 func (c *Client) List(ctx context.Context, ids []string) (map[string]Torrent, error) {
 	out := map[string]Torrent{}
 	err := batches(ids, func(batch []string) error {
-		return c.list(ctx, batch, func(t Torrent) { out[t.ID] = t })
+		return c.pages(ctx, "list", batch, func(_ int, raw json.RawMessage) (int, error) {
+			var ts []Torrent
+			if err := json.Unmarshal(raw, &ts); err != nil {
+				return 0, err
+			}
+			for _, t := range ts {
+				if !validID(t.ID) {
+					return 0, errors.New("torrent sans identifiant valide")
+				}
+				out[t.ID] = t
+			}
+			return len(ts), nil
+		})
 	})
 	return out, err
 }
@@ -479,7 +480,25 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]Torrent, er
 // Seedbox returns the info hash of every torrent of the account, by torrent ID.
 func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
-	err := c.list(ctx, nil, func(t Torrent) { out[t.ID] = strings.ToLower(t.Hash) })
+	err := c.pages(ctx, "list", nil, func(page int, raw json.RawMessage) (int, error) {
+		var rows []struct {
+			ID   string `json:"id"`
+			Hash string `json:"hashString"`
+		}
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return 0, err
+		}
+		if page == 0 {
+			clear(out) // restarted with smaller pages
+		}
+		for _, t := range rows {
+			if _, seen := out[t.ID]; seen || !validID(t.ID) {
+				return 0, errors.New("identifiant absent ou répété dans la liste du compte")
+			}
+			out[t.ID] = strings.ToLower(t.Hash)
+		}
+		return len(rows), nil
+	})
 	return out, err
 }
 
@@ -497,7 +516,7 @@ type Activity struct {
 func (c *Client) Activity(ctx context.Context, ids []string) (map[string]Activity, error) {
 	out := map[string]Activity{}
 	err := batches(ids, func(batch []string) error {
-		return c.pages(ctx, "activity", batch, func(raw json.RawMessage) (int, error) {
+		return c.pages(ctx, "activity", batch, func(_ int, raw json.RawMessage) (int, error) {
 			// Only the empty object may be encoded as an array.
 			if raw[0] == '[' && len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
 				return 0, nil

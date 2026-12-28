@@ -369,7 +369,7 @@ func TestOnlySuccessfulPollsCountAsIdle(t *testing.T) {
 	it.Paused, it.Phase, it.RemoteID = false, Remote, "s"
 	it.Files = []*File{{ID: "f", Path: "film"}}
 	it.advancedAt = time.Now().Add(-65 * time.Minute)
-	poll := func() { e.nextPoll = time.Time{}; e.remoteTick() }
+	poll := func() { e.RetryAll(); e.remoteTick() }
 	for _, body := range []string{reply, `{"success":false,"error":"maxTransfer"}`, `{"success":true,"value":[]}`, `{"success":true,"value":{"s":{"status":4,"downloadPercent":0,"files":[0]}}}`} {
 		reply = body
 		poll()
@@ -1083,5 +1083,122 @@ func TestLostClearsRemoteProgress(t *testing.T) {
 	it.Phase, f.url, f.Percent = Remote, "old", 100
 	if err := e.Retry(it.Hash); err != nil || !it.needsURL() {
 		t.Fatal("retry kept the link", err)
+	}
+}
+
+func TestAddKeepsPollDeadline(t *testing.T) {
+	var calls atomic.Int32
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			fmt.Fprintf(w, `{"success":true,"value":{"id":"s%d","status":4,"totalSize":1,"files":[{"id":"f","i":0,"size":1}]}}`, calls.Load())
+			return
+		}
+		calls.Add(1)
+		w.WriteHeader(503)
+	})
+	e.items["a"] = &Item{Hash: "a", Phase: Remote, RemoteID: "a", Files: []*File{{ID: "f"}}}
+	e.activityPoll.next = time.Now().Add(-time.Second)
+	if _, err := e.Add(AddRequest{Magnet: seedMagnet("b")}); err != nil {
+		t.Fatal(err)
+	}
+	e.remoteTick()
+	if calls.Load() != 1 {
+		t.Fatal("an addition delayed a due poll")
+	}
+	backoff := e.activityPoll.next
+	if _, err := e.Add(AddRequest{Magnet: seedMagnet("c")}); err != nil {
+		t.Fatal(err)
+	}
+	if e.activityPoll.next.Before(backoff) {
+		t.Fatal("an addition shortened the backoff")
+	}
+}
+
+func TestIndependentPolls(t *testing.T) {
+	for _, broken := range []string{"activity", "list"} {
+		t.Run(broken, func(t *testing.T) {
+			e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/seedbox/"+broken {
+					w.WriteHeader(503)
+				} else if r.URL.Path == "/seedbox/list" {
+					fmt.Fprint(w, `{"success":true,"value":[{"id":"b","totalSize":1,"files":[{"id":"g","name":"video","size":1,"downloadPercent":100,"downloadUrl":"url"}]}]}`)
+				} else {
+					fmt.Fprint(w, `{"success":true,"value":{"a":{"status":4,"downloadPercent":25,"files":[25]}}}`)
+				}
+			})
+			a := &Item{Hash: "a", Phase: Remote, RemoteID: "a", AddedAt: time.Now(), Files: []*File{{ID: "f"}}}
+			b := &Item{Hash: "b", Phase: Local, RemoteID: "b", Files: []*File{{ID: "g", Path: "video", Percent: 100}}}
+			e.items["a"], e.items["b"] = a, b
+			e.remoteTick()
+			if broken == "activity" && b.Files[0].url != "url" || broken == "list" && (a.RemotePercent != 25 || time.Until(e.activityPoll.next) > 10*time.Second) {
+				t.Fatal("unrelated poll affected", a.RemotePercent, b.Files[0].url, e.activityPoll.next)
+			}
+		})
+	}
+}
+
+func TestPollKeepsSuccessfulPages(t *testing.T) {
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "0" {
+			fmt.Fprint(w, `{"success":true,"value":{"a":{"status":4,"downloadPercent":23,"files":[23]}},"pagination":{"next":1}}`)
+		} else {
+			w.WriteHeader(503)
+		}
+	})
+	for _, id := range []string{"a", "b"} {
+		e.items[id] = &Item{Hash: id, Phase: Remote, RemoteID: id, Files: []*File{{ID: "f"}}}
+	}
+	e.remoteTick()
+	if e.items["a"].RemotePercent != 23 || e.items["b"].missing != 0 {
+		t.Fatal("lost the first page or counted a failed page as an absence")
+	}
+}
+
+func TestOnlyConfirmedLossResubmits(t *testing.T) {
+	var gone atomic.Bool
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("ids") {
+			fmt.Fprint(w, `{"success":true,"value":[]}`)
+		} else if r.URL.Query().Get("page") == "0" {
+			fmt.Fprint(w, `{"success":true,"value":[],"pagination":{"next":1}}`)
+		} else if gone.Load() {
+			fmt.Fprint(w, `{"success":true,"value":[],"pagination":{"next":-1}}`)
+		} else {
+			fmt.Fprint(w, `{"success":true,"value":[{"id":"s"}],"pagination":{"next":-1}}`)
+		}
+	})
+	it := &Item{Hash: "s", Phase: Remote, RemoteID: "s", Owned: true, Files: []*File{{ID: "f"}}}
+	e.items["s"] = it
+	poll := func() {
+		for range 3 {
+			e.RetryAll()
+			e.remoteTick()
+		}
+	}
+	poll()
+	if it.Phase != Remote || !it.Owned || it.Resubmits != 0 {
+		t.Fatal("resubmitted a torrent still on the account", it)
+	}
+	gone.Store(true)
+	poll()
+	if it.Phase != Pending || it.Resubmits != 1 || it.Owned {
+		t.Fatal("did not resubmit a missing torrent", it)
+	}
+}
+
+func TestBadIDChecksOnlyAffectedGroup(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/seedbox/activity" {
+			fmt.Fprint(w, `{"success":false,"error":"badId"}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"b","totalSize":1,"files":[{"id":"g","name":"video","size":1,"downloadPercent":100,"downloadUrl":"url"}]}]}`)
+	})
+	e.items["a"] = &Item{Hash: "a", Phase: Remote, RemoteID: "a", Files: []*File{{ID: "f"}}}
+	b := &Item{Hash: "b", Phase: Local, RemoteID: "b", Files: []*File{{ID: "g", Path: "video", Percent: 100}}}
+	e.items["b"] = b
+	e.remoteTick()
+	if e.items["a"].Phase != Pending || b.Phase != Local || b.Files[0].url != "url" {
+		t.Fatal("account check invalidated an unrelated transfer", e.items["a"].Phase, b.Phase)
 	}
 }

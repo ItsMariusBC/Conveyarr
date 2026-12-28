@@ -309,3 +309,22 @@ func TestSmallerInventoryPages(t *testing.T) {
 		t.Error(got, err)
 	}
 }
+
+func TestIncompleteAccountPages(t *testing.T) {
+	for _, broken := range []string{
+		`{"success":true,"value":[],"pagination":{"page":0,"pages":2,"next":-1}}`,
+		`{"success":true,"value":[],"pagination":{"page":1,"pages":3,"next":-1}}`,
+		`{"success":true,"value":[{"id":"a"}],"pagination":{"page":1,"pages":2,"next":-1}}`,
+	} {
+		c := client(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "0" {
+				fmt.Fprint(w, `{"success":true,"value":[{"id":"a"}],"pagination":{"page":0,"pages":2,"next":1}}`)
+				return
+			}
+			fmt.Fprint(w, broken)
+		})
+		if _, err := c.Seedbox(t.Context()); err == nil {
+			t.Error("accepted a partial account", broken)
+		}
+	}
+}

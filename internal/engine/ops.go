@@ -143,7 +143,8 @@ func retry(it *Item) {
 
 func (e *Engine) wakeRetry() {
 	e.mu.Lock()
-	e.nextPoll = time.Time{}
+	e.activityPoll.soon()
+	e.listPoll.soon()
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
@@ -157,7 +158,7 @@ func (e *Engine) RetryAll() {
 			it.nextTry, it.attempts = time.Time{}, 0
 		}
 	}
-	e.nextPoll, e.pollFails = time.Time{}, 0
+	e.activityPoll, e.listPoll = poll{}, poll{}
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)

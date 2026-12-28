@@ -36,17 +36,17 @@ type Engine struct {
 	ctx  context.Context
 	wg   sync.WaitGroup
 
-	mu         sync.Mutex
-	items      map[string]*Item
-	deleting   map[string]bool
-	categories map[string]string
-	removals   []removal // remote torrents left to delete
-	rejected   map[string]rejection
-	quota      rejection
-	arrDown    map[string]bool // only used by arrTick
-	debridErr  string
-	nextPoll   time.Time
-	pollFails  int
+	mu           sync.Mutex
+	items        map[string]*Item
+	deleting     map[string]bool
+	categories   map[string]string
+	removals     []removal // remote torrents left to delete
+	rejected     map[string]rejection
+	quota        rejection
+	arrDown      map[string]bool // only used by arrTick
+	debridErr    string
+	activityPoll poll
+	listPoll     poll
 
 	ariaSession string
 	publishing  bool
@@ -515,7 +515,8 @@ func (e *Engine) duplicate(it *Item, r AddRequest) error {
 		return err
 	}
 	if again {
-		e.nextPoll = time.Time{}
+		e.activityPoll.soon()
+		e.listPoll.soon()
 	}
 	kick(e.kickArr)
 	kick(e.kickSubmit)
@@ -689,7 +690,11 @@ func (e *Engine) submit(it *Item, initial bool) error {
 			e.removals = slices.DeleteFunc(e.removals, func(r removal) bool { return r.Account == account && r.ID == t.ID })
 			e.saveRemovals()
 		}
-		e.nextPoll = time.Now().Add(3 * time.Second)
+		if it.needsURL() || it.Phase == Remote && it.needsDetails() {
+			e.listPoll.soon()
+		} else if it.Phase == Remote {
+			e.activityPoll.soon()
+		}
 		return nil
 	}
 	if e.items[hash] != it {
@@ -951,31 +956,78 @@ func byPriority(a, b *Item) int {
 	return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.Hash, b.Hash))
 }
 
-// remoteTick polls Debrid-Link. One request covers every torrent, and the pace
-// slows down with age: the API bans an endpoint for an hour when called too
-// often.
+type poll struct {
+	next  time.Time
+	fails int
+}
+
+func (p *poll) soon() {
+	at := time.Now().Add(3 * time.Second)
+	if p.fails == 0 && (p.next.IsZero() || p.next.After(at)) {
+		p.next = at
+	}
+}
+
+func (p *poll) schedule(err error, pace time.Duration) {
+	if err != nil {
+		p.fails++
+		pace = min(10*time.Second<<min(p.fails, 5), 5*time.Minute)
+		var de *debridlink.Error
+		if errors.As(err, &de) && !de.RetryAt.IsZero() {
+			pace = time.Until(de.RetryAt)
+		}
+		slog.Warn("suivi Debrid-Link en échec", "raison", err, "nouvel essai dans", pace.Round(time.Second))
+	} else {
+		p.fails = 0
+	}
+	p.next = time.Now().Add(pace)
+}
+
+func (it *Item) needsDetails() bool {
+	return len(it.Files) == 0 || it.Incomplete || it.unordered || it.maint || remoteComplete(it.remoteStatus, it.RemotePercent)
+}
+
+// Both endpoints batch their requests and have independent rate limits.
 func (e *Engine) remoteTick() {
 	e.runRemovals()
 
 	e.mu.Lock()
 	now := time.Now()
+	activityDue, listDue := !now.Before(e.activityPoll.next), !now.Before(e.listPoll.next)
 	var active, details []string
-	byID := map[string]*Item{}
+	byID, missing := map[string]*Item{}, map[string]*Item{}
 	pace := time.Minute
 	for _, it := range e.items {
-		if it.RemoteID == "" || it.Paused || it.busy {
+		id := it.RemoteID
+		if id == "" || it.Paused || it.busy || it.Removing != nil {
 			continue
 		}
-		if (it.Phase == Local || it.Phase == Done) && it.Owned && it.RemoteDoneAt.IsZero() && (it.Private || it.SeedMinutes > 0) && !it.needsURL() {
-			active = append(active, it.RemoteID)
-			byID[it.RemoteID] = it
+		retention := (it.Phase == Local || it.Phase == Done) && it.Owned && it.RemoteDoneAt.IsZero() && (it.Private || it.SeedMinutes > 0)
+		if it.Phase != Remote && it.Phase != Local && !retention {
 			continue
 		}
-		if it.Phase != Remote && it.Phase != Local {
+		if it.missing >= 3 {
+			if listDue {
+				missing[id] = it
+			}
 			continue
 		}
-		if it.needsURL() {
-			details = append(details, it.RemoteID)
+		needsURL := it.needsURL()
+		if !needsURL {
+			it.noURLSince = time.Time{}
+		}
+		if needsURL || it.Phase == Remote && it.needsDetails() {
+			if !listDue {
+				continue
+			}
+			details = append(details, id)
+		} else if activityDue && (it.Phase == Remote || retention) {
+			active = append(active, id)
+		} else {
+			continue
+		}
+		byID[id] = it
+		if needsURL {
 			if it.noURLSince.IsZero() {
 				it.noURLSince = now
 			}
@@ -987,14 +1039,7 @@ func (e *Engine) remoteTick() {
 			default:
 				it.notice = "Debrid-Link ne donne pas encore le lien de téléchargement"
 			}
-		} else if it.noURLSince = (time.Time{}); it.Phase == Remote && (len(it.Files) == 0 || it.Incomplete || it.unordered || it.maint || remoteComplete(it.remoteStatus, it.RemotePercent)) {
-			details = append(details, it.RemoteID)
-		} else if it.Phase == Remote {
-			active = append(active, it.RemoteID)
-		} else {
-			continue
 		}
-		byID[it.RemoteID] = it
 		if it.Phase == Remote {
 			switch age := now.Sub(it.AddedAt); {
 			case age < time.Minute:
@@ -1006,132 +1051,137 @@ func (e *Engine) remoteTick() {
 			}
 		}
 	}
-	if len(byID) == 0 || now.Before(e.nextPoll) {
-		e.mu.Unlock()
-		return
-	}
 	dl, account := e.Debrid, e.account
 	e.mu.Unlock()
-
-	set := e.Config.Get()
-	ctx, cancel := context.WithTimeout(e.ctx, 40*time.Second)
-	defer cancel()
-	var err error
-	if len(active) > 0 {
-		var acts map[string]debridlink.Activity
-		acts, err = dl.Activity(ctx, active)
-		if debridlink.Code(err) == "badId" {
-			if err = e.dropLost(ctx, dl, account, byID, &active, &details); err == nil && len(active) > 0 {
-				acts, err = dl.Activity(ctx, active)
-			}
-		}
-		if debridlink.Code(err) == "floodDetected" {
-			// That endpoint is blocked: use the other one, slowly.
-			details, err, pace = append(details, active...), nil, 2*time.Minute
-			active = nil
-		}
-		if err == nil {
-			e.mu.Lock()
-			for _, id := range active {
-				it := byID[id]
-				if account != e.account || it.RemoteID != id || e.items[it.Hash] != it || it.Paused {
-					continue
-				}
-				a, ok := acts[id]
-				if it.Phase != Remote {
-					if ok && remoteComplete(a.Status, a.Percent) && it.RemoteDoneAt.IsZero() {
-						it.RemoteDoneAt = time.Now()
-						e.save(it)
-					}
-					continue
-				}
-				if !ok {
-					e.markMissing(it)
-					continue
-				}
-				it.missing = 0
-				if len(a.Files) == len(it.Files) {
-					for i, f := range it.Files {
-						f.Percent = a.Files[i]
-					}
-				} else {
-					it.Incomplete = true
-				}
-				before, done := it.Phase, it.RemoteDoneAt
-				e.applyProgress(it, a.Status, a.Percent, a.Speed, a.Peers)
-				if it.needsURL() || it.Incomplete || it.Phase == Remote && remoteComplete(a.Status, a.Percent) {
-					details = append(details, id)
-				}
-				if it.Phase != before || it.RemoteDoneAt != done {
-					e.save(it)
-				}
-			}
-			e.mu.Unlock()
-		}
+	if len(byID) == 0 && len(missing) == 0 {
+		return
 	}
-	if err == nil && len(details) > 0 {
-		var ts map[string]debridlink.Torrent
-		ts, err = dl.List(ctx, details)
-		if debridlink.Code(err) == "badId" {
-			if err = e.dropLost(ctx, dl, account, byID, &active, &details); err == nil && len(details) > 0 {
-				ts, err = dl.List(ctx, details)
+
+	var activityErr, listErr error
+	if len(active) > 0 {
+		ctx, cancel := context.WithTimeout(e.ctx, 40*time.Second)
+		acts, err := dl.Activity(ctx, active)
+		cancel()
+		activityErr = err
+		e.mu.Lock()
+		for _, id := range active {
+			it := byID[id]
+			if account != e.account || it.RemoteID != id || e.items[it.Hash] != it || it.Paused || it.busy || it.Removing != nil {
+				continue
 			}
-		}
-		if err == nil {
-			e.mu.Lock()
-			for _, id := range details {
-				it := byID[id]
-				if account != e.account || it.RemoteID != id || it.Paused || e.items[it.Hash] != it || (it.Phase != Remote && it.Phase != Local) {
-					continue
+			a, ok := acts[id]
+			if !ok {
+				if debridlink.Code(err) == "floodDetected" && it.Phase == Remote {
+					details = append(details, id)
+				} else if it.markMissing(err) {
+					missing[id] = it
 				}
-				if t, ok := ts[id]; ok {
-					if t.Hash != "" && !strings.EqualFold(t.Hash, it.Hash) {
-						it.Owned = false
-						it.notice = "Debrid-Link a renvoyé un autre torrent, suivi suspendu"
-						e.save(it)
-						continue
-					}
-					it.missing = 0
-					e.applyTorrent(it, t, set)
-					if !it.needsURL() {
-						it.noURLSince = time.Time{}
-					} else if !it.Paused && !it.noURLSince.IsZero() && time.Since(it.noURLSince) >= 10*time.Minute {
-						it.setFailed(FailLocal, "Debrid-Link ne fournit pas de lien de téléchargement depuis 10 minutes")
-					}
+				continue
+			}
+			it.missing = 0
+			if it.Phase != Remote {
+				if remoteComplete(a.Status, a.Percent) && it.RemoteDoneAt.IsZero() {
+					it.RemoteDoneAt = time.Now()
 					e.save(it)
-				} else {
-					e.markMissing(it)
 				}
+				continue
 			}
-			e.mu.Unlock()
+			if len(a.Files) == len(it.Files) {
+				for i, f := range it.Files {
+					f.Percent = a.Files[i]
+				}
+			} else {
+				it.Incomplete = true
+			}
+			before, done := it.Phase, it.RemoteDoneAt
+			e.applyProgress(it, a.Status, a.Percent, a.Speed, a.Peers)
+			if it.needsURL() || it.Phase == Remote && it.needsDetails() {
+				details = append(details, id)
+			}
+			if it.Phase != before || it.RemoteDoneAt != done || it.Incomplete {
+				e.save(it)
+			}
 		}
+		e.mu.Unlock()
+	}
+	if listDue && len(details) > 0 {
+		ctx, cancel := context.WithTimeout(e.ctx, 40*time.Second)
+		ts, err := dl.List(ctx, details)
+		cancel()
+		listErr = err
+		set := e.Config.Get()
+		e.mu.Lock()
+		for _, id := range details {
+			it := byID[id]
+			if account != e.account || it.RemoteID != id || it.Paused || it.busy || it.Removing != nil || e.items[it.Hash] != it || (it.Phase != Remote && it.Phase != Local) {
+				continue
+			}
+			t, ok := ts[id]
+			if !ok {
+				if it.markMissing(err) {
+					missing[id] = it
+				}
+				continue
+			}
+			if t.Hash != "" && !strings.EqualFold(t.Hash, it.Hash) {
+				it.Owned = false
+				it.notice = "Debrid-Link a renvoyé un autre torrent, suivi suspendu"
+				e.save(it)
+				continue
+			}
+			it.missing = 0
+			e.applyTorrent(it, t, set)
+			if !it.needsURL() {
+				it.noURLSince = time.Time{}
+			} else if !it.noURLSince.IsZero() && time.Since(it.noURLSince) >= 10*time.Minute {
+				it.setFailed(FailLocal, "Debrid-Link ne fournit pas de lien de téléchargement depuis 10 minutes")
+			}
+			e.save(it)
+		}
+		e.mu.Unlock()
+	}
+	if listDue && len(missing) > 0 && (listErr == nil || debridlink.Code(listErr) == "badId") {
+		listErr = e.dropLost(dl, account, missing)
 	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.account != account {
+	if e.account != account || e.ctx.Err() != nil {
 		return
 	}
-	e.noteDebrid(err)
-	if err != nil && e.ctx.Err() == nil {
-		e.pollFails++
-		pace = min(10*time.Second<<min(e.pollFails, 5), 5*time.Minute)
-		var de *debridlink.Error
-		if errors.As(err, &de) && !de.RetryAt.IsZero() {
-			pace = time.Until(de.RetryAt)
+	if len(active) > 0 {
+		if debridlink.Code(activityErr) == "badId" {
+			activityErr = nil // /list handles the lookup
 		}
-		slog.Warn("suivi Debrid-Link en échec", "raison", err, "nouvel essai dans", pace.Round(time.Second))
-	} else {
-		e.pollFails = 0
+		e.activityPoll.schedule(activityErr, pace)
+		if debridlink.Code(activityErr) == "floodDetected" {
+			// The client blocks HTTP until RetryAt. Fall back to /list slowly.
+			if fallback := time.Now().Add(2 * time.Minute); fallback.Before(e.activityPoll.next) {
+				e.activityPoll.next = fallback
+			}
+		}
 	}
-	e.nextPoll = time.Now().Add(pace)
-	e.checkStalled(set, byID, now)
+	if listDue && (len(details) > 0 || len(missing) > 0) {
+		e.listPoll.schedule(listErr, pace)
+	}
+	e.noteDebrid(cmp.Or(activityErr, listErr))
+	e.checkStalled(e.Config.Get(), byID, now)
 }
 
-// dropLost looks for the torrents that are no longer in the seedbox. The API
-// refuses a whole request because of a single unknown ID, for example when the
-// user deleted a torrent on the website.
-func (e *Engine) dropLost(ctx context.Context, dl *debridlink.Client, account string, byID map[string]*Item, lists ...*[]string) error {
+// A missing row is only a hint. Confirm all suspect IDs in one account read.
+func (it *Item) markMissing(err error) bool {
+	switch {
+	case debridlink.Code(err) == "badId":
+		it.missing = 3
+	case err == nil:
+		it.missing++
+	}
+	return it.missing >= 3
+}
+
+func (e *Engine) dropLost(dl *debridlink.Client, account string, missing map[string]*Item) error {
+	ctx, cancel := context.WithTimeout(e.ctx, 40*time.Second)
+	defer cancel()
 	present, err := dl.Seedbox(ctx)
 	if err != nil {
 		return err
@@ -1141,30 +1191,22 @@ func (e *Engine) dropLost(ctx context.Context, dl *debridlink.Client, account st
 	if e.account != account {
 		return context.Canceled
 	}
-	for id, it := range byID {
-		if _, ok := present[id]; !ok {
-			delete(byID, id)
-			if e.items[it.Hash] == it && it.RemoteID == id {
-				if it.Phase == Done || it.Phase == Local && !it.needsURL() {
-					it.RemoteID, it.Owned = "", false
-					e.save(it)
-				} else {
-					e.lost(it)
-				}
-			}
+	for id, it := range missing {
+		if e.items[it.Hash] != it || it.RemoteID != id || it.Paused || it.busy || it.Removing != nil {
+			continue
+		}
+		it.missing = 0
+		if _, ok := present[id]; ok {
+			continue
+		}
+		if it.Phase == Done || it.Phase == Local && !it.needsURL() {
+			it.RemoteID, it.Owned = "", false
+			e.save(it)
+		} else if it.Phase == Remote || it.Phase == Local {
+			e.lost(it)
 		}
 	}
-	for _, l := range lists {
-		*l = slices.DeleteFunc(*l, func(id string) bool { return byID[id] == nil })
-	}
 	return nil
-}
-
-// markMissing notes that an answer lacks a torrent.
-func (e *Engine) markMissing(it *Item) {
-	if it.missing++; it.missing >= 3 {
-		e.lost(it)
-	}
 }
 
 // lost adds a torrent that vanished from the seedbox again.
