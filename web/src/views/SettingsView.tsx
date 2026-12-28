@@ -108,10 +108,19 @@ function checkAddress(address: string) {
   if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
 }
 
+/** A container name only works between containers, localhost only without them. */
+function guessPublicURL({ publicURL, arrs }: Settings) {
+  if (publicURL) return publicURL
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+  const containers = arrs.some((a) => /^https?:\/\/(?!localhost\b)[^.:/[]+([:/]|$)/i.test(a.url))
+  return local && containers ? 'http://conveyarr:8585' : new URL('.', location.href).href.replace(/\/$/, '')
+}
+
 function AppsSection({ settings, reload }: { settings: Settings; reload: () => Promise<void> }) {
   const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
   const [revision, setRevision] = useState<Record<string, number>>({})
-  const [publicURL, setPublicURL] = useState(() => settings.publicURL || new URL('.', location.href).href.replace(/\/$/, ''))
+  const [typedURL, setTypedURL] = useState<string>()
+  const publicURL = typedURL ?? guessPublicURL(settings)
   const saved = async () => {
     const id = editing?.id
     // A changed API key isn't included in the settings response.
@@ -125,7 +134,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
           label="Adresse de Conveyarr, vue par tes applications"
           type="url"
           value={publicURL}
-          onChange={(e) => setPublicURL(e.target.value)}
+          onChange={(e) => setTypedURL(e.target.value)}
           hint="Indique une adresse accessible depuis tes applications, par exemple http://conveyarr:8585 sur un même réseau Docker."
         />
         {settings.arrs.length > 0 && (

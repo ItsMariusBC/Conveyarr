@@ -71,8 +71,6 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
-      const latest = await refresh()
-      if (!latest || !select.available(latest)) throw new Error('Impossible de confirmer la destination. Le torrent n’a pas été envoyé.')
       await api('POST', '/grab', { token: r.token, category: destination.category })
       setSent((s) => ({ ...s, [r.token]: 'done' }))
       toast('Torrent envoyé à Debrid-Link')
@@ -87,7 +85,6 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     <Page title="Recherche">
       <form
         className="grid gap-3 sm:grid-cols-[1fr_9rem_14rem_auto]"
-        onChange={reset}
         onSubmit={(e) => {
           e.preventDefault()
           search()
@@ -98,6 +95,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
           aria-label="Type de contenu"
           value={kind}
           onChange={(e) => {
+            reset()
             setKind(e.target.value)
             select.reset(kinds.find((k) => k.id === e.target.value)!.app)
           }}
