@@ -164,6 +164,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   Après une panne de courant, vérifie aussi les données sur disque.
 - **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
   Une application peut en revanche reprendre un ajout fait à la main.
+  Si deux envois simultanés annoncent le même ajout, la file ne garde
+  qu’un seul transfert.
 - **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
   qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
   ajoute un suffixe. Une catégorie encore utilisée ne peut pas être supprimée.
