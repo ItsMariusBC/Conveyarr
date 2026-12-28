@@ -2,8 +2,11 @@
 package store
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -45,29 +48,64 @@ func Open(path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
+var errUnchanged = errors.New("valeur inchangée")
+
 func (s *Store) put(bucket []byte, key string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucket).Put([]byte(key), raw) })
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucket)
+		if bytes.Equal(b.Get([]byte(key)), raw) {
+			return errUnchanged // even an empty commit would write to disk
+		}
+		return b.Put([]byte(key), raw)
+	})
+	if err == errUnchanged {
+		return nil
+	}
+	return err
 }
 
 // GetMeta reads a named document into v. It reports whether it exists.
 func (s *Store) GetMeta(key string, v any) (bool, error) {
 	var raw []byte
-	_ = s.db.View(func(tx *bolt.Tx) error {
+	err := s.db.View(func(tx *bolt.Tx) error {
 		raw = append(raw, tx.Bucket(bMeta).Get([]byte(key))...)
 		return nil
 	})
-	if raw == nil {
-		return false, nil
+	if err != nil || raw == nil {
+		return false, err
 	}
 	return true, json.Unmarshal(raw, v)
 }
 
 // PutMeta writes a named document.
 func (s *Store) PutMeta(key string, v any) error { return s.put(bMeta, key, v) }
+
+// CreateItem commits the source and item together. An old orphaned .torrent
+// must never take precedence over a fresh magnet.
+func (s *Store) CreateItem(hash string, item any, torrent []byte) error {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		key := []byte(hash)
+		b := tx.Bucket(bItems)
+		if b.Get(key) != nil {
+			return errors.New("un transfert existe déjà pour cette empreinte dans la base")
+		}
+		if err := b.Put(key, raw); err != nil {
+			return err
+		}
+		if len(torrent) == 0 {
+			return tx.Bucket(bFiles).Delete(key)
+		}
+		return tx.Bucket(bFiles).Put(key, torrent)
+	})
+}
 
 // PutItem saves an item.
 func (s *Store) PutItem(hash string, v any) error { return s.put(bItems, hash, v) }
@@ -79,13 +117,30 @@ func (s *Store) EachItem(fn func(hash string, raw []byte) error) error {
 	})
 }
 
+func deleteItem(tx *bolt.Tx, hash string) error {
+	if err := tx.Bucket(bFiles).Delete([]byte(hash)); err != nil {
+		return err
+	}
+	return tx.Bucket(bItems).Delete([]byte(hash))
+}
+
 // DeleteItem removes an item and its .torrent file.
 func (s *Store) DeleteItem(hash string) error {
+	return s.db.Update(func(tx *bolt.Tx) error { return deleteItem(tx, hash) })
+}
+
+// MigrateRemovals replaces the legacy queue in one transaction.
+func (s *Store) MigrateRemovals(queue any) error {
+	raw, err := json.Marshal(queue)
+	if err != nil {
+		return err
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
-		if err := tx.Bucket(bFiles).Delete([]byte(hash)); err != nil {
+		b := tx.Bucket(bMeta)
+		if err := b.Put([]byte("removalQueue"), raw); err != nil {
 			return err
 		}
-		return tx.Bucket(bItems).Delete([]byte(hash))
+		return b.Delete([]byte("removals"))
 	})
 }
 
@@ -97,55 +152,78 @@ func (s *Store) PutTorrent(hash string, data []byte) error {
 // GetTorrent returns a kept .torrent file, or nil.
 func (s *Store) GetTorrent(hash string) []byte {
 	var out []byte
-	_ = s.db.View(func(tx *bolt.Tx) error {
+	err := s.db.View(func(tx *bolt.Tx) error {
 		out = append(out, tx.Bucket(bFiles).Get([]byte(hash))...)
 		return nil
 	})
+	if err != nil {
+		slog.Error("lecture du torrent impossible", "err", err)
+	}
 	return out
 }
 
-// AddHistory appends a record and drops the oldest ones past the limit.
-func (s *Store) AddHistory(v any) error {
-	raw, err := json.Marshal(v)
+// FinishRemoval commits the item, remote cleanup and history together.
+func (s *Store) FinishRemoval(hash string, queue, record any) (uint64, error) {
+	removals, err := json.Marshal(queue)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return 0, err
+	}
+	var seq uint64
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		if err := deleteItem(tx, hash); err != nil {
+			return err
+		}
+		if err := tx.Bucket(bMeta).Put([]byte("removalQueue"), removals); err != nil {
+			return err
+		}
+		b := tx.Bucket(bHistory)
+		seq, err = b.NextSequence()
+		if err != nil {
+			return err
+		}
+		if err := b.Put(binary.BigEndian.AppendUint64(nil, seq), raw); err != nil {
+			return err
+		}
+		if seq > historyMax {
+			return b.Delete(binary.BigEndian.AppendUint64(nil, seq-historyMax))
+		}
+		return nil
+	})
+	return seq, err
+}
+
+// UpdateHistory records a confirmed import unless the entry has expired.
+func (s *Store) UpdateHistory(seq uint64, record any) error {
+	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bHistory)
-		seq, err := b.NextSequence()
-		if err != nil {
-			return err
-		}
 		key := binary.BigEndian.AppendUint64(nil, seq)
-		if err := b.Put(key, raw); err != nil {
-			return err
+		if b.Get(key) == nil {
+			return nil
 		}
-		if seq > historyMax {
-			limit := binary.BigEndian.AppendUint64(nil, seq-historyMax)
-			var old [][]byte
-			c := b.Cursor()
-			for k, _ := c.First(); k != nil && string(k) <= string(limit); k, _ = c.Next() {
-				old = append(old, append([]byte(nil), k...))
-			}
-			for _, k := range old {
-				if err := b.Delete(k); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return b.Put(key, raw)
 	})
 }
 
 // History returns the records, newest first.
 func (s *Store) History() []json.RawMessage {
 	out := []json.RawMessage{}
-	_ = s.db.View(func(tx *bolt.Tx) error {
+	err := s.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bHistory).Cursor()
 		for k, v := c.Last(); k != nil; k, v = c.Prev() {
 			out = append(out, append([]byte(nil), v...))
 		}
 		return nil
 	})
+	if err != nil {
+		slog.Error("lecture de l’historique impossible", "err", err)
+	}
 	return out
 }

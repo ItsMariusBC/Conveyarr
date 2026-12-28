@@ -2,6 +2,7 @@ package engine
 
 import (
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -43,6 +44,11 @@ type File struct {
 	// only fills the gap after a restart.
 	Completed int64 `json:"completed,omitempty"`
 
+	// What Conveyarr wrote: its stamp, or partial while it grows. Empty when the
+	// file may be someone else's.
+	SourceID string `json:"sourceId,omitempty"` // in the incomplete folder
+	FinalID  string `json:"finalId,omitempty"`  // in the final one
+
 	url     string
 	gid     string
 	speed   int64
@@ -78,13 +84,21 @@ type Item struct {
 	Files     []*File `json:"files,omitempty"`
 	SavePath  string  `json:"savePath,omitempty"` // set once moved to its final place
 	Folder    string  `json:"folder,omitempty"`
+	SaveDir   string  `json:"saveDir,omitempty"` // relative to the download root
+	Stage     string  `json:"stage,omitempty"`
+	FolderID  string  `json:"folderId,omitempty"`
+	PartDir   string  `json:"partDir,omitempty"`
+	PartID    string  `json:"partId,omitempty"`
+	Removing  *bool   `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
 	Reported  bool   `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
 	Imported  bool   `json:"imported,omitempty"`
 
-	notice       string // why it waits
+	diskMu       sync.Mutex // publication and removal of this item
+	lost         bool       // no file left at startup, ask the application why
+	notice       string     // why it waits
 	remoteStatus int
 	remoteSpeed  int64
 	peers        int
@@ -242,7 +256,7 @@ func (e *Engine) view(it *Item) View {
 	if it.Phase == Done {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)
 	} else {
-		v.SavePath = e.CategoryPath(it.Category)
+		v.SavePath = e.categoryPath(it.Category)
 		v.ContentPath = filepath.Join(v.SavePath, folderName(it.Name))
 	}
 	return v

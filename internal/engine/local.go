@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -150,25 +151,42 @@ func (e *Engine) missingSpace(it *Item, f *File) int64 {
 }
 
 func (e *Engine) start(r ref, set Settings) {
+	r.it.diskMu.Lock()
+	defer r.it.diskMu.Unlock()
 	e.mu.Lock()
+	if e.items[r.it.Hash] != r.it || !slices.Contains(r.it.Files, r.f) {
+		e.mu.Unlock()
+		return
+	}
+	err := e.checkPart(r.it)
+	if os.IsNotExist(err) { // restored configuration without the downloads
+		if err = e.reservePart(r.it); err == nil {
+			err = e.save(r.it)
+		}
+	}
+	dir, rel, ours := e.partDir(r.it), r.f.Path, r.f.SourceID == partial
 	path, url, size := e.partPath(r.it, r.f), r.f.url, r.f.Size
 	e.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err == nil {
+		err = prepareFile(dir, rel, ours)
+	}
+	if err != nil {
 		e.mu.Lock()
-		r.it.setFailed(FailLocal, "création du dossier impossible : "+err.Error())
+		r.it.setFailed(FailLocal, "préparation du fichier impossible : "+err.Error())
 		e.save(r.it)
 		e.mu.Unlock()
-		slog.Error("dossier de téléchargement inaccessible", "err", err)
+		slog.Error("fichier de téléchargement inaccessible", "err", err)
 		return
 	}
+	e.mu.Lock()
+	r.f.SourceID = partial
 	if size == 0 {
-		err := os.WriteFile(path, nil, 0o666)
-		e.mu.Lock()
-		r.f.Done = err == nil
+		e.fileComplete(r.it, r.f)
 		e.mu.Unlock()
 		return
 	}
+	e.mu.Unlock()
 	gid, err := e.Aria.Add(e.ctx, url, filepath.Dir(path), filepath.Base(path), set.Tuning())
 	e.mu.Lock()
 	switch {
@@ -179,9 +197,6 @@ func (e *Engine) start(r ref, set Settings) {
 	case e.items[r.it.Hash] != r.it || r.it.Phase == Failed: // deleted meanwhile
 		e.mu.Unlock()
 		e.Aria.Remove(e.ctx, gid)
-		if e.item(r.it.Hash) == nil {
-			os.RemoveAll(e.incompletePath(r.it.Hash))
-		}
 	default:
 		r.f.gid = gid
 		paused := r.it.Paused
@@ -199,18 +214,21 @@ func (e *Engine) item(hash string) *Item {
 }
 
 func (e *Engine) fileComplete(it *Item, f *File) {
-	st, err := os.Stat(e.partPath(it, f))
-	if err != nil {
+	st, err := localStat(e.partDir(it), f.Path)
+	if err != nil || !st.Mode().IsRegular() {
 		e.fileFailed(it, f, "", "fichier introuvable après téléchargement, vérifie le dossier partagé avec aria2")
 		return
 	}
 	// An error page served with status 200 must not end up in the library.
 	if diff := st.Size() - f.Size; f.Size > 0 && max(diff, -diff) > f.Size/100 {
-		os.Remove(e.partPath(it, f))
+		if err := removeFile(e.partDir(it), f.Path, f.SourceID); err != nil {
+			slog.Warn("fichier de taille inattendue conservé", "err", err)
+		}
 		e.fileFailed(it, f, "", fmt.Sprintf("taille inattendue : %d octets au lieu de %d", st.Size(), f.Size))
 		return
 	}
 	f.Size, f.Completed, f.Done, f.retries = st.Size(), st.Size(), true, 0
+	f.SourceID = stamp(st)
 	e.save(it)
 }
 
@@ -246,68 +264,157 @@ func (e *Engine) fileFailed(it *Item, f *File, code, msg string) (stop []string)
 	return stop
 }
 
-// finalize moves a complete download to its category folder in one step, so
-// that nobody sees a partial folder.
+// finalize publishes a complete inventory with one rename.
 func (e *Engine) finalize(it *Item) {
+	it.diskMu.Lock()
+	defer it.diskMu.Unlock()
 	e.mu.Lock()
-	hash, src := it.Hash, e.incompletePath(it.Hash)
-	base, name := e.CategoryPath(it.Category), folderName(it.Name)
-	taken := func(n string) bool {
-		for _, o := range e.items {
-			if o != it && o.SavePath == base && o.Folder == n {
+	if e.items[it.Hash] != it || it.Phase != Local {
+		e.mu.Unlock()
+		return
+	}
+	err := e.publish(it)
+	it.busy = false
+	if err != nil {
+		if cleanErr := e.cleanStage(it); cleanErr != nil {
+			slog.Warn("copie interrompue conservée", "err", cleanErr)
+		}
+		it.setFailed(FailLocal, "publication impossible : "+err.Error())
+		slog.Error("publication impossible", "nom", it.Name, "err", err)
+		e.save(it)
+		e.mu.Unlock()
+		return
+	}
+	it.Stage, it.Phase, it.DoneAt, it.notice = "", Done, time.Now(), ""
+	if err := e.save(it); err != nil {
+		// The saved plan identifies the published directory on restart.
+		it.setFailed(FailLocal, "publication à vérifier : "+err.Error())
+		e.mu.Unlock()
+		return
+	}
+	total, _ := it.size()
+	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
+	kick(e.kickArr)
+	e.mu.Unlock()
+
+	if err := syncDir(it.SavePath); err != nil {
+		slog.Warn("synchronisation impossible, source conservée", "err", err)
+		return
+	}
+	if err := e.cleanPart(it); err != nil {
+		slog.Warn("source conservée après publication", "err", err)
+	}
+}
+
+// Called with mu held. Only the final rename makes the folder visible.
+func (e *Engine) publish(it *Item) error {
+	if it.published() {
+		return nil
+	}
+	if err := e.cleanStage(it); err != nil {
+		return err
+	}
+	if err := e.checkPart(it); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := e.addCategory(it.Category); err != nil {
+		return err
+	}
+	src, base := e.partDir(it), e.categoryPath(it.Category)
+	name := folderName(it.Name)
+	for n := 1; ; n++ {
+		_, err := os.Lstat(filepath.Join(base, name))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if os.IsNotExist(err) && !e.reserved(it, base, name) {
+			break
+		}
+		name = fmt.Sprintf("%s [%s]", folderName(it.Name), it.Hash[:8])
+		if n > 1 {
+			name = fmt.Sprintf("%s [%s-%d]", folderName(it.Name), it.Hash[:8], n)
+		}
+	}
+	it.SavePath, it.Folder, it.Stage = base, name, ".conveyarr-"+RandomToken(16)
+	it.SaveDir, _ = filepath.Rel(e.root, base)
+	// Save the place first: a crash must not leave an unknown hidden folder.
+	if err := e.save(it); err != nil {
+		return err
+	}
+	tmp := filepath.Join(base, it.Stage)
+	if err := os.Mkdir(tmp, 0o777); err != nil {
+		return err
+	}
+
+	var copies []*File
+	for _, f := range it.Files {
+		if f.Skip {
+			continue
+		}
+		if !f.Done || !matches(src, f, f.SourceID) {
+			f.Done, f.Completed = false, 0
+			return fmt.Errorf("fichier absent ou modifié : %s", f.Path)
+		}
+		from := filepath.Join(src, f.Path)
+		if err := stageFile(from, filepath.Join(tmp, f.Path), f); err != nil {
+			return err
+		}
+		if f.FinalID == partial {
+			copies = append(copies, f)
+		}
+	}
+	if err := e.save(it); err != nil {
+		return err
+	}
+	if len(copies) != 0 {
+		plan := slices.Clone(it.Files)
+		for _, f := range copies {
+			copy := *f
+			e.mu.Unlock()
+			err := copyFile(filepath.Join(src, copy.Path), filepath.Join(tmp, copy.Path), &copy)
+			e.mu.Lock()
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(plan, it.Files) || it.Phase != Local {
+				return fmt.Errorf("liste de fichiers modifiée pendant la copie")
+			}
+			f.FinalID = copy.FinalID
+		}
+		if err := e.save(it); err != nil {
+			return err
+		}
+	}
+	found := false
+	for _, f := range it.Files {
+		if !f.Skip && !matches(tmp, f, f.FinalID) {
+			return fmt.Errorf("copie incomplète : %s", f.Path)
+		}
+		found = found || !f.Skip
+	}
+	if !found {
+		return errors.New("aucun fichier terminé")
+	}
+	return os.Rename(tmp, filepath.Join(base, name))
+}
+
+func (e *Engine) reserved(it *Item, base, name string) bool {
+	if base == e.root {
+		if strings.EqualFold(name, incompleteDir) {
+			return true
+		}
+		for _, c := range e.categories {
+			if strings.EqualFold(c, name) {
 				return true
 			}
 		}
-		_, err := os.Lstat(filepath.Join(base, n))
-		return err == nil
 	}
-	moved := false
-	if it.Folder != "" {
-		// Conveyarr stopped during the move: the reserved name tells whether it
-		// was over.
-		base, name = it.SavePath, it.Folder
-		_, err := os.Lstat(filepath.Join(base, name))
-		moved = err == nil // it only appears once complete
-	} else {
-		free := name
-		for n := 1; taken(free); n++ {
-			free = fmt.Sprintf("%s [%s]", name, hash[:8])
-			if n > 1 {
-				free = fmt.Sprintf("%s [%s-%d]", name, hash[:8], n)
-			}
+	for _, o := range e.items {
+		if o != it && o.SavePath == base && strings.EqualFold(o.Folder, name) {
+			return true
 		}
-		name = free
-		it.SavePath, it.Folder = base, name
-		e.save(it)
 	}
-	e.mu.Unlock()
-
-	dst := filepath.Join(base, name)
-	var err error
-	if moved {
-		os.RemoveAll(src)
-	} else {
-		err = moveDir(src, dst)
-	}
-
-	e.mu.Lock()
-	it.busy = false
-	if err != nil {
-		it.SavePath, it.Folder = "", ""
-		it.setFailed(FailLocal, "déplacement impossible : "+err.Error())
-		slog.Error("déplacement impossible", "nom", it.Name, "err", err)
-	} else {
-		it.Phase, it.DoneAt, it.notice = Done, time.Now(), ""
-		total, _ := it.size()
-		slog.Info("téléchargement terminé", "nom", it.Name, "dossier", dst, "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
-	}
-	e.save(it)
-	deleted := e.items[hash] != it
-	e.mu.Unlock()
-	if deleted {
-		os.RemoveAll(dst)
-	}
-	kick(e.kickArr)
+	return false
 }
 
 func rate(n int64, d time.Duration) string {

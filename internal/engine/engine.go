@@ -38,7 +38,8 @@ type Engine struct {
 
 	mu         sync.Mutex
 	items      map[string]*Item
-	categories map[string]bool
+	deleting   map[string]bool
+	categories map[string]string
 	removals   []removal // remote torrents left to delete
 	rejected   map[string]rejection
 	arrDown    map[string]bool // only used by arrTick
@@ -85,26 +86,38 @@ var ErrNotFound = errors.New("torrent inconnu")
 func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client, root string) (*Engine, error) {
 	e := &Engine{
 		Config: cfg, Debrid: dl, Aria: aria, db: db, root: root,
-		items: map[string]*Item{}, categories: map[string]bool{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
+		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
 		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
 	}
 	var cats []string
-	if _, err := db.GetMeta("categories", &cats); err != nil {
+	if found, err := db.GetMeta("categoryDirs", &e.categories); err != nil {
 		return nil, err
+	} else if !found {
+		if _, err := db.GetMeta("categories", &cats); err != nil {
+			return nil, err
+		}
 	}
-	for _, c := range cats {
-		e.categories[c] = true
+	for _, dir := range e.categories {
+		if !filepath.IsLocal(dir) || filepath.Base(dir) != dir || dir == "." || strings.EqualFold(dir, incompleteDir) {
+			return nil, fmt.Errorf("dossier de catégorie invalide : %s", dir)
+		}
 	}
 	if _, err := db.GetMeta("removalQueue", &e.removals); err != nil {
 		return nil, err
 	}
 	var old []string // the format of the first versions
-	if _, err := db.GetMeta("removals", &old); err == nil && len(old) > 0 {
+	if _, err := db.GetMeta("removals", &old); err != nil {
+		return nil, err
+	}
+	if len(old) > 0 {
 		for _, id := range old {
-			e.removals = append(e.removals, removal{ID: id})
+			if !slices.ContainsFunc(e.removals, func(r removal) bool { return r.ID == id }) {
+				e.removals = append(e.removals, removal{ID: id})
+			}
 		}
-		db.PutMeta("removalQueue", e.removals)
-		db.PutMeta("removals", []string{})
+		if err := db.MigrateRemovals(e.removals); err != nil {
+			return nil, err
+		}
 	}
 	err := db.EachItem(func(hash string, raw []byte) error {
 		it := &Item{}
@@ -112,30 +125,36 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			slog.Error("transfert illisible, ignoré", "empreinte", hash, "err", err)
 			return nil
 		}
-		if it.Phase == Local || it.Phase == Remote || it.Phase == Failed {
-			for _, f := range it.Files {
-				st, err := os.Stat(e.partPath(it, f))
-				// Once the folder has its final name, the move may be over.
-				if f.Done && it.Folder == "" && (err != nil || st.Size() != f.Size) {
-					f.Done = false
-				}
-				if !f.Done && err != nil {
-					f.Completed = 0
-				}
-			}
+		if h, err := torrent.NormalizeHash(hash); err != nil || h != hash || it.Hash != hash || !it.validPaths() {
+			slog.Error("transfert invalide, ignoré", "empreinte", hash)
+			return nil
 		}
+		e.restoreFiles(it)
 		e.items[hash] = it
 		return nil
 	})
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range cats {
+		e.categories[name] = e.freeCategoryDir(name)
+	}
+	if len(cats) != 0 {
+		return e, db.PutMeta("categoryDirs", e.categories)
+	}
+	return e, nil
 }
 
 func (e *Engine) incompletePath(hash string) string {
 	return filepath.Join(e.root, incompleteDir, hash)
 }
 
+func (e *Engine) partDir(it *Item) string {
+	return e.incompletePath(cmp.Or(it.PartDir, it.Hash))
+}
+
 func (e *Engine) partPath(it *Item, f *File) string {
-	return filepath.Join(e.incompletePath(it.Hash), filepath.FromSlash(f.Path))
+	return filepath.Join(e.partDir(it), filepath.FromSlash(f.Path))
 }
 
 // Root returns the download folder.
@@ -143,8 +162,17 @@ func (e *Engine) Root() string { return e.root }
 
 // CategoryPath returns the folder that receives the downloads of a category.
 func (e *Engine) CategoryPath(category string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.categoryPath(category)
+}
+
+func (e *Engine) categoryPath(category string) string {
 	if category == "" {
 		return e.root
+	}
+	if dir := e.categories[category]; dir != "" {
+		return filepath.Join(e.root, dir)
 	}
 	return filepath.Join(e.root, CleanName(strings.TrimLeft(category, ".")))
 }
@@ -159,6 +187,13 @@ func kick(ch chan struct{}) {
 // Start runs the engine until ctx ends.
 func (e *Engine) Start(ctx context.Context) {
 	e.ctx = ctx
+	for _, it := range e.items {
+		if it.Removing != nil {
+			if err := e.Delete(it.Hash, *it.Removing); err != nil {
+				slog.Error("retrait à reprendre", "nom", it.Name, "err", err)
+			}
+		}
+	}
 	e.cleanOrphans()
 	for c := range e.categories {
 		os.MkdirAll(e.CategoryPath(c), 0o777)
@@ -195,16 +230,6 @@ func (e *Engine) Start(ctx context.Context) {
 		}
 		e.localTick()
 	})
-	e.wg.Go(func() {
-		<-ctx.Done()
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		for _, it := range e.items {
-			if it.Phase == Remote || it.Phase == Local {
-				e.save(it) // keeps the progress
-			}
-		}
-	})
 	loop(3*time.Second, e.kickSubmit, e.submitTick)
 	loop(2*time.Second, e.kickRemote, e.remoteTick)
 	loop(15*time.Second, e.kickArr, e.arrTick)
@@ -214,26 +239,38 @@ func (e *Engine) Start(ctx context.Context) {
 func (e *Engine) Wait() {
 	e.wg.Wait()
 	e.Aria.Wait()
-}
-
-// cleanOrphans deletes partial downloads that belong to no item.
-func (e *Engine) cleanOrphans() {
-	dirs, _ := os.ReadDir(filepath.Join(e.root, incompleteDir))
-	for _, d := range dirs {
-		_, err := torrent.NormalizeHash(d.Name())
-		if it := e.items[d.Name()]; err == nil && (it == nil || it.Phase == Done) {
-			os.RemoveAll(e.incompletePath(d.Name()))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, it := range e.items {
+		if it.Phase == Remote || it.Phase == Local {
+			e.save(it) // no worker can change the progress now
 		}
 	}
 }
 
-func (e *Engine) save(it *Item) {
-	if e.items[it.Hash] != it {
-		return
+// A restored database may be older than the downloads.
+func (e *Engine) cleanOrphans() {
+	dirs, err := os.ReadDir(filepath.Join(e.root, incompleteDir))
+	if err != nil && !os.IsNotExist(err) {
+		slog.Warn("lecture des téléchargements en cours impossible", "err", err)
 	}
-	if err := e.db.PutItem(it.Hash, it); err != nil {
+	for _, d := range dirs {
+		hash, _, _ := strings.Cut(d.Name(), "-")
+		if it := e.items[hash]; it == nil || it.Phase == Done || filepath.Base(e.partDir(it)) != d.Name() {
+			slog.Warn("dossier sans transfert actif conservé", "dossier", e.incompletePath(d.Name()))
+		}
+	}
+}
+
+func (e *Engine) save(it *Item) error {
+	if e.items[it.Hash] != it {
+		return ErrNotFound
+	}
+	err := e.db.PutItem(it.Hash, it)
+	if err != nil {
 		slog.Error("sauvegarde impossible", "nom", it.Name, "err", err)
 	}
+	return err
 }
 
 // AddRequest describes a torrent to add. Set Magnet or File.
@@ -267,6 +304,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
+	if it := e.items[meta.Hash]; e.deleting[meta.Hash] || (it != nil && it.Removing != nil) {
+		e.mu.Unlock()
+		return "", errors.New("retrait en cours, réessaie après la suppression")
+	}
 	if old, ok := e.rejected[meta.Hash]; ok {
 		if r.Automatic && time.Now().Before(old.until) {
 			e.mu.Unlock()
@@ -274,20 +315,36 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		}
 		delete(e.rejected, meta.Hash)
 	}
+	if err := e.addCategory(r.Category); err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
 	if old := e.items[meta.Hash]; old != nil {
-		if old.Phase != Failed {
-			if r.Category != "" && old.Category != r.Category {
-				old.Category = r.Category
-				e.save(old)
+		again := old.Phase == Failed
+		category, paused, reported := old.Category, old.Paused, old.Reported
+		kind, msg, files := old.ErrorKind, old.Error, old.Files
+		if r.Category != "" && old.Category != r.Category {
+			old.Category = r.Category
+		}
+		if again {
+			retry(old)
+			old.Paused = r.Paused
+		}
+		if again || category != old.Category {
+			if err := e.save(old); err != nil {
+				if again {
+					old.setFailed(kind, msg)
+				}
+				old.Category, old.Paused, old.Reported, old.Files = category, paused, reported, files
+				e.mu.Unlock()
+				return "", err
 			}
-			e.mu.Unlock()
-			return meta.Hash, nil
 		}
 		e.mu.Unlock()
-		if err := e.Delete(meta.Hash, true); err != nil && !errors.Is(err, ErrNotFound) {
-			return "", err
+		if again {
+			e.wakeRetry()
 		}
-		e.mu.Lock()
+		return meta.Hash, nil
 	}
 	now := time.Now()
 	it := &Item{
@@ -295,18 +352,16 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Magnet: r.Magnet, Private: meta.Private, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 	}
+	if err := e.reservePart(it); err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
+	if err := e.db.CreateItem(it.Hash, it, r.File); err != nil {
+		removeEmpty(e.partDir(it))
+		e.mu.Unlock()
+		return "", err
+	}
 	e.items[it.Hash] = it
-	if r.Category != "" {
-		e.addCategory(r.Category)
-	}
-	if len(r.File) > 0 {
-		if err := e.db.PutTorrent(it.Hash, r.File); err != nil {
-			delete(e.items, it.Hash)
-			e.mu.Unlock()
-			return "", err
-		}
-	}
-	e.save(it)
 	e.mu.Unlock()
 
 	if r.Paused {
@@ -316,8 +371,13 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		slog.Warn("torrent refusé", "nom", it.Name, "raison", err)
 		e.mu.Lock()
 		if e.items[it.Hash] == it {
+			if dbErr := e.db.DeleteItem(it.Hash); dbErr != nil {
+				it.setFailed(FailRejected, err.Error())
+				e.mu.Unlock()
+				return "", dbErr
+			}
 			delete(e.items, it.Hash)
-			e.db.DeleteItem(it.Hash)
+			removeEmpty(e.partDir(it))
 		}
 		var reject *RejectError
 		if errors.As(err, &reject) && reject.keep > 0 {
@@ -768,15 +828,21 @@ func (e *Engine) queueRemoval(r removal) {
 // releaseRemote deletes the torrent from the seedbox if Conveyarr added it.
 // Private trackers require some seeding first.
 func (e *Engine) releaseRemote(it *Item, set Settings) {
+	if r := removalFor(it, set); r.ID != "" {
+		e.queueRemoval(r)
+		it.RemoteID, it.Owned = "", false
+	}
+}
+
+func removalFor(it *Item, set Settings) removal {
 	if !it.Owned || !set.RemoveRemote {
-		return
+		return removal{}
 	}
 	r := removal{ID: it.RemoteID}
 	if it.Private && set.SeedPrivateHours > 0 && !it.RemoteDoneAt.IsZero() {
 		r.After = it.RemoteDoneAt.Add(time.Duration(set.SeedPrivateHours) * time.Hour)
 	}
-	e.queueRemoval(r)
-	it.RemoteID, it.Owned = "", false
+	return r
 }
 
 func (e *Engine) runRemovals() {

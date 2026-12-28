@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -57,9 +59,11 @@ func (e *Engine) change(hash string, fn func(*Item)) error {
 	if it == nil {
 		return ErrNotFound
 	}
+	if it.Removing != nil {
+		return errors.New("suppression à reprendre")
+	}
 	fn(it)
-	e.save(it)
-	return nil
+	return e.save(it)
 }
 
 // SetPaused pauses or resumes an item. A paused item keeps its partial files.
@@ -91,33 +95,42 @@ func (e *Engine) SetPaused(hash string, paused bool) error {
 
 // Retry starts a failed or waiting item again, keeping what was downloaded.
 func (e *Engine) Retry(hash string) error {
-	err := e.change(hash, func(it *Item) {
-		it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
-		for _, f := range it.Files {
-			f.retries, f.next = 0, time.Time{}
+	err := e.change(hash, retry)
+	e.wakeRetry()
+	return err
+}
+
+func retry(it *Item) {
+	it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
+	for _, f := range it.Files {
+		f.retries, f.next = 0, time.Time{}
+	}
+	if it.Phase != Failed {
+		return
+	}
+	replan := it.ErrorKind == FailNoFiles
+	local := it.ErrorKind == FailLocal && it.RemoteID != ""
+	it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
+	it.advancedAt = time.Now()
+	switch {
+	case local && it.remoteReady():
+		it.Phase = Local
+	case local:
+		it.Phase = Remote
+	default:
+		it.Phase = Pending
+		if replan {
+			it.Files = nil // apply the current filters
 		}
-		if it.Phase != Failed {
-			return
-		}
-		local := it.ErrorKind == FailLocal && it.RemoteID != ""
-		it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
-		it.advancedAt = time.Now()
-		switch {
-		case local && it.remoteReady():
-			it.Phase = Local
-		case local:
-			it.Phase = Remote
-		default:
-			// A new submission plans the files again, with the current rules.
-			it.Phase, it.Files = Pending, nil
-		}
-	})
+	}
+}
+
+func (e *Engine) wakeRetry() {
 	e.mu.Lock()
 	e.nextPoll = time.Time{}
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
-	return err
 }
 
 // RetryAll wakes up everything that waits, for example after a new API key.
@@ -157,12 +170,22 @@ func (e *Engine) SetPriority(hash string, top bool) error {
 // SetCategory changes the category. Finished files stay where they are, as
 // with qBittorrent's manual mode.
 func (e *Engine) SetCategory(hash, category string) error {
-	return e.change(hash, func(it *Item) {
-		it.Category = category
-		if category != "" {
-			e.addCategory(category)
-		}
-	})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	it := e.items[strings.ToLower(hash)]
+	if it == nil {
+		return ErrNotFound
+	}
+	if err := e.addCategory(category); err != nil {
+		return err
+	}
+	old := it.Category
+	it.Category = category
+	if err := e.save(it); err != nil {
+		it.Category = old
+		return err
+	}
+	return nil
 }
 
 // SetTags adds or removes tags.
@@ -183,32 +206,85 @@ func (e *Engine) SetTags(hash string, tags []string, add bool) error {
 	})
 }
 
-func (e *Engine) addCategory(name string) {
+func (e *Engine) freeCategoryDir(name string) string {
+	base := CleanName(strings.TrimLeft(name, "."))
+	for n := 1; ; n++ {
+		dir := base
+		if n > 1 {
+			dir = withSuffix(base, fmt.Sprintf(" [%d]", n))
+		}
+		st, _ := os.Lstat(filepath.Join(e.root, dir))
+		taken := func(other string) bool {
+			if strings.EqualFold(dir, other) {
+				return true
+			}
+			if st != nil {
+				o, err := os.Lstat(filepath.Join(e.root, other))
+				return err == nil && os.SameFile(st, o)
+			}
+			return false
+		}
+		used := taken(incompleteDir) || (st != nil && !st.IsDir())
+		for _, other := range e.categories {
+			used = used || taken(other)
+		}
+		for _, it := range e.items {
+			used = used || (it.SavePath == e.root && it.Folder != "" && taken(it.Folder))
+		}
+		if !used {
+			return dir
+		}
+	}
+}
+
+func (e *Engine) addCategory(name string) error {
+	if name == "" {
+		return nil
+	}
+	dir := e.categories[name]
+	if dir == "" {
+		dir = e.freeCategoryDir(name)
+	}
 	// Radarr and Sonarr warn as long as they do not see this folder.
-	if err := os.MkdirAll(e.CategoryPath(name), 0o777); err != nil {
-		slog.Warn("création du dossier de catégorie impossible", "err", err)
+	dst := filepath.Join(e.root, dir)
+	if err := os.MkdirAll(dst, 0o777); err != nil {
+		return err
 	}
-	if !e.categories[name] {
-		e.categories[name] = true
-		e.db.PutMeta("categories", slices.Sorted(maps.Keys(e.categories)))
+	if st, err := os.Lstat(dst); err != nil || !st.IsDir() {
+		return fmt.Errorf("dossier de catégorie remplacé : %s", dst)
 	}
+	if e.categories[name] == "" {
+		e.categories[name] = dir
+		if err := e.db.PutMeta("categoryDirs", e.categories); err != nil {
+			delete(e.categories, name)
+			return err
+		}
+	}
+	return nil
 }
 
 // AddCategory creates a category.
 func (e *Engine) AddCategory(name string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.addCategory(name)
+	if err := e.addCategory(name); err != nil {
+		slog.Error("création de catégorie impossible", "err", err)
+	}
 }
 
 // RemoveCategories deletes categories, not their downloads.
 func (e *Engine) RemoveCategories(names []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	remaining := maps.Clone(e.categories)
 	for _, n := range names {
-		delete(e.categories, n)
+		delete(remaining, n)
 	}
-	e.db.PutMeta("categories", slices.Sorted(maps.Keys(e.categories)))
+	if err := e.db.PutMeta("categoryDirs", remaining); err != nil {
+		slog.Error("suppression de catégorie impossible", "err", err)
+		return
+	}
+	e.categories = remaining
 }
 
 // Categories returns the category names.
@@ -218,60 +294,81 @@ func (e *Engine) Categories() []string {
 	return slices.Sorted(maps.Keys(e.categories))
 }
 
-// Delete removes an item, its partial files and, when deleteFiles is set, its
-// finished files. It also deletes the torrent from the seedbox if Conveyarr
-// added it and the settings allow it.
+// Delete records the user's choice before stopping downloads or removing data.
+// A failed cleanup stays in the queue and can be retried after a restart.
 func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	hash = strings.ToLower(hash)
+	it := e.item(hash)
+	if it == nil {
+		return ErrNotFound
+	}
+	it.diskMu.Lock()
+	defer it.diskMu.Unlock()
 	set := e.Config.Get()
 	e.mu.Lock()
-	it := e.items[hash]
-	if it == nil {
+	if e.items[hash] != it {
 		e.mu.Unlock()
 		return ErrNotFound
 	}
+	if it.Removing == nil || *it.Removing != deleteFiles {
+		previous := it.Removing
+		it.Removing = &deleteFiles
+		if err := e.save(it); err != nil {
+			it.Removing = previous
+			e.mu.Unlock()
+			return err
+		}
+	}
+	e.deleting[hash] = true
 	delete(e.items, hash)
-	e.db.DeleteItem(hash)
-	var gids []string
+	var active []string
 	for _, f := range it.Files {
 		if f.gid != "" {
-			gids = append(gids, f.gid)
+			active = append(active, f.gid)
 			f.gid = ""
 		}
 	}
-	e.releaseRemote(it, set)
-	done, moving := it.Phase == Done, it.busy && it.Phase == Local
-	final := filepath.Join(it.SavePath, it.Folder)
-	rec := record(it)
+	done, rec := it.Phase == Done, record(it)
 	e.mu.Unlock()
 
-	for _, g := range gids {
+	for _, g := range active {
 		e.Aria.Remove(e.ctx, g)
 	}
-	if !moving {
-		os.RemoveAll(e.incompletePath(hash))
-	}
-	if done && deleteFiles && it.Folder != "" {
-		if err := os.RemoveAll(final); err != nil {
-			slog.Error("suppression impossible", "dossier", final, "err", err)
-		}
-	}
-	slog.Info("supprimé", "nom", it.Name)
+	err := e.deleteFiles(it, *it.Removing)
 
-	e.wg.Go(func() {
-		// Radarr/Sonarr delete a download once they have imported it: ask them,
-		// so that the history tells an import from a removal.
-		if inst, ok := set.InstanceFor(it.Category); ok && done && rec.Result == "removed" {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.deleting, hash)
+	queue := e.removals
+	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID }) {
+		queue = append(queue, r)
+	}
+	var seq uint64
+	if err == nil {
+		seq, err = e.db.FinishRemoval(hash, queue, rec)
+	}
+	if err != nil {
+		e.items[hash] = it
+		it.setFailed(FailLocal, "suppression à reprendre : "+err.Error())
+		slog.Error("suppression à reprendre", "nom", it.Name, "err", err)
+		return errors.Join(err, e.save(it))
+	}
+	e.removals = queue
+	kick(e.kickRemote)
+	slog.Info("retiré de la file", "nom", it.Name)
+
+	if inst, ok := set.InstanceFor(it.Category); ok && done && rec.Result == "removed" {
+		e.wg.Go(func() {
 			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 			defer cancel()
 			if ok, err := inst.Imported(ctx, hash, it.AddedAt); err == nil && ok {
 				rec.Result = "imported"
+				if err := e.db.UpdateHistory(seq, rec); err != nil {
+					slog.Error("historique non mis à jour", "err", err)
+				}
 			}
-		}
-		if err := e.db.AddHistory(rec); err != nil {
-			slog.Error("historique non enregistré", "err", err)
-		}
-	})
+		})
+	}
 	return nil
 }
 
@@ -357,8 +454,9 @@ func (e *Engine) arrTick() {
 			q, queued := queue[j.hash]
 			if j.done {
 				imported := false
+				var unknown error
 				if !queued {
-					imported, _ = inst.Imported(ctx, j.hash, j.it.AddedAt)
+					imported, unknown = inst.Imported(ctx, j.hash, j.it.AddedAt)
 				}
 				e.mu.Lock()
 				j.it.arrState, j.it.arrReasons = q.State, q.Reasons()
@@ -366,6 +464,10 @@ func (e *Engine) arrTick() {
 					j.it.Imported, j.it.arrState = true, "imported"
 					e.releaseRemote(j.it, set) // the application may keep the download
 					slog.Info("importé", "nom", j.it.Name, "app", inst.Name)
+				} else if j.it.lost && unknown == nil && q.State != "importing" {
+					if j.it.lost = !j.it.present(); j.it.lost {
+						e.filesLost(j.it)
+					}
 				}
 				e.save(j.it)
 				e.mu.Unlock()

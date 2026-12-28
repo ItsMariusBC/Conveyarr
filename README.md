@@ -57,6 +57,11 @@ mkdir -p data/downloads data/movies data/tv
 docker compose up -d --wait --wait-timeout 90
 ```
 
+Pour sauvegarder ou restaurer, arrête Conveyarr et garde ensemble `/config`
+(réglages et file) et `/data/downloads`, y compris son dossier caché
+`.incomplete`. Un transfert en attente d’import dont tous les fichiers ont
+disparu passe en échec au redémarrage.
+
 Pour mettre à jour Conveyarr seul :
 
 ```bash
@@ -143,6 +148,15 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 
 ## Bon à savoir
 
+- **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
+  en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
+  l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
+- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers.
+  Les dossiers sans transfert connu sont conservés et signalés dans le journal.
+  Après une panne de courant, vérifie aussi les données sur disque.
+- **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
+  qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
+  ajoute un suffixe.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
@@ -161,13 +175,13 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
+  Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
+  `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
+  proxy partagent la même limite de dix essais en cinq minutes.
   Pour le servir sous `/conveyarr/`, redirige `/conveyarr` vers `/conveyarr/`
   et retire le préfixe avant de transmettre chaque requête à Conveyarr.
   Si tes applications passent par ce proxy, indique aussi le préfixe dans
   l’adresse de Conveyarr dans les réglages.
-  Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
-  `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
-  proxy partagent la même limite de dix essais en cinq minutes.
 - **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
   tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
 
