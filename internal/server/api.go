@@ -339,10 +339,12 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.Engine.Aria.ApplyTuning(r.Context(), s.Engine.Config.Get().Tuning()); err != nil {
-		slog.Warn("réglages aria2 non appliqués", "err", err)
+	err = s.Engine.Aria.ApplyTuning(r.Context(), s.Engine.Config.Get().Tuning())
+	s.tuningPending = err != nil
+	if err != nil {
+		slog.Warn("réglages aria2 en attente", "err", err)
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]bool{"ok": true, "applied": !s.tuningPending})
 }
 
 func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {

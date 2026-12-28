@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,14 +33,32 @@ func env(key, def string) string {
 	return def
 }
 
+func address(port string, probe bool) string {
+	host := strings.TrimSuffix(strings.TrimPrefix(os.Getenv("CONVEYARR_BIND"), "["), "]")
+	if probe {
+		ip := net.ParseIP(host)
+		switch {
+		case host == "" || ip.IsUnspecified() && ip.To4() != nil:
+			host = "127.0.0.1"
+		case ip.IsUnspecified():
+			host = "::1"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
 func main() {
 	port := env("CONVEYARR_PORT", "8585")
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "healthcheck":
 			c := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
-			res, err := c.Get("http://127.0.0.1:" + port + "/health")
-			if err != nil || res.StatusCode != 200 {
+			res, err := c.Get("http://" + address(port, true) + "/health")
+			if err != nil {
+				os.Exit(1)
+			}
+			res.Body.Close()
+			if res.StatusCode != 200 {
 				os.Exit(1)
 			}
 			return
@@ -72,6 +92,12 @@ func run(port string, logs *server.Logs) error {
 		proxy = ip.Unmap()
 	}
 
+	ln, err := net.Listen("tcp", address(port, false))
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
 	config, err := filepath.Abs(env("CONVEYARR_CONFIG", "config"))
 	if err != nil {
 		return err
@@ -97,7 +123,12 @@ func run(port string, logs *server.Logs) error {
 	if err != nil {
 		return fmt.Errorf("ouverture de la base impossible : %w", err)
 	}
-	defer db.Close()
+	serving := false
+	defer func() {
+		if !serving {
+			db.Close()
+		}
+	}()
 	cfg, err := engine.LoadConfig(db)
 	if err != nil {
 		return fmt.Errorf("réglages illisibles : %w", err)
@@ -115,8 +146,10 @@ func run(port string, logs *server.Logs) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	var aria *aria2.Client
 	if url := os.Getenv("ARIA2_RPC_URL"); url != "" {
@@ -127,29 +160,61 @@ func run(port string, logs *server.Logs) error {
 	dl := debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return cfg.Get().DebridKey })
 	eng, err := engine.New(db, cfg, dl, aria, downloads)
 	if err != nil {
+		cancel()
+		aria.Wait()
 		return err
 	}
 	eng.Start(ctx)
 
 	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy}
-	srv := &http.Server{Addr: env("CONVEYARR_BIND", "") + ":" + port, Handler: web.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := httpServer(signals, web.Handler())
+	serving = true
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		web.WatchAria(ctx)
+	}()
 	failed := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			failed <- err
 		}
 	}()
-	slog.Info("Conveyarr démarré", "version", version, "port", port, "téléchargements", downloads)
+	slog.Info("Conveyarr démarré", "version", version, "adresse", ln.Addr(), "téléchargements", downloads)
 
 	select {
 	case err = <-failed:
-	case <-ctx.Done():
+	case <-signals.Done():
 		slog.Info("arrêt en cours")
 	}
 	stop()
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	srv.Shutdown(sctx)
-	eng.Wait()
-	return err
+	return errors.Join(err, shutdown(srv, func() error {
+		cancel()
+		<-watcherDone
+		eng.Wait()
+		return db.Close()
+	}))
+}
+
+func httpServer(ctx context.Context, h http.Handler) *http.Server {
+	return &http.Server{
+		Handler: h, BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: time.Minute,
+	}
+}
+
+// Drain handlers before stopping the engine. A blocked disk must not keep the
+// process alive or cause the database to close under a running operation.
+func shutdown(srv *http.Server, finish func() error) error {
+	done := make(chan error, 1)
+	go func() {
+		err := srv.Shutdown(context.Background())
+		done <- errors.Join(err, finish())
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(9 * time.Second):
+		return errors.New("arrêt incomplet après 9 secondes")
+	}
 }

@@ -313,8 +313,9 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
     try {
       const values = { ...s, ignoreExt: ext.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) }
       const changes = Object.entries(values).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(settings[k as keyof Settings]))
-      await api('PUT', '/settings', Object.fromEntries(changes))
-      toast('Réglages enregistrés')
+      const { applied } = await api<{ applied: boolean }>('PUT', '/settings', Object.fromEntries(changes))
+      if (applied) toast('Réglages enregistrés')
+      else setError('Réglages enregistrés. Les limites restent en attente sur aria2, Conveyarr réessaie automatiquement.')
       await reload()
     } catch (e) {
       setError(message(e))

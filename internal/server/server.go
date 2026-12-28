@@ -54,14 +54,16 @@ type Server struct {
 	Version      string
 	TrustedProxy netip.Addr
 
-	mu        sync.Mutex
-	fails     map[loginClient]*loginFails
-	checks    chan struct{}
-	releases  map[string]cachedRelease
-	accountMu sync.Mutex
-	account   accountInfo
-	accAt     time.Time
-	tuningMu  sync.Mutex
+	mu            sync.Mutex
+	fails         map[loginClient]*loginFails
+	checks        chan struct{}
+	releases      map[string]cachedRelease
+	accountMu     sync.Mutex
+	account       accountInfo
+	accAt         time.Time
+	tuningMu      sync.Mutex
+	tuningPending bool
+	lastReady     time.Time
 }
 
 type loginClient struct {
@@ -102,13 +104,24 @@ func (s *Server) Handler() http.Handler {
 		}
 		files.ServeHTTP(w, r)
 	})
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	s.lastReady = time.Now()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if !s.healthy(s.Engine.Aria.Ready()) {
+			http.Error(w, "aria2 indisponible", http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, "ok")
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
+		switch r.URL.Path {
+		case "/api/login", "/api/setup", "/api/v2/auth/login":
+			http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
+		}
 		limit := int64(maxRequest)
 		if r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
 			limit = maxUpload
@@ -120,6 +133,44 @@ func (s *Server) Handler() http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// Allow for aria2's restart backoff (up to 30s) and startup.
+func (s *Server) healthy(ready bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ready {
+		s.lastReady = time.Now()
+	}
+	return time.Since(s.lastReady) < 45*time.Second
+}
+
+// WatchAria tracks readiness even between probes and retries pending limits.
+func (s *Server) WatchAria(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.Engine.Aria.Ready() {
+				s.healthy(true)
+				s.retryTuning(ctx)
+			}
+		}
+	}
+}
+
+func (s *Server) retryTuning(ctx context.Context) {
+	if !s.tuningMu.TryLock() {
+		return
+	}
+	defer s.tuningMu.Unlock()
+	if s.tuningPending && s.Engine.Aria.ApplyTuning(ctx, s.Engine.Config.Get().Tuning()) == nil {
+		s.tuningPending = false
+		slog.Info("réglages aria2 appliqués")
+	}
 }
 
 // Sessions are signed tokens "expiry.scope:nonce.signature". Older tokens
@@ -417,10 +468,13 @@ func (s *Server) accountStatus(ctx context.Context) accountInfo {
 	if s.account.LimitsAt == 0 {
 		ttl = time.Minute
 	}
-	if time.Since(s.accAt) >= ttl {
-		// A closed browser tab must not leave an error for the next visitor.
-		s.account, _ = readAccount(context.WithoutCancel(ctx), s.Engine.Debrid)
-		s.accAt = time.Now()
+	if time.Since(s.accAt) < ttl {
+		return s.account
 	}
-	return s.account
+	info, _ := readAccount(ctx, s.Engine.Debrid)
+	// A closed browser tab must not leave an error for the next visitor.
+	if ctx.Err() == nil {
+		s.account, s.accAt = info, time.Now()
+	}
+	return info
 }

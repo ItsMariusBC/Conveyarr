@@ -92,7 +92,7 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 | `PUID`, `PGID`, `UMASK` | `1000`, `1000`, `002` | Propriétaire et droits des fichiers |
 | `TZ` | | Fuseau horaire |
 | `CONVEYARR_PORT` | `8585` | Port de l'interface |
-| `CONVEYARR_BIND` | toutes | Adresse d'écoute |
+| `CONVEYARR_BIND` | toutes | Adresse d'écoute, par exemple `127.0.0.1` ou `::1` |
 | `CONVEYARR_TRUSTED_PROXY` | | Adresse IP du seul proxy autorisé à indiquer l’adresse des visiteurs |
 | `CONVEYARR_CONFIG` | `/config` | Réglages et état |
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
@@ -100,6 +100,11 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 | `ARIA2_RPC_URL`, `ARIA2_RPC_SECRET` | | Utiliser un aria2 existant au lieu de celui fourni. Il doit voir le même dossier, au même chemin. Conveyarr lui impose ses limites de vitesse et de téléchargements simultanés |
 | `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
 | `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
+
+La sonde Docker `conveyarr healthcheck` interroge `/health` sur l’adresse
+d’écoute. Si aria2 reste indisponible pendant 45 secondes, elle échoue
+jusqu’à son retour. Si aria2 refuse de nouvelles limites, Conveyarr te le
+signale dans les réglages et réessaie automatiquement.
 
 ## Bon à savoir
 
