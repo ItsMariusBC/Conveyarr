@@ -40,7 +40,7 @@ func accountEngine(t *testing.T, h http.HandlerFunc) *Engine {
 	e.Config.s.RemoveRemote = true
 	e.Config.s.DebridScope = "test"
 	dl := debridlink.New(srv.URL, func() string { return "test" })
-	eng, err := New(e.db, e.Config, dl, nil, e.root)
+	eng, err := New(e.db, e.Config, []debrid.Client{dl}, nil, e.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +61,9 @@ func TestRemovalConfirmation(t *testing.T) {
 				}
 			}
 		})
-		e.removals = []removal{{Account: e.account, Hash: "first", ID: "a"}, {Account: e.account, Hash: "second", ID: "b"}}
-		e.runRemovals()
-		if len(e.removals) != 1 || e.removals[0].ID != "b" || !e.nextRemoval.After(time.Now()) {
+		e.removals = []removal{{Account: e.boxes[0].account, Hash: "first", ID: "a"}, {Account: e.boxes[0].account, Hash: "second", ID: "b"}}
+		e.runRemovals(e.boxes[0])
+		if len(e.removals) != 1 || e.removals[0].ID != "b" || !e.boxes[0].nextRemoval.After(time.Now()) {
 			t.Errorf("%s left %v", reply, e.removals)
 		}
 	}
@@ -178,7 +178,7 @@ func TestInterruptedSubmission(t *testing.T) {
 		fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","hashString":%q,"status":4}]}`, strings.Repeat("a", 40))
 	})
 	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a")})
-	restarted, err := New(e.db, e.Config, e.Debrid, nil, e.root)
+	restarted, err := New(e.db, e.Config, e.services, nil, e.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,9 +204,9 @@ func TestRemovalInFlight(t *testing.T) {
 			fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","hashString":%q}]}`, strings.Repeat("a", 40))
 		}
 	})
-	e.queueRemoval(removal{ID: "s", Hash: strings.Repeat("a", 40), Account: e.account})
+	e.queueRemoval(removal{ID: "s", Hash: strings.Repeat("a", 40), Account: e.boxes[0].account})
 	done := make(chan struct{})
-	go func() { defer close(done); e.runRemovals() }()
+	go func() { defer close(done); e.runRemovals(e.boxes[0]) }()
 	<-start
 	added := make(chan error)
 	go func() { _, err := e.Add(AddRequest{Magnet: seedMagnet("a")}); added <- err }()
@@ -245,16 +245,16 @@ func TestAccountChange(t *testing.T) {
 	e.Config.s.DebridAccount = "one"
 	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
 	it := e.item(h)
-	it.Paused, it.Phase, it.Owned, it.RemoteID, it.Account = false, Remote, true, "s", e.account
+	it.Paused, it.Phase, it.Owned, it.RemoteID, it.Account = false, Remote, true, "s", e.boxes[0].account
 	it.Files = []*File{{ID: "f", Path: "film", Size: 50, Percent: 0, url: "stale", Completed: 10}}
-	e.queueRemoval(removal{ID: "previous", Account: e.account, Hash: "old", After: time.Now().Add(time.Hour)})
-	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("replacement"), "replacement", "one"); err != nil || !it.Owned || it.RemoteID != "s" {
+	e.queueRemoval(removal{ID: "previous", Account: e.boxes[0].account, Hash: "old", After: time.Now().Add(time.Hour)})
+	if err := e.SetDebrid(t.Context(), "debridlink", "replacement", "one", false); err != nil || !it.Owned || it.RemoteID != "s" {
 		t.Fatal("same account", err, it)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); e.remoteTick() }()
+	go func() { defer close(done); e.remoteTick(e.boxes[0]) }()
 	<-start
-	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("other"), "other", "two"); err != nil {
+	if err := e.SetDebrid(t.Context(), "debridlink", "other", "two", false); err != nil {
 		t.Error(err)
 	}
 	if it.Phase != Pending || it.RemoteID != "" || it.Owned || it.Files[0].url != "" || it.Files[0].Completed != 10 {
@@ -269,7 +269,7 @@ func TestAccountChange(t *testing.T) {
 	for i := range e.removals {
 		e.removals[i].After = time.Time{}
 	}
-	e.runRemovals()
+	e.runRemovals(e.boxes[0])
 }
 
 func TestOldSubmissionAfterSwitch(t *testing.T) {
@@ -287,7 +287,7 @@ func TestOldSubmissionAfterSwitch(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); e.Add(AddRequest{Magnet: seedMagnet("a")}) }()
 	<-start
-	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("other"), "other", "two"); err != nil {
+	if err := e.SetDebrid(t.Context(), "debridlink", "other", "two", false); err != nil {
 		t.Error(err)
 	}
 	e.submitTick()
@@ -323,12 +323,12 @@ func TestOnlyRemoveConfirmedCreation(t *testing.T) {
 	if err := e.Delete(h, true); err != nil {
 		t.Fatal(err)
 	}
-	restart, err := New(e.db, e.Config, e.Debrid, nil, e.root)
+	restart, err := New(e.db, e.Config, e.services, nil, e.root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	restart.ctx = t.Context()
-	restart.runRemovals()
+	restart.runRemovals(restart.boxes[0])
 	if deleted != 1 || len(restart.removals) != 1 || restart.removals[0].ID != "legacy" {
 		t.Fatal(deleted, restart.removals)
 	}
@@ -369,10 +369,10 @@ func TestOnlySuccessfulPollsCountAsIdle(t *testing.T) {
 	e.Config.s.StallMinutes = 1
 	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
 	it := e.item(h)
-	it.Paused, it.Phase, it.RemoteID = false, Remote, "s"
+	it.Paused, it.Phase, it.Account, it.RemoteID = false, Remote, e.boxes[0].account, "s"
 	it.Files = []*File{{ID: "f", Path: "film"}}
 	it.advancedAt = time.Now().Add(-65 * time.Minute)
-	poll := func() { e.RetryAll(); e.remoteTick() }
+	poll := func() { e.RetryAll(); e.remoteTick(e.boxes[0]) }
 	for _, body := range []string{reply, `{"success":false,"error":"maxTransfer"}`, `{"success":true,"value":[]}`, `{"success":true,"value":{"s":{"status":4,"downloadPercent":0,"files":[0]}}}`} {
 		reply = body
 		poll()
@@ -389,7 +389,7 @@ func TestOnlySuccessfulPollsCountAsIdle(t *testing.T) {
 
 func TestIdleClockSkipsServiceInterruptions(t *testing.T) {
 	e := fileEngine(t)
-	it := &Item{Phase: Remote, Hash: strings.Repeat("a", 40), RemoteID: "s"}
+	it := &Item{Phase: Remote, Hash: strings.Repeat("a", 40), Account: e.boxes[0].account, RemoteID: "s"}
 	e.items[it.Hash] = it
 	for _, status := range []int{debrid.StatusQueued, debrid.StatusVerifying, debrid.StatusPaused, debrid.StatusDownloading} {
 		it.maint = status == debrid.StatusDownloading
@@ -417,7 +417,7 @@ func TestIdleClockSkipsServiceInterruptions(t *testing.T) {
 func TestRestartKeepsIdleButNotOfflineTime(t *testing.T) {
 	e := fileEngine(t)
 	h := strings.Repeat("a", 40)
-	it := &Item{Phase: Remote, Hash: h, RemoteID: "s", Resubmits: 2, Idle: 30 * time.Second, observedAt: time.Now().Add(-time.Hour)}
+	it := &Item{Phase: Remote, Hash: h, Account: e.boxes[0].account, RemoteID: "s", Resubmits: 2, Idle: 30 * time.Second, observedAt: time.Now().Add(-time.Hour)}
 	if err := e.db.PutItem(h, it); err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func TestPrivateMagnetAndLaterDeadlines(t *testing.T) {
 		t.Fatal("shortened deadline")
 	}
 	e.Config.s.SeedPrivateHours = 144
-	e.runRemovals()
+	e.runRemovals(e.boxes[0])
 	if time.Until(e.removals[0].After) < 143*time.Hour {
 		t.Fatal("longer setting ignored")
 	}
@@ -519,14 +519,14 @@ func TestCheckCompletionAtRemoval(t *testing.T) {
 			fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","hashString":"a","status":%d,"downloadPercent":%d}]}`, status, pct)
 		})
 		e.Config.s.SeedPrivateHours = 72
-		e.queueRemoval(removalFor(&Item{Account: e.account, Hash: "a", RemoteID: "s", Owned: true, Private: true}, e.Config.Get()))
+		e.queueRemoval(removalFor(&Item{Account: e.boxes[0].account, Hash: "a", RemoteID: "s", Owned: true, Private: true}, e.Config.Get()))
 		e.Config.s.RemoveRemote = false
-		e.runRemovals()
+		e.runRemovals(e.boxes[0])
 		if calls != 0 {
 			t.Fatal("disabled deletion")
 		}
 		e.Config.s.RemoveRemote = true
-		e.runRemovals()
+		e.runRemovals(e.boxes[0])
 		if finished && (calls != 0 || len(e.removals) != 1 || time.Until(e.removals[0].After) < 71*time.Hour) || !finished && (calls != 1 || len(e.removals) != 0) {
 			t.Fatal(finished, calls, e.removals)
 		}
@@ -539,8 +539,8 @@ func TestObserveEndAfterLocalCompletion(t *testing.T) {
 	})
 	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
 	it := e.item(h)
-	it.Paused, it.Phase, it.Owned, it.Private, it.RemoteID = false, Done, true, true, "s"
-	e.remoteTick()
+	it.Paused, it.Phase, it.Owned, it.Private, it.Account, it.RemoteID = false, Done, true, true, e.boxes[0].account, "s"
+	e.remoteTick(e.boxes[0])
 	if it.Phase != Done || it.RemoteDoneAt.IsZero() {
 		t.Fatal(it)
 	}
@@ -574,8 +574,8 @@ func TestRefusalSurvivesRestart(t *testing.T) {
 			} else if err == nil {
 				t.Error("expected refusal")
 			}
-			dl := debridlink.New(e.Debrid.Endpoint(), func() string { return "test" })
-			restart, err := New(e.db, e.Config, dl, nil, e.root)
+			dl := debridlink.New(e.services[0].Endpoint(), func() string { return "test" })
+			restart, err := New(e.db, e.Config, []debrid.Client{dl}, nil, e.root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -601,8 +601,8 @@ func TestRateLimitSurvivesRestart(t *testing.T) {
 		http.Error(w, "limited", 429)
 	})
 	e.Add(AddRequest{Magnet: seedMagnet("a")})
-	dl := debridlink.New(e.Debrid.Endpoint(), func() string { return "test" })
-	restart, err := New(e.db, e.Config, dl, nil, e.root)
+	dl := debridlink.New(e.services[0].Endpoint(), func() string { return "test" })
+	restart, err := New(e.db, e.Config, []debrid.Client{dl}, nil, e.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,9 +622,9 @@ func TestAccountQuota(t *testing.T) {
 		})
 		e.Add(AddRequest{Magnet: seedMagnet("a")})
 		h, _ := e.Add(AddRequest{Magnet: seedMagnet("b")})
-		e.noteDebrid(nil)
-		if calls != 1 || !strings.Contains(e.item(h).notice, code) || !strings.Contains(e.debridErr, code) {
-			t.Error("missed quota", calls, e.item(h).notice, e.debridErr)
+		e.boxes[0].note(nil)
+		if calls != 1 || !strings.Contains(e.item(h).notice, code) || !strings.Contains(e.boxes[0].err, code) {
+			t.Error("missed quota", calls, e.item(h).notice, e.boxes[0].err)
 		}
 		e.Config.s.CachedOnly = true
 		e.Add(AddRequest{Magnet: seedMagnet("c")})
@@ -644,7 +644,7 @@ func TestClientErrorIsNotARefusal(t *testing.T) {
 			fmt.Fprintf(w, `{"success":false,"error":%q}`, tc.code)
 		})
 		h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
-		if err != nil || e.item(h).Phase != Pending || len(e.rejected) > 0 {
+		if err != nil || e.item(h).Phase != Pending || len(e.boxes[0].rejected) > 0 {
 			t.Error("blamed torrent", err)
 		}
 	}
@@ -657,9 +657,9 @@ func TestChangedRemoteIsPreserved(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","hashString":"other"}]}`)
 	})
-	e.queueRemoval(removal{ID: "s", Account: e.account, Hash: "mine"})
-	e.runRemovals()
-	if len(e.removals) != 1 || e.nextRemoval.IsZero() {
+	e.queueRemoval(removal{ID: "s", Account: e.boxes[0].account, Hash: "mine"})
+	e.runRemovals(e.boxes[0])
+	if len(e.removals) != 1 || e.boxes[0].nextRemoval.IsZero() {
 		t.Fatal("missing confirmation discarded")
 	}
 }
@@ -675,10 +675,10 @@ func TestOldRemovalCannotAcknowledgeNewDeadline(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","hashString":"a"}]}`)
 	})
-	r := removal{ID: "s", Account: e.account, Hash: "a"}
+	r := removal{ID: "s", Account: e.boxes[0].account, Hash: "a"}
 	e.queueRemoval(r)
 	done := make(chan struct{})
-	go func() { defer close(done); e.runRemovals() }()
+	go func() { defer close(done); e.runRemovals(e.boxes[0]) }()
 	<-start
 	e.mu.Lock()
 	r.After = time.Now().Add(72 * time.Hour)
@@ -711,8 +711,8 @@ func TestSwitchDuringPublication(t *testing.T) {
 	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected API call") })
 	e.Config.s.DebridAccount = "one"
 	it := readyItem(t, e)
-	it.Account, it.RemoteID, it.Owned = e.account, "s", true
-	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("replacement"), "replacement", "two"); err != nil {
+	it.Account, it.RemoteID, it.Owned = e.boxes[0].account, "s", true
+	if err := e.SetDebrid(t.Context(), "debridlink", "replacement", "two", false); err != nil {
 		t.Fatal(err)
 	}
 	e.finalize(it)
@@ -727,7 +727,7 @@ func TestQuotaRecoveryStartsOneAtATime(t *testing.T) {
 		posts++
 		fmt.Fprintf(w, `{"success":true,"value":{"id":"s%d","status":4}}`, posts)
 	})
-	e.quota.Until = time.Now().Add(-time.Minute)
+	e.boxes[0].quota.Until = time.Now().Add(-time.Minute)
 	for _, c := range []string{"a", "b", "c"} {
 		h, err := e.Add(AddRequest{Magnet: seedMagnet(c), Paused: true})
 		if err != nil {
@@ -862,7 +862,7 @@ func TestOnlyOwnTorrentsAreRemoved(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.broken, b.bare = false, false
-			e.runRemovals()
+			e.runRemovals(e.boxes[0])
 			if slices.Contains(b.rows, theirs) != tc.kept || !slices.Contains(b.rows, mine) {
 				t.Errorf("left on the account: %v", b.rows)
 			}
@@ -911,7 +911,7 @@ func TestSeasonStartsBeforeRemoteEnd(t *testing.T) {
 		t.Fatal("published an incomplete season", it.Phase)
 	}
 	e.RetryAll()
-	e.remoteTick()
+	e.remoteTick(e.boxes[0])
 	if starts := e.nextFiles(2, 0); it.Phase != Local || len(starts) != 1 || starts[0].f.Path != "E02.mkv" || !it.Files[0].Done {
 		t.Fatal("did not finish the season from the second episode", it)
 	}
@@ -939,7 +939,7 @@ func TestConfirmInventory(t *testing.T) {
 					t.Fatalf("premature decision: %s", it.Phase)
 				}
 				e.RetryAll()
-				e.remoteTick()
+				e.remoteTick(e.boxes[0])
 			}
 			if name == "E01.mkv" && it.Phase != Local || name == "note.txt" && it.Phase != Failed {
 				t.Fatal("stable inventory ignored", it.Phase)
@@ -980,7 +980,7 @@ func TestAmbiguousFileOrder(t *testing.T) {
 				{"id":"a","i":1,"name":"A","size":1,"downloadPercent":2,"downloadUrl":"a"},
 				{"id":"b","i":0,"name":"B","size":1,"downloadPercent":100,"downloadUrl":"b"}]}]}`)
 		})
-		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account}
 		e.items[it.Hash] = it
 		var tor debrid.Torrent
 		body := fmt.Appendf(nil, `{"id":"s","status":4,"totalSize":2,"files":[
@@ -989,7 +989,7 @@ func TestAmbiguousFileOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.applyTorrent(it, tor, Settings{})
-		e.remoteTick()
+		e.remoteTick(e.boxes[0])
 		if starts := e.nextFiles(2, 0); len(starts) != 1 || starts[0].f.ID != "b" {
 			t.Errorf("index %q: wrong episode", index)
 		}
@@ -1000,7 +1000,7 @@ func TestRemoteProblemClears(t *testing.T) {
 	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","status":4,"totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1,"downloadPercent":30}]}]}`)
 	})
-	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account}
 	e.items[it.Hash] = it
 	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":4,"error":5,"errorString":"tracker indisponible","totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1}]}`), &tor); err != nil {
@@ -1010,7 +1010,7 @@ func TestRemoteProblemClears(t *testing.T) {
 	if !strings.Contains(it.notice, "tracker indisponible") || !it.observedAt.IsZero() {
 		t.Error("provider error not reported", it.notice)
 	}
-	e.remoteTick()
+	e.remoteTick(e.boxes[0])
 	if it.notice != "" || it.maint || it.Files[0].Percent != 30 {
 		t.Error("provider error not cleared", it)
 	}
@@ -1094,20 +1094,20 @@ func TestAddKeepsPollDeadline(t *testing.T) {
 		calls.Add(1)
 		w.WriteHeader(503)
 	})
-	e.items["a"] = &Item{Hash: "a", Phase: Remote, RemoteID: "a", Files: []*File{{ID: "f"}}}
-	e.activityPoll.next = time.Now().Add(-time.Second)
+	e.items["a"] = &Item{Hash: "a", Phase: Remote, Account: e.boxes[0].account, RemoteID: "a", Files: []*File{{ID: "f"}}}
+	e.boxes[0].activity.next = time.Now().Add(-time.Second)
 	if _, err := e.Add(AddRequest{Magnet: seedMagnet("b")}); err != nil {
 		t.Fatal(err)
 	}
-	e.remoteTick()
+	e.remoteTick(e.boxes[0])
 	if calls.Load() != 1 {
 		t.Fatal("an addition delayed a due poll")
 	}
-	backoff := e.activityPoll.next
+	backoff := e.boxes[0].activity.next
 	if _, err := e.Add(AddRequest{Magnet: seedMagnet("c")}); err != nil {
 		t.Fatal(err)
 	}
-	if e.activityPoll.next.Before(backoff) {
+	if e.boxes[0].activity.next.Before(backoff) {
 		t.Fatal("an addition shortened the backoff")
 	}
 }
@@ -1124,12 +1124,12 @@ func TestIndependentPolls(t *testing.T) {
 					fmt.Fprint(w, `{"success":true,"value":{"a":{"status":4,"downloadPercent":25,"files":[25]}}}`)
 				}
 			})
-			a := &Item{Hash: "a", Phase: Remote, RemoteID: "a", AddedAt: time.Now(), Files: []*File{{ID: "f"}}}
-			b := &Item{Hash: "b", Phase: Local, RemoteID: "b", Files: []*File{{ID: "g", Path: "video", Percent: 100}}}
+			a := &Item{Hash: "a", Phase: Remote, Account: e.boxes[0].account, RemoteID: "a", AddedAt: time.Now(), Files: []*File{{ID: "f"}}}
+			b := &Item{Hash: "b", Phase: Local, Account: e.boxes[0].account, RemoteID: "b", Files: []*File{{ID: "g", Path: "video", Percent: 100}}}
 			e.items["a"], e.items["b"] = a, b
-			e.remoteTick()
-			if broken == "activity" && b.Files[0].url != "url" || broken == "list" && (a.RemotePercent != 25 || time.Until(e.activityPoll.next) > 10*time.Second) {
-				t.Fatal("unrelated poll affected", a.RemotePercent, b.Files[0].url, e.activityPoll.next)
+			e.remoteTick(e.boxes[0])
+			if broken == "activity" && b.Files[0].url != "url" || broken == "list" && (a.RemotePercent != 25 || time.Until(e.boxes[0].activity.next) > 10*time.Second) {
+				t.Fatal("unrelated poll affected", a.RemotePercent, b.Files[0].url, e.boxes[0].activity.next)
 			}
 		})
 	}
@@ -1144,9 +1144,9 @@ func TestPollKeepsSuccessfulPages(t *testing.T) {
 		}
 	})
 	for _, id := range []string{"a", "b"} {
-		e.items[id] = &Item{Hash: id, Phase: Remote, RemoteID: id, Files: []*File{{ID: "f"}}}
+		e.items[id] = &Item{Hash: id, Phase: Remote, Account: e.boxes[0].account, RemoteID: id, Files: []*File{{ID: "f"}}}
 	}
-	e.remoteTick()
+	e.remoteTick(e.boxes[0])
 	if e.items["a"].RemotePercent != 23 || e.items["b"].missing != 0 {
 		t.Fatal("lost the first page or counted a failed page as an absence")
 	}
@@ -1165,12 +1165,12 @@ func TestOnlyConfirmedLossResubmits(t *testing.T) {
 			fmt.Fprint(w, `{"success":true,"value":[{"id":"s"}],"pagination":{"next":-1}}`)
 		}
 	})
-	it := &Item{Hash: "s", Phase: Remote, RemoteID: "s", Owned: true, Files: []*File{{ID: "f"}}}
+	it := &Item{Hash: "s", Phase: Remote, Account: e.boxes[0].account, RemoteID: "s", Owned: true, Files: []*File{{ID: "f"}}}
 	e.items["s"] = it
 	poll := func() {
 		for range 3 {
 			e.RetryAll()
-			e.remoteTick()
+			e.remoteTick(e.boxes[0])
 		}
 	}
 	poll()
@@ -1192,10 +1192,10 @@ func TestBadIDChecksOnlyAffectedGroup(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"success":true,"value":[{"id":"b","totalSize":1,"files":[{"id":"g","name":"video","size":1,"downloadPercent":100,"downloadUrl":"url"}]}]}`)
 	})
-	e.items["a"] = &Item{Hash: "a", Phase: Remote, RemoteID: "a", Files: []*File{{ID: "f"}}}
-	b := &Item{Hash: "b", Phase: Local, RemoteID: "b", Files: []*File{{ID: "g", Path: "video", Percent: 100}}}
+	e.items["a"] = &Item{Hash: "a", Phase: Remote, Account: e.boxes[0].account, RemoteID: "a", Files: []*File{{ID: "f"}}}
+	b := &Item{Hash: "b", Phase: Local, Account: e.boxes[0].account, RemoteID: "b", Files: []*File{{ID: "g", Path: "video", Percent: 100}}}
 	e.items["b"] = b
-	e.remoteTick()
+	e.remoteTick(e.boxes[0])
 	if e.items["a"].Phase != Pending || b.Phase != Local || b.Files[0].url != "url" {
 		t.Fatal("account check invalidated an unrelated transfer", e.items["a"].Phase, b.Phase)
 	}
@@ -1203,7 +1203,7 @@ func TestBadIDChecksOnlyAffectedGroup(t *testing.T) {
 
 func TestChangingInventory(t *testing.T) {
 	e := fileEngine(t)
-	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account}
 	e.items[it.Hash] = it
 	for i, name := range []string{"A", "B", "B", "B"} {
 		var tor debrid.Torrent
@@ -1220,7 +1220,7 @@ func TestChangingInventory(t *testing.T) {
 
 func TestFinishedEmptyInventoryCanBeRetried(t *testing.T) {
 	e := fileEngine(t)
-	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account}
 	e.items[it.Hash] = it
 	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":100,"downloadPercent":100,"files":[]}`), &tor); err != nil {
@@ -1257,7 +1257,7 @@ func TestRestoreUnreadyFile(t *testing.T) {
 
 func TestPartialListsKeepFinishedEpisodes(t *testing.T) {
 	e := fileEngine(t)
-	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account}
 	e.items[it.Hash] = it
 	a := `{"id":"a","name":"A.mkv","size":4,"downloadPercent":100,"downloadUrl":"a"}`
 	b := `{"id":"b","name":"B.mkv","size":4,"downloadPercent":100,"downloadUrl":"b"}`
@@ -1280,7 +1280,7 @@ func TestPartialListsKeepFinishedEpisodes(t *testing.T) {
 
 func TestJunkOnlyRelease(t *testing.T) {
 	e := fileEngine(t)
-	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account}
 	e.items[it.Hash] = it
 	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":100,"downloadPercent":100,"totalSize":3,"files":[
@@ -1306,16 +1306,16 @@ func TestFinishedButNotDelivered(t *testing.T) {
 			fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","status":100,"downloadPercent":100,"files":[
 				{"id":"a","i":0,"name":"film.mkv","size":2,"downloadPercent":100,"downloadUrl":"a"},{"id":"b","i":1,%s}]}]}`, tc.file)
 		})
-		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, RemoteID: "s"}
+		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account, RemoteID: "s"}
 		e.items[it.Hash] = it
 		for range 2 {
 			e.RetryAll()
-			e.remoteTick()
+			e.remoteTick(e.boxes[0])
 		}
 		if it.Phase == Remote && !it.noURLSince.IsZero() {
 			it.noURLSince = time.Now().Add(-11 * time.Minute)
 			e.RetryAll()
-			e.remoteTick()
+			e.remoteTick(e.boxes[0])
 		}
 		if it.Phase != tc.want || badRelease(it.ErrorKind) {
 			t.Errorf("%s: %s %s", tc.file, it.Phase, it.Error)
@@ -1331,10 +1331,10 @@ func TestBlockedActivity(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","status":4,"totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1,"downloadPercent":30}]}]}`)
 	})
-	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, RemoteID: "s", Files: []*File{{ID: "f", Path: "A", Size: 1}}}
+	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote, Account: e.boxes[0].account, RemoteID: "s", Files: []*File{{ID: "f", Path: "A", Size: 1}}}
 	e.items[it.Hash] = it
-	e.remoteTick()
-	if e.debridErr != "" || it.Files[0].Percent != 30 {
-		t.Errorf("/list did not take over: %q, %v %%", e.debridErr, it.Files[0].Percent)
+	e.remoteTick(e.boxes[0])
+	if e.boxes[0].err != "" || it.Files[0].Percent != 30 {
+		t.Errorf("/list did not take over: %q, %v %%", e.boxes[0].err, it.Files[0].Percent)
 	}
 }

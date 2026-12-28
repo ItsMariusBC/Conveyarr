@@ -1,13 +1,13 @@
 # Conveyarr
 
 Conveyarr remplace qBittorrent pour Radarr, Sonarr et Prowlarr. Les torrents
-passent par ton compte [Debrid-Link](https://debrid-link.com) ou
-[TorBox](https://torbox.app), puis
+passent par ton compte [Debrid-Link](https://debrid-link.com),
+[TorBox](https://torbox.app) ou les deux à la fois, puis
 [aria2](https://aria2.github.io) rapatrie les fichiers sur ton serveur avec
 plusieurs connexions. Radarr et Sonarr importent chacun leurs téléchargements.
 
 ```
-Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ou TorBox ──▸ aria2 ──▸ import
+Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link et/ou TorBox ──▸ aria2 ──▸ import
 ```
 
 - **Rien à régler dans Radarr et Sonarr** : un clic sur « Connecter » y ajoute
@@ -18,6 +18,10 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ou TorBox �
 - **Se répare tout seul** : un torrent sans sources, refusé ou sans vidéo passe
   en liste noire dans Radarr ou Sonarr, qui peut alors chercher une autre
   version.
+- **Deux débrideurs ensemble** : les torrents se répartissent entre tes deux
+  comptes. Si l’un atteint sa limite ou ne répond plus, l’autre prend le relais.
+- **Partage après le téléchargement** : les torrents restent sur ton débrideur
+  pendant la durée de ton choix, 72 h au départ.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -89,8 +93,9 @@ personne qui y a accès depuis ce réseau peut le créer.
 1. Crée ton compte.
 2. Dans les réglages, choisis ton débrideur et colle ta clé API
    [Debrid-Link](https://debrid-link.com/webapp/apikey) ou
-   [TorBox](https://torbox.app/settings). Conveyarr vérifie la clé avant de
-   l’utiliser ou de remplacer celle que tu as déjà enregistrée.
+   [TorBox](https://torbox.app/settings). « Les deux » demande une clé pour
+   chacun. Conveyarr vérifie la clé avant de l’utiliser ou de remplacer celle
+   que tu as déjà enregistrée.
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
    Sur le réseau Compose, indique par exemple `http://radarr:7878` pour Radarr
    et `http://conveyarr:8585` pour l'adresse de Conveyarr vue par tes applications.
@@ -185,12 +190,24 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   Relance la recherche après une heure ou si un résultat a expiré.
 - **Nettoyage de la seedbox** : Conveyarr ne retire que les torrents qu’il a
   ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
-- **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
-  reste partagé sur ton débrideur pendant 72 h après la fin du téléchargement.
-  Règle cette durée selon ce que ton tracker impose. Si Radarr ou Sonarr demande
-  une durée plus longue, elle s’applique. Seul un fichier `.torrent` indique que
-  le tracker est privé. Conveyarr essaie donc le fichier avant le magnet quand
+- **Partage** : tes fichiers sont importés sans attendre, mais chaque torrent
+  ajouté par Conveyarr reste sur ton débrideur pendant 72 h après la fin de son
+  téléchargement, puis il est retiré. Règle cette durée dans « Téléchargement »,
+  ou mets 0 pour retirer les torrents publics juste après l’import. L’historique
+  liste ces torrents et indique si le débrideur les envoie vraiment : c’est lui
+  qui décide, et il peut garder sans l’envoyer un torrent qu’il avait déjà en
+  cache. Un torrent gardé occupe ton compte : si une place manque, baisse la durée.
+- **Trackers privés** : ils ont leur propre durée minimale, 72 h au départ.
+  Règle-la selon ce que ton tracker impose. La plus longue s’applique, y compris
+  celle que Radarr ou Sonarr demande. Seul un fichier `.torrent` indique que le
+  tracker est privé. Conveyarr essaie donc le fichier avant le magnet quand
   Prowlarr propose les deux.
+- **Deux débrideurs à la fois** : chaque nouveau torrent part sur le compte qui
+  a le moins de téléchargements en cours. Il passe à l’autre si le premier est à
+  sa limite, ne répond pas ou n’accepte pas ce torrent. Un refus pour atteinte
+  aux droits ou fichier invalide est définitif, Conveyarr n’essaie pas l’autre.
+  Un transfert en cours ne change de compte que si le sien ne donne plus de liens
+  à cause d’une limite.
 - **Changement de débrideur ou de compte** : les transferts repartent avec les
   fichiers déjà rapatriés, et les torrents de l’ancien compte y restent. Une
   nouvelle clé du même compte ne change rien à la file. Conveyarr garde la clé
@@ -205,7 +222,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   télécharger comptent dans ces quotas. TorBox ne publie pas de compteurs :
   Conveyarr n’en affiche pas et réessaie plus tard quand une limite est atteinte.
 - **File d’attente de TorBox** : un torrent y attend une place selon ton
-  abonnement, puis Conveyarr le suit automatiquement.
+  abonnement, puis Conveyarr le suit automatiquement. Si tu utilises aussi
+  Debrid-Link et qu’il a de la place, le torrent y part au lieu d’attendre.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
   Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
   `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du

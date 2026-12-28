@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, debrids, message, type Settings } from '../api'
+import { api, inUse, message, names, type Settings } from '../api'
 import { Button, Note, useToast } from '../ui'
 import { Group, SectionTitle, Setting, TextSetting } from './SettingsParts'
 
@@ -13,7 +13,7 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
   setChanges: (next: Changes | ((current: Changes) => Changes)) => void
   hidden: boolean
 }) {
-  const service = debrids[settings.provider].name
+  const service = names(inUse(settings))
   const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
   const [original, setOriginal] = useState(values)
   const s = { ...values, ...changes }
@@ -50,7 +50,7 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
     }
   }
 
-  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedPrivateHours' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1 }: { unit?: string; hint?: string; min?: number; scale?: number } = {}) => (
+  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1 }: { unit?: string; hint?: string; min?: number; scale?: number } = {}) => (
     <Setting label={label} hint={hint}>
       {(id, hintId) => (
         <div className="input w-26 sm:w-32">
@@ -106,8 +106,9 @@ export function Downloads({ settings, reload, changes, setChanges, hidden }: {
             <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
           </Group>
           <Group title="Après l’import">
-            {toggle('removeRemote', `Nettoyer ${service}`, 'Seuls les torrents ajoutés par Conveyarr sont retirés.')}
-            {s.removeRemote && amount('seedPrivateHours', 'Partager les torrents de trackers privés pendant', 1440, { unit: 'h', hint: `Ils restent sur ${service} jusque-là. Tes fichiers sont importés sans attendre.` })}
+            {toggle('removeRemote', `Nettoyer ${service}`, 'Seuls les torrents ajoutés par Conveyarr sont retirés, à la fin de leur partage.')}
+            {s.removeRemote && amount('seedHours', 'Partager les torrents pendant', 1440, { unit: 'h', hint: `Après leur téléchargement, ils restent sur ${service} jusque-là. Tes fichiers sont importés sans attendre.` })}
+            {s.removeRemote && amount('seedPrivateHours', 'Au moins, pour les trackers privés', 1440, { unit: 'h', hint: 'La plus longue des deux durées s’applique.' })}
           </Group>
         </div>
       </div>

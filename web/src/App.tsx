@@ -1,6 +1,6 @@
 import { ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, debrids, LOGGED_OUT, message, useApi, type State } from './api'
+import { api, LOGGED_OUT, message, names, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
 import { Logo } from './Logo'
@@ -178,25 +178,35 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
 }
 
 function StatusBar({ state, rate, version }: { state: State; rate: number; version: string }) {
-  const { status, account, hasKey } = state
+  const { status, debrids, seeds } = state
+  const bad = debrids.filter((d) => d.account && !d.account.ok || d.error && !d.full)
+  const full = debrids.filter((d) => d.full)
+  const free = debrids.filter((d) => !d.full)
+  const named = (list: typeof debrids) => names(list.map((d) => d.id))
+  const problem = !status.ariaReady ? 'aria2 ne répond pas' : !debrids.length ? 'Débrideur à connecter'
+    : bad.length ? `${named(bad)} à vérifier`
+    : full.length && !free.length ? `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite` : undefined
+  const text = full.length ? `${named(full)} à sa limite, ${named(free)} prend le relais`
+    : debrids.every((d) => d.account) ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
+  const account = debrids.find((d) => d.id === 'debridlink')?.account // TorBox gives no counter
   const { dayCount, daySize } = account?.limits ?? {}
-  const service = debrids[state.provider].name
-  const problem = !status.ariaReady ? 'aria2 ne répond pas' : !hasKey ? 'Débrideur à connecter' : account && !account.ok || status.debridError ? `${service} à vérifier` : undefined
+  const quota = debrids.length > 1 ? `Quota ${names(['debridlink'])}` : 'Quota du jour'
   const quotas = [
     dayCount && `${dayCount.current} sur ${count(dayCount.value, 'torrent')}`,
     daySize && `${bytes(daySize.current)} sur ${bytes(daySize.value)}`,
   ].filter(Boolean)
   return (
     <footer className="flex h-8 shrink-0 items-center gap-x-5 overflow-hidden border-t border-base-300 bg-base-200 px-4 text-xs whitespace-nowrap text-muted tabular-nums md:px-5">
-      <span className="flex items-center gap-2">
-        <span aria-hidden className={cx('status', problem ? 'status-error' : 'status-success')} />
-        {problem ?? (account ? `${service} connecté` : 'Vérification…')}
+      <span className="flex min-w-0 items-center gap-2">
+        <span aria-hidden className={cx('status', problem ? 'status-error' : full.length ? 'status-warning' : 'status-success')} />
+        <span className="truncate">{problem ?? text}</span>
       </span>
-      {account?.ok && state.provider === 'debridlink' && ( // TorBox gives no counter
+      {account?.ok && (
         <span className="max-lg:hidden">
-          {account.limitsAt && quotas.length ? `Quota du jour à ${clock(account.limitsAt)} : ${quotas.join(', ')}` : 'Quota du jour indisponible'}
+          {account.limitsAt && quotas.length ? `${quota} à ${clock(account.limitsAt)} : ${quotas.join(', ')}` : `${quota} indisponible`}
         </span>
       )}
+      {seeds > 0 && <a href="#/historique" className="link-hover max-md:hidden">Partage : {count(seeds, 'torrent')}</a>}
       <span className="ml-auto">{rate > 0 ? <strong className="font-semibold text-primary">{speed(rate)}</strong> : 'À l’arrêt'}</span>
       {status.diskTotal > 0 && <span>{bytes(status.diskFree)} libres</span>}
       <span className="max-lg:hidden">Conveyarr {version}</span>

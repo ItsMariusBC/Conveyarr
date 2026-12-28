@@ -237,6 +237,8 @@ func (r row) progress() (status int, percent float64) {
 	switch {
 	case r.queued:
 		return debrid.StatusQueued, 0
+	case r.ready() && is("uploading", "forcedup", "stalledup"):
+		return debrid.StatusSeeding, 100
 	case r.ready():
 		return debrid.StatusFinished, 100
 	case is("failed", "error", "missing", "expired"):
@@ -465,7 +467,13 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	case added.ID > 0:
 		return row{ID: added.ID, Hash: hash}.torrent(), nil
 	case added.Queued > 0:
-		return row{ID: added.Queued, Hash: hash, queued: true}.torrent(), nil
+		t := row{ID: added.Queued, Hash: hash, queued: true}.torrent()
+		if r.NoQueue {
+			if gone, _ := c.Remove(ctx, t.ID); len(gone) == 1 {
+				return debrid.Torrent{}, failure("maxTransfer", "toutes les places de ton abonnement sont prises")
+			}
+		}
+		return t, nil
 	}
 	return debrid.Torrent{}, errors.New("ajout TorBox sans identifiant valide")
 }

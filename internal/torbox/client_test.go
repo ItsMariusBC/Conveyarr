@@ -106,7 +106,7 @@ func TestProgress(t *testing.T) {
 		{`{"download_state":"paused","progress":0.5}`, debrid.StatusPaused, 50},
 		{`{"download_state":"completed","progress":1}`, debrid.StatusVerifying, 99.9},
 		{`{"download_state":"uploading","progress":1,"download_finished":true}`, debrid.StatusVerifying, 99.9},
-		{`{"download_state":"uploading","progress":1,"download_finished":true,"download_present":true}`, debrid.StatusFinished, 100},
+		{`{"download_state":"uploading","progress":1,"download_finished":true,"download_present":true}`, debrid.StatusSeeding, 100},
 	} {
 		var r row
 		if err := json.Unmarshal([]byte(tc.row), &r); err != nil {

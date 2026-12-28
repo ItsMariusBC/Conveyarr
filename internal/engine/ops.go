@@ -143,11 +143,17 @@ func retry(it *Item) {
 
 func (e *Engine) wakeRetry() {
 	e.mu.Lock()
-	e.activityPoll.soon()
-	e.listPoll.soon()
+	e.pollSoon()
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
+}
+
+func (e *Engine) pollSoon() {
+	for _, b := range e.boxes {
+		b.activity.soon()
+		b.list.soon()
+	}
 }
 
 // RetryAll wakes up everything that waits, for example after a new API key.
@@ -158,7 +164,9 @@ func (e *Engine) RetryAll() {
 			it.nextTry, it.attempts = time.Time{}, 0
 		}
 	}
-	e.activityPoll, e.listPoll = poll{}, poll{}
+	for _, b := range e.boxes {
+		b.activity, b.list = poll{}, poll{}
+	}
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
@@ -443,10 +451,10 @@ func record(it *Item, tracked bool) Record {
 
 // Status is the health summary shown in the interface.
 type Status struct {
-	DebridError string `json:"debridError"`
-	AriaReady   bool   `json:"ariaReady"`
-	DiskFree    int64  `json:"diskFree"`
-	DiskTotal   int64  `json:"diskTotal"`
+	Debrids   []DebridStatus `json:"debrids"` // the main one first
+	AriaReady bool           `json:"ariaReady"`
+	DiskFree  int64          `json:"diskFree"`
+	DiskTotal int64          `json:"diskTotal"`
 }
 
 // Status returns the health summary.
@@ -454,7 +462,11 @@ func (e *Engine) Status() Status {
 	free, total := e.downloadSpace()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return Status{DebridError: e.debridErr, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
+	s := Status{Debrids: []DebridStatus{}, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
+	for _, b := range e.boxes {
+		s.Debrids = append(s.Debrids, DebridStatus{ID: b.dl.ID(), Error: b.err, Full: b.full()})
+	}
+	return s
 }
 
 // AppFolder prepares the actual destination, including any disambiguating suffix.

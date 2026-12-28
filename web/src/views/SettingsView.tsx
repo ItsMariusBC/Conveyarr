@@ -1,6 +1,6 @@
 import { ArrowRight01Icon, CloudIcon, Download04Icon, GridViewIcon, UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useId, useState, type ComponentProps, type ReactNode } from 'react'
-import { api, debrids, message, useApi, type Account, type Provider, type RefreshState, type Settings, type State } from '../api'
+import { api, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
 import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Segment } from '../Segment'
@@ -37,7 +37,8 @@ export function SettingsView({ section, state, refreshState, session }: {
   }
   const asked = sections.find((s) => s.id === section)
   const current = asked ?? (wide ? sections[0] : undefined)
-  const account = state?.account
+  const services = state?.debrids ?? []
+  const refused = services.filter((d) => d.account && !d.account.ok).map((d) => d.id)
   const apps = state?.apps ?? []
   const missing = apps.filter((a) => !a.connected).length
 
@@ -45,8 +46,8 @@ export function SettingsView({ section, state, refreshState, session }: {
 
   const summary: Record<(typeof sections)[number]['id'], { text: string; tone?: string }> = {
     debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
-      : !account ? { text: 'Vérification…' }
-      : account.ok ? { text: debrids[data.provider].name } : { text: `${debrids[data.provider].name} à vérifier`, tone: 'text-error' },
+      : refused.length ? { text: `${names(refused)} à vérifier`, tone: 'text-error' }
+      : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
     telechargement: Object.keys(changes).length ? { text: 'Modifications à enregistrer', tone: 'text-warning' } : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
     compte: { text: data.username },
@@ -84,7 +85,7 @@ export function SettingsView({ section, state, refreshState, session }: {
         </div>
         {/* The other sections stay in the page, with what was typed in them. */}
         <Section title="Débrideur" intro="Le service qui récupère les torrents avant leur envoi vers ton serveur." hidden={current?.id !== 'debrideur'}>
-          <Debrid settings={data} account={account} moving={state?.items.filter((t) => t.phase === 'remote' || t.phase === 'local').length ?? 0} reload={reload} />
+          <Debrids settings={data} state={state} reload={reload} />
         </Section>
         <Section title="Applications" intro="Conveyarr s’enregistre dans chaque application comme client de téléchargement." hidden={current?.id !== 'applications'}>
           <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
@@ -109,117 +110,181 @@ function Section({ title, intro, hidden, children }: { title: string; intro?: Re
   )
 }
 
-function Debrid({ settings, account, moving, reload }: { settings: Settings; account?: Account; moving: number; reload: () => Promise<void> }) {
-  const used = settings.provider
-  // The other service, from its choice until the server uses it.
-  const [choice, setChoice] = useState<Provider>()
+type Choice = Provider | 'both'
+const providers = Object.keys(debrids) as Provider[]
+
+function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
+  const used: Choice = settings.together ? 'both' : settings.provider
+  // Another choice, until the server uses it.
+  const [choice, setChoice] = useState<Choice>()
   const shown = choice ?? used
-  const { name, site, keys } = debrids[shown]
-  const saved = settings.savedKeys.includes(shown)
-  const [key, setKey] = useState('')
-  const [asking, setAsking] = useState<string>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
+  const missing = providers.filter((id) => !settings.savedKeys.includes(id))
+  const [keys, setKeys] = useState<Partial<Record<Provider, string>>>({})
+  const [asking, setAsking] = useState<{ provider: Provider; key: string; moving: number }>()
+  const [busy, setBusy] = useState<Provider>()
+  const [error, setError] = useState<{ provider: Provider; text: string }>()
   const toast = useToast()
-  const hint = useId()
 
   /** Checks a new key, or the saved one, then uses this service. */
-  const save = async (provider: Provider, debridKey: string) => {
+  const save = async (provider: Provider, debridKey: string, together: boolean) => {
     setAsking(undefined)
-    setBusy(true)
+    setBusy(provider)
     setError(undefined)
     try {
-      await api('PUT', '/settings', { provider, debridKey })
+      await api('PUT', '/settings', { provider, debridKey, together })
       toast(`Compte ${debrids[provider].name} connecté`)
-      setKey('')
+      setKeys((all) => ({ ...all, [provider]: '' }))
       await reload()
-      setChoice(undefined)
+      // The choice of both stays until the second key.
+      if (!together || missing.every((id) => id === provider)) setChoice(undefined)
     } catch (e) {
-      setError(message(e))
+      setError({ provider, text: message(e) })
     } finally {
-      setBusy(false)
+      setBusy(undefined)
     }
   }
-  const start = (provider: Provider, debridKey = '') => {
-    if (provider !== used && moving > 0) setAsking(debridKey)
-    else save(provider, debridKey)
+  const start = (provider: Provider, key = '', next = shown) => {
+    const moving = state?.items.filter((t) => (t.phase === 'remote' || t.phase === 'local') && t.provider !== provider).length ?? 0
+    if (next !== 'both' && next !== used && moving > 0) setAsking({ provider, key, moving })
+    else save(provider, key, next === 'both')
   }
   const cancel = () => {
     setAsking(undefined)
-    if (!asking) setChoice(undefined)
+    if (!asking?.key) setChoice(undefined)
   }
-  const choose = (next: Provider) => {
+  const choose = (next: Choice) => {
     setChoice(next === used ? undefined : next)
     if (busy) return
-    setKey('')
+    setKeys({})
     setError(undefined)
-    if (next !== used && settings.savedKeys.includes(next)) start(next)
+    if (next === used) return
+    if (next !== 'both') {
+      if (!missing.includes(next)) start(next, '', next)
+    } else if (!missing.length) start(providers.find((id) => id !== settings.provider)!, '', next)
   }
 
-  const { dayCount, daySize } = account?.limits ?? {}
+  const current = inUse(settings)
+  let status = ''
+  if (busy) status = 'Vérification…'
+  else if (shown === 'both') {
+    status = !missing.length && used === 'both' ? 'Chaque torrent part sur le moins chargé. Si l’un atteint sa limite, l’autre prend le relais.'
+      : !missing.length ? `${names(current)} reste utilisé seul tant que l’autre compte n’est pas connecté.`
+      : missing.length > 1 ? 'Enregistre tes deux clés pour les utiliser ensemble.' : `Enregistre aussi ta clé ${names(missing)} pour utiliser les deux.`
+  } else if (shown !== used) {
+    status = !settings.hasKey ? `Enregistre ta clé ${debrids[shown].name} pour l’utiliser.`
+      : `${names(current)} ${current.length > 1 ? 'restent utilisés' : 'reste utilisé'} tant que ${debrids[shown].name} n’est pas connecté.`
+  }
   return (
     <>
       <Group>
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <div className="min-w-0 flex-1 basis-60">
             <p className="text-sm font-medium">Service</p>
-            <p role="status" className="text-sm text-pretty text-muted">
-              {shown !== used && (busy ? 'Vérification…' : settings.hasKey ? `${debrids[used].name} reste utilisé tant que ${name} n’est pas connecté.` : `Enregistre ta clé ${name} pour l’utiliser.`)}
-            </p>
+            <p role="status" className="text-sm text-pretty text-muted">{status}</p>
           </div>
           <div className="max-sm:w-full">
-            <Segment label="Service" value={shown} onChange={choose} items={(Object.keys(debrids) as Provider[]).map((id) => ({ value: id, label: debrids[id].name }))} />
+            <Segment label="Service" value={shown} onChange={choose} items={[...providers.map((id) => ({ value: id as Choice, label: debrids[id].name })), { value: 'both', label: 'Les deux' }]} />
           </div>
         </div>
       </Group>
-      {shown === used && settings.hasKey && account && !account.ok && <Note tone="bad">{account.error ?? 'Compte à vérifier.'}</Note>}
-      {shown === used && settings.hasKey && account?.ok && (
-        <Group title="Abonnement">
-          <div className="flex flex-wrap justify-between gap-x-4 text-sm">
-            <span className="font-medium">{premium(account)}</span>
-            {account.limitsAt && <span className="text-muted tabular-nums">Quotas relevés à {clock(account.limitsAt)}</span>}
-          </div>
-          {(dayCount || daySize) && (
-            <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
-              {dayCount && <Quota label="Torrents du jour" {...dayCount} />}
-              {daySize && <Quota label="Volume du jour" {...daySize} format={bytes} />}
-            </div>
-          )}
-        </Group>
-      )}
-      <Group title="Accès">
-        <form
-          className="space-y-3"
-          onSubmit={(e) => {
-            e.preventDefault()
-            start(shown, key)
-          }}
-        >
-          <KeyField label={`Clé API ${name}`} value={key} onChange={setKey} placeholder="Colle ta clé ici" aria-describedby={hint} />
-          {error && <Note tone="bad">{error}</Note>}
-          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-            <p id={hint} className="min-w-0 flex-1 basis-60 text-sm text-pretty text-muted">
-              {saved && 'Une clé est enregistrée, colle une autre clé pour la remplacer. '}
-              Tu trouveras ta clé sur{' '}
-              <a href={keys} target="_blank" rel="noreferrer" className="link text-base-content">{site}</a>.
-            </p>
-            <Button type="submit" tone="strong" busy={busy} disabled={!key.trim() && (shown === used || !saved)}>
-              {busy ? 'Vérification…' : shown === used ? 'Enregistrer la clé' : `Utiliser ${name}`}
-            </Button>
-          </div>
-        </form>
-      </Group>
-      {asking !== undefined && (
-        <Dialog title={`Passer à ${name} ?`} onClose={cancel}>
+      {(shown === 'both' ? providers : [shown]).map((id) => {
+        const saved = !missing.includes(id)
+        // A saved key that was refused can be tried again.
+        const retry = shown !== used && saved && (shown !== 'both' || !missing.length && id !== settings.provider)
+        return (
+          <Access
+            key={id}
+            id={id}
+            named={shown === 'both'}
+            debrid={state?.debrids.find((d) => d.id === id)}
+            saved={saved}
+            value={keys[id] ?? ''}
+            onChange={(key) => setKeys({ ...keys, [id]: key })}
+            error={error?.provider === id ? error.text : undefined}
+            busy={busy === id}
+            disabled={!!busy || !keys[id]?.trim() && !retry}
+            action={shown === used || shown === 'both' && !retry ? 'Enregistrer la clé' : `Utiliser ${shown === 'both' ? 'les deux' : debrids[id].name}`}
+            onSubmit={() => start(id, keys[id])}
+          />
+        )
+      })}
+      {asking && (
+        <Dialog title={`Passer à ${debrids[asking.provider].name} ?`} onClose={cancel}>
           <p className="text-sm text-pretty text-muted">
-            {moving === 1 ? 'Le transfert en cours sera ajouté' : `Les ${moving} transferts en cours seront ajoutés`} à {name}. Conveyarr garde les fichiers déjà reçus. Les torrents déjà ajoutés restent sur ton compte {debrids[used].name}.
+            {asking.moving === 1 ? 'Le transfert en cours' : `Les ${asking.moving} transferts en cours`} sur {names(current.filter((id) => id !== asking.provider))} {asking.moving === 1 ? 'sera ajouté' : 'seront ajoutés'} à {debrids[asking.provider].name}. Conveyarr garde les fichiers déjà reçus. Les torrents déjà ajoutés restent sur ton compte {names(current.filter((id) => id !== asking.provider))}.
           </p>
           <div className="modal-action">
             <Button onClick={cancel}>Annuler</Button>
-            <Button tone="strong" onClick={() => save(shown, asking)}>Utiliser {name}</Button>
+            <Button tone="strong" onClick={() => save(asking.provider, asking.key, false)}>Utiliser {debrids[asking.provider].name}</Button>
           </div>
         </Dialog>
       )}
+    </>
+  )
+}
+
+/** The subscription and the key of a service, in one group when both are shown. */
+function Access({ id, named, debrid, saved, value, onChange, error, busy, disabled, action, onSubmit }: {
+  id: Provider
+  named: boolean
+  debrid?: Debrid
+  saved: boolean
+  value: string
+  onChange: (key: string) => void
+  error?: string
+  busy: boolean
+  disabled: boolean
+  action: string
+  onSubmit: () => void
+}) {
+  const hint = useId()
+  const { name, site, keys } = debrids[id]
+  const account = debrid?.account
+  const { dayCount, daySize } = account?.limits ?? {}
+  const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : debrid?.error
+  const note = problem && <Note tone="bad">{problem}</Note>
+  const subscription = account?.ok && (
+    <>
+      <div className="flex flex-wrap justify-between gap-x-4 text-sm">
+        <span className="font-medium">{premium(account)}</span>
+        {account.limitsAt && <span className="text-muted tabular-nums">Quotas relevés à {clock(account.limitsAt)}</span>}
+      </div>
+      {(dayCount || daySize) && (
+        <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+          {dayCount && <Quota label="Torrents du jour" {...dayCount} />}
+          {daySize && <Quota label="Volume du jour" {...daySize} format={bytes} />}
+        </div>
+      )}
+    </>
+  )
+  const form = (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSubmit()
+      }}
+    >
+      <KeyField label={`Clé API ${name}`} value={value} onChange={onChange} placeholder="Colle ta clé ici" aria-describedby={hint} />
+      {error && <Note tone="bad">{error}</Note>}
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <p id={hint} className="min-w-0 flex-1 basis-60 text-sm text-pretty text-muted">
+          {saved && 'Une clé est enregistrée, colle une autre clé pour la remplacer. '}
+          Tu trouveras ta clé sur{' '}
+          <a href={keys} target="_blank" rel="noreferrer" className="link text-base-content">{site}</a>.
+        </p>
+        <Button type="submit" tone="strong" busy={busy} disabled={disabled}>
+          {busy ? 'Vérification…' : action}
+        </Button>
+      </div>
+    </form>
+  )
+  if (named) return <Group title={name}>{note && <div>{note}</div>}{subscription}{form}</Group>
+  return (
+    <>
+      {note}
+      {subscription && <Group title="Abonnement">{subscription}</Group>}
+      <Group title="Accès">{form}</Group>
     </>
   )
 }

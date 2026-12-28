@@ -12,7 +12,6 @@ import (
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
-	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
 
 func onTorBox(s *engine.Settings) { s.Provider = "torbox" }
@@ -77,7 +76,7 @@ func TestTorBoxRefusals(t *testing.T) {
 	}
 	// A torrent of the user is used, never deleted.
 	link, _ := magnet("Film.mkv")
-	if _, err := r.eng.Debrid.Add(context.Background(), debrid.Request{Magnet: link}); err != nil {
+	if _, err := r.eng.DebridClients()[0].Add(context.Background(), debrid.Request{Magnet: link}); err != nil {
 		t.Fatal(err)
 	}
 	hash := r.add("Film.mkv")
@@ -145,9 +144,8 @@ func TestSwitchDebrid(t *testing.T) {
 	if v, _ := r.eng.Item(hash); v.Phase != engine.Remote {
 		t.Fatal(v)
 	}
-	first := r.eng.DebridClient()
 	before := r.eng.Config.Get()
-	if err := r.eng.SetDebrid(t.Context(), torbox.New(r.url).ForAccount("box"), "box", "42"); err != nil {
+	if err := r.eng.SetDebrid(t.Context(), "torbox", "box", "42", false); err != nil {
 		t.Fatal(err)
 	}
 	r.until("added to TorBox", 10*time.Second, func() bool { return slices.Equal(r.fake.BoxNames(), []string{"SLOW.mkv"}) })
@@ -162,7 +160,7 @@ func TestSwitchDebrid(t *testing.T) {
 	}
 
 	// What waits for its removal on TorBox is not looked for on Debrid-Link.
-	r.eng.SetDebrid(t.Context(), first.ForAccount("test"), "test", before.DebridAccount)
+	r.eng.SetDebrid(t.Context(), "debridlink", "test", before.DebridAccount, false)
 	if set := r.eng.Config.Get(); set.Provider != "debridlink" || set.DebridKey != "test" || set.DebridScope != before.DebridScope || set.Debrid("torbox").Account != "42" || len(set.OtherDebrids) != 1 {
 		t.Error("the first access did not come back")
 	}

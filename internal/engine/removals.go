@@ -32,11 +32,21 @@ func (r *removal) extend(set Settings) {
 	}
 }
 
+// until returns when the torrent may leave its seedbox. A shorter general
+// setting applies at once, what a tracker requires only grows.
+func (r removal) until(set Settings) time.Time {
+	if r.DoneAt.IsZero() {
+		return r.After
+	}
+	return later(r.After, r.DoneAt.Add(time.Duration(set.SeedHours)*time.Hour))
+}
+
 func removalFor(it *Item, set Settings) removal {
 	if !it.Owned || it.Account == "" || !set.RemoveRemote {
 		return removal{}
 	}
-	r := removal{ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
+	total, _ := it.size()
+	r := removal{Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
 	r.extend(set)
 	return r
 }
@@ -87,17 +97,17 @@ func (e *Engine) saveRemovals() bool {
 
 func (e *Engine) needed(r removal) bool {
 	for _, it := range e.items {
-		if it.RemoteID == r.ID || it.Hash == r.Hash && !it.Imported {
+		if it.RemoteID == r.ID && it.Account == r.Account || it.Hash == r.Hash && !it.Imported {
 			return true
 		}
 	}
 	return false
 }
 
-func (e *Engine) runRemovals() {
+func (e *Engine) runRemovals(b *seedbox) {
 	e.mu.Lock()
 	set := e.Config.Get()
-	if e.mutating || !set.RemoveRemote || time.Now().Before(e.nextRemoval) {
+	if b.mutating || !set.RemoveRemote || time.Now().Before(b.nextRemoval) {
 		e.mu.Unlock()
 		return
 	}
@@ -105,12 +115,12 @@ func (e *Engine) runRemovals() {
 	sent := map[string]removal{}
 	changed := false
 	for i, r := range e.removals {
-		if r.Account == "" || r.Account != e.account || r.Hash == "" {
+		if r.Account == "" || r.Account != b.account || r.Hash == "" {
 			continue
 		}
 		e.removals[i].extend(set)
 		changed = changed || r != e.removals[i]
-		if time.Now().After(e.removals[i].After) && !e.needed(r) {
+		if time.Now().After(e.removals[i].until(set)) && !e.needed(r) {
 			ids = append(ids, r.ID)
 			sent[r.ID] = e.removals[i]
 		}
@@ -122,8 +132,8 @@ func (e *Engine) runRemovals() {
 		e.mu.Unlock()
 		return
 	}
-	e.mutating = true
-	dl, account := e.Debrid, e.account
+	b.mutating = true
+	dl := b.dl
 	e.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
@@ -133,14 +143,14 @@ func (e *Engine) runRemovals() {
 	var confirmed []string
 	if err == nil {
 		e.mu.Lock()
-		if e.account != account {
+		if !slices.Contains(e.boxes, b) {
 			e.mu.Unlock()
 			return
 		}
 		set = e.Config.Get()
 		ids = ids[:0]
 		for i, r := range e.removals {
-			if sent[r.ID] != r {
+			if r.Account != b.account || sent[r.ID] != r {
 				continue
 			}
 			delete(sent, r.ID)
@@ -150,7 +160,7 @@ func (e *Engine) runRemovals() {
 			t := ts[r.ID]
 			if !strings.EqualFold(t.Hash, r.Hash) || r.Hash == "" {
 				slog.Warn("torrent conservé sur "+dl.Name()+", empreinte non confirmée", "id", r.ID)
-				e.nextRemoval = time.Now().Add(time.Minute)
+				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
 			r.ID = t.ID // TorBox gives another one to a torrent that leaves its queue
@@ -159,11 +169,11 @@ func (e *Engine) runRemovals() {
 			}
 			r.extend(set)
 			e.removals[i] = r
-			if time.Now().Before(r.After) {
+			if time.Now().Before(r.until(set)) {
 				continue
 			}
-			if r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
-				e.nextRemoval = time.Now().Add(time.Minute)
+			if set.SeedHours > 0 && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
+				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
 			sent[r.ID] = r
@@ -189,10 +199,10 @@ func (e *Engine) runRemovals() {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.account != account {
+	b.mutating = false
+	if !slices.Contains(e.boxes, b) {
 		return
 	}
-	e.mutating = false
 	e.removals = slices.DeleteFunc(e.removals, func(r removal) bool {
 		if sent[r.ID] != r || !slices.Contains(confirmed, r.ID) {
 			return false
@@ -202,7 +212,7 @@ func (e *Engine) runRemovals() {
 	})
 	if err != nil || len(sent) > 0 {
 		slog.Warn("retraits sur "+dl.Name()+" non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
-		e.nextRemoval = time.Now().Add(time.Minute)
+		b.nextRemoval = time.Now().Add(time.Minute)
 	}
 	e.saveRemovals()
 }

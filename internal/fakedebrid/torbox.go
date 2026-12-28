@@ -150,6 +150,10 @@ func (s *Server) queued(e *entry) bool {
 	return false
 }
 
+func inCache(e *entry) bool {
+	return !slices.ContainsFunc([]string{"SLOW", "DEAD", "PREPARE", "META", "QUEUED"}, func(w string) bool { return strings.Contains(e.name, w) })
+}
+
 func boxID(e *entry) int {
 	n, _ := strconv.Atoi(e.id)
 	return n
@@ -167,6 +171,8 @@ func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
 		state = "metaDL"
 	case !present:
 		state = "downloading"
+	case !inCache(e):
+		state = "uploading"
 	}
 	speed := 0
 	if state == "downloading" {
@@ -222,7 +228,7 @@ func (s *Server) boxAdd(w http.ResponseWriter, r *http.Request) {
 	for i := range e.files {
 		e.files[i].id = "box" + e.files[i].id
 	}
-	cached := !slices.ContainsFunc([]string{"SLOW", "DEAD", "PREPARE", "META", "QUEUED"}, func(w string) bool { return strings.Contains(e.name, w) })
+	cached := inCache(e)
 	if !cached && r.FormValue("add_only_if_cached") == "true" {
 		unboxed(w, 404, "DOWNLOAD_NOT_CACHED")
 		return

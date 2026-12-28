@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -160,15 +159,11 @@ func run(port string, logs *server.Logs) error {
 	} else if aria, err = aria2.Spawn(ctx, env("ARIA2_BIN", "aria2c"), config, downloads, func() aria2.Tuning { return cfg.Get().Tuning() }); err != nil {
 		return err
 	}
-	debrids := []debrid.Client{
+	services := []debrid.Client{
 		debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return "" }),
 		torbox.New(os.Getenv("TORBOX_API_URL")),
 	}
-	dl := debrids[0]
-	if i := slices.IndexFunc(debrids, func(c debrid.Client) bool { return c.ID() == cfg.Get().Provider }); i > 0 {
-		dl = debrids[i]
-	}
-	eng, err := engine.New(db, cfg, dl, aria, downloads)
+	eng, err := engine.New(db, cfg, services, aria, downloads)
 	if err != nil {
 		cancel()
 		aria.Wait()
@@ -176,7 +171,7 @@ func run(port string, logs *server.Logs) error {
 	}
 	eng.Start(ctx)
 
-	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy, Debrids: debrids}
+	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy}
 	srv := httpServer(signals, web.Handler())
 	serving = true
 	watcherDone := make(chan struct{})

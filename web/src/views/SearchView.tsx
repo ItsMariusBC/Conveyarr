@@ -1,6 +1,6 @@
 import { ArrowDown01Icon, Download04Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, debrids, message, type Addition, type RefreshState, type Release, type State } from '../api'
+import { api, message, type Addition, type RefreshState, type Release, type State } from '../api'
 import { CategorySelect, useDestination } from '../AddDialog'
 import { bytes, count, day, when } from '../format'
 import { Segment } from '../Segment'
@@ -78,7 +78,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
       const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category })
       setSent((s) => ({ ...s, [r.token]: result }))
       const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
-      toast(result.status === 'added' ? `Torrent accepté par ${debrids[state.provider].name}` : actions[result.status] + retry)
+      toast(result.status === 'added' ? 'Torrent accepté' : actions[result.status] + retry)
       refresh()
     } catch (e) {
       setSent(({ [r.token]: _, ...rest }) => rest)

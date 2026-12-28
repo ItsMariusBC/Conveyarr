@@ -220,6 +220,9 @@ type Request struct {
 	CachedOnly bool
 	// Seed asks to share it, whatever the account's settings say.
 	Seed bool
+	// NoQueue refuses the torrent, with maxTransfer, rather than let it wait for
+	// a place on the service.
+	NoQueue bool
 }
 
 // File is a file of a remote torrent. Path keeps the torrent's folders.

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,16 +54,16 @@ type Server struct {
 	Logs         *Logs
 	Version      string
 	TrustedProxy netip.Addr
-	Debrids      []debrid.Client // the services the user can choose, without key
 
 	mu            sync.Mutex
 	fails         map[loginClient]*loginFails
 	checks        chan struct{}
 	releases      map[string]cachedRelease
 	accountMu     sync.Mutex
-	account       *accountInfo // nil until the first check ends
-	accAt         time.Time
-	accBusy       bool
+	accounts      map[string]*accountCheck // by service
+	seedsMu       sync.Mutex
+	seeds         []engine.Seed
+	seedsAt       time.Time
 	tuningMu      sync.Mutex
 	tuningPending bool
 	lastReady     time.Time
@@ -89,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	s.fails = map[loginClient]*loginFails{}
 	s.checks = make(chan struct{}, 2)
 	s.releases = map[string]cachedRelease{}
+	s.accounts = map[string]*accountCheck{}
 	mux := http.NewServeMux()
 	s.qbitRoutes(mux)
 	s.apiRoutes(mux)
@@ -457,6 +459,12 @@ type accountInfo struct {
 	LimitsAt int64                   `json:"limitsAt,omitempty"`
 }
 
+type accountCheck struct {
+	info *accountInfo // nil until the first check ends
+	at   time.Time
+	busy bool
+}
+
 func keyRejected(err error) bool {
 	code := debrid.Code(err)
 	return code == "badToken" || code == "access_denied"
@@ -485,39 +493,45 @@ func readAccount(ctx context.Context, dl debrid.Client) (accountInfo, error) {
 	return info, nil
 }
 
-// accountStatus returns the last known account and refreshes it in the
-// background, so that a slow service never holds the page.
-func (s *Server) accountStatus() *accountInfo {
+// accountStatus returns the last known account of a service and refreshes it in
+// the background, so that a slow service never holds the page.
+func (s *Server) accountStatus(dl debrid.Client) *accountInfo {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
+	c := s.accounts[dl.ID()]
+	if c == nil {
+		c = &accountCheck{}
+		s.accounts[dl.ID()] = c
+	}
 	ttl := 10 * time.Minute
-	if s.account == nil || s.account.LimitsAt == 0 {
+	if c.info == nil || c.info.LimitsAt == 0 {
 		ttl = time.Minute
 	}
-	if !s.accBusy && time.Since(s.accAt) >= ttl {
-		s.accBusy = true
-		key, dl := s.Engine.Config.Get().DebridKey, s.Engine.DebridClient()
+	if !c.busy && time.Since(c.at) >= ttl {
+		c.busy = true
+		key := s.Engine.Config.Get().DebridKey
 		go func() {
 			info, _ := readAccount(context.Background(), dl)
 			s.accountMu.Lock()
 			defer s.accountMu.Unlock()
-			s.accBusy = false
+			c.busy = false
 			// A key saved meanwhile comes with its own, newer account.
-			if s.Engine.DebridClient() == dl {
-				s.account, s.accAt = &info, time.Now()
-				// Remember an environment key's account before the key expires.
-				if info.OK && s.Engine.Config.Get().DebridAccount == "" {
-					if err := s.Engine.Config.Update(func(set *engine.Settings) error {
-						if set.DebridKey == key {
-							set.DebridAccount = info.identity
-						}
-						return nil
-					}); err != nil {
-						slog.Warn("compte "+dl.Name()+" non enregistré", "err", err)
+			if !slices.Contains(s.Engine.DebridClients(), dl) {
+				return
+			}
+			c.info, c.at = &info, time.Now()
+			// Remember an environment key's account before the key expires.
+			if set := s.Engine.Config.Get(); info.OK && set.Provider == dl.ID() && set.DebridAccount == "" {
+				if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+					if set.Provider == dl.ID() && set.DebridKey == key {
+						set.DebridAccount = info.identity
 					}
+					return nil
+				}); err != nil {
+					slog.Warn("compte "+dl.Name()+" non enregistré", "err", err)
 				}
 			}
 		}()
 	}
-	return s.account
+	return c.info
 }

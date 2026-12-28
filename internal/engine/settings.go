@@ -20,15 +20,19 @@ type Settings struct {
 	DebridKey     string `json:"debridKey"`
 	DebridScope   string `json:"debridScope,omitempty"`
 	DebridAccount string `json:"debridAccount,omitempty"`
-	// OtherDebrids keeps the access to the services not in use.
+	// OtherDebrids keeps the access to the other services.
 	OtherDebrids map[string]DebridAccess `json:"otherDebrids,omitempty"`
+	// Together uses every service that has a key.
+	Together bool `json:"together,omitempty"`
 	// CachedOnly refuses torrents that the seedbox does not already have.
 	CachedOnly bool `json:"cachedOnly"`
 	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
 	// they are deleted here.
 	RemoveRemote bool `json:"removeRemote"`
-	// SeedPrivateHours delays that deletion for the torrents of private
-	// trackers, which ban those who stop sharing too early.
+	// SeedHours delays that deletion after the download on the seedbox.
+	SeedHours int `json:"seedHours"`
+	// SeedPrivateHours does so for the torrents of private trackers, which ban
+	// those who stop sharing too early.
 	SeedPrivateHours int `json:"seedPrivateHours"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
@@ -75,6 +79,7 @@ func defaults() Settings {
 	return Settings{
 		RemoveRemote: true,
 
+		SeedHours:        72,
 		SeedPrivateHours: 72,
 
 		AutoBlocklist: true,
@@ -110,6 +115,7 @@ func (s *Settings) normalize() {
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
 	s.LimitKB = max(0, s.LimitKB)
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
+	s.SeedHours = clamp(s.SeedHours, 0, 60*24)
 	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
 	var ext []string
 	for _, e := range s.IgnoreExt {

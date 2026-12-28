@@ -17,6 +17,7 @@ import (
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
@@ -198,18 +199,18 @@ func TestOldAccountRefreshCannotReplaceValidation(t *testing.T) {
 			}
 			return `{"success":true,"value":{}}`
 		})
-		eng, err := engine.New(db, cfg, dl, nil, dir)
+		eng, err := engine.New(db, cfg, []debrid.Client{dl}, nil, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := &Server{Engine: eng}
-		s.accountStatus()
+		s := &Server{Engine: eng, accounts: map[string]*accountCheck{}}
+		s.accountStatus(eng.DebridClients()[0])
 		synctest.Wait()
 		w := httptest.NewRecorder()
-		s.saveKey(w, httptest.NewRequest("PUT", "/api/settings", nil), "debridlink", "test")
+		s.saveKey(w, httptest.NewRequest("PUT", "/api/settings", nil), "debridlink", "test", false)
 		close(resume)
 		synctest.Wait()
-		if info := s.accountStatus(); w.Code != 200 || info == nil || info.Premium != 2 {
+		if info := s.accountStatus(eng.DebridClients()[0]); w.Code != 200 || info == nil || info.Premium != 2 {
 			t.Fatal(w.Code, info)
 		}
 	})

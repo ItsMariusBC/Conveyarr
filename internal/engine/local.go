@@ -213,6 +213,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 	now := time.Now()
 	var out []ref
 	for _, it := range items {
+		b := e.seedbox(it.Account)
 		// Queue the big files first: subtitles then fill the last slots.
 		files := slices.Clone(it.Files)
 		slices.SortStableFunc(files, func(a, b *File) int { return cmp.Compare(b.Size, a.Size) })
@@ -223,7 +224,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			if !f.ready() || now.Before(f.next) {
 				continue
 			}
-			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && !f.empty && (f.url == "" || now.Before(e.nextLink)) {
+			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && !f.empty && (f.url == "" || b == nil || now.Before(b.nextLink)) {
 				continue
 			}
 			left := e.missingSpace(it, f)
@@ -273,7 +274,8 @@ func (e *Engine) start(r ref, set Settings) {
 		}
 		return
 	}
-	if !f.empty && time.Now().Before(e.nextLink) {
+	b := e.seedbox(it.Account)
+	if !f.empty && (b == nil || time.Now().Before(b.nextLink)) {
 		return
 	}
 	err := e.checkPart(it)
@@ -286,7 +288,11 @@ func (e *Engine) start(r ref, set Settings) {
 	var url string
 	var linkErr error
 	if err == nil {
-		dir, ours, empty, dl := e.partDir(it), f.SourceID == partial, f.empty, e.Debrid
+		dir, ours, empty := e.partDir(it), f.SourceID == partial, f.empty
+		var dl debrid.Client
+		if !empty {
+			dl = b.dl
+		}
 		e.mu.Unlock() // a slow disk must not block the interface
 		if err = prepareFile(dir, f.Path, ours); err == nil && !empty {
 			ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
@@ -310,7 +316,7 @@ func (e *Engine) start(r ref, set Settings) {
 		return
 	}
 	if linkErr != nil {
-		e.linkFailed(it, f, linkErr)
+		e.linkFailed(b, it, f, linkErr)
 		return
 	}
 	gid, path := RandomToken(8), e.partPath(it, f)
@@ -343,7 +349,7 @@ func (e *Engine) start(r ref, set Settings) {
 }
 
 // linkFailed tells a file without a link from a service that gives none now.
-func (e *Engine) linkFailed(it *Item, f *File, err error) {
+func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 	switch debrid.Code(err) {
 	case "badId", "notAddTorrent":
 		e.fileFailed(it, f, "", err.Error())
@@ -355,8 +361,16 @@ func (e *Engine) linkFailed(it *Item, f *File, err error) {
 		wait = time.Until(de.RetryAt)
 	} else if debrid.Code(err) == "maxData" {
 		wait = 30 * time.Minute
+		if slices.ContainsFunc(e.boxes, func(o *seedbox) bool { return o != b && !o.full() }) {
+			slog.Warn("torrent repris par un autre service", "nom", it.Name, "raison", err)
+			e.limited(b, err)
+			e.leave(it, e.Config.Get())
+			it.resetAccount()
+			e.save(it)
+			kick(e.kickSubmit)
+		}
 	}
-	e.nextLink = time.Now().Add(wait)
+	b.nextLink = time.Now().Add(wait)
 	it.notice = err.Error()
 	slog.Warn("lien de téléchargement indisponible", "fichier", f.Path, "raison", err, "nouvel essai dans", wait.Round(time.Second))
 }
