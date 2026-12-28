@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
 const (
@@ -222,7 +223,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 			if !f.ready() || now.Before(f.next) {
 				continue
 			}
-			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && f.url == "" && !f.empty {
+			if f.GID != "" && f.ariaState != "paused" || f.GID == "" && !f.empty && (f.url == "" || now.Before(e.nextLink)) {
 				continue
 			}
 			left := e.missingSpace(it, f)
@@ -272,18 +273,28 @@ func (e *Engine) start(r ref, set Settings) {
 		}
 		return
 	}
+	if !f.empty && time.Now().Before(e.nextLink) {
+		return
+	}
 	err := e.checkPart(it)
 	if os.IsNotExist(err) { // restored configuration without the downloads
 		if err = e.reservePart(it); err == nil {
 			err = e.save(it)
 		}
 	}
+	remote := f.url
+	var url string
+	var linkErr error
 	if err == nil {
-		dir, ours := e.partDir(it), f.SourceID == partial
+		dir, ours, empty, dl := e.partDir(it), f.SourceID == partial, f.empty, e.Debrid
 		e.mu.Unlock() // a slow disk must not block the interface
-		err = prepareFile(dir, f.Path, ours)
+		if err = prepareFile(dir, f.Path, ours); err == nil && !empty {
+			ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+			url, linkErr = dl.Link(ctx, remote)
+			cancel()
+		}
 		e.mu.Lock()
-		if e.items[it.Hash] != it || !slices.Contains(it.Files, f) || !it.canStart() || f.url == "" && !f.empty {
+		if e.items[it.Hash] != it || !slices.Contains(it.Files, f) || !it.canStart() || f.url != remote {
 			return
 		}
 	}
@@ -298,7 +309,11 @@ func (e *Engine) start(r ref, set Settings) {
 		e.fileComplete(it, f)
 		return
 	}
-	gid, path, url := RandomToken(8), e.partPath(it, f), f.url
+	if linkErr != nil {
+		e.linkFailed(it, f, linkErr)
+		return
+	}
+	gid, path := RandomToken(8), e.partPath(it, f)
 	f.GID, f.SourceID, f.ariaState, f.pauseTries = gid, partial, "", 0
 	if err := e.save(it); err != nil {
 		f.GID = ""
@@ -325,6 +340,25 @@ func (e *Engine) start(r ref, set Settings) {
 			e.changePause(r)
 		}
 	}
+}
+
+// linkFailed tells a file without a link from a service that gives none now.
+func (e *Engine) linkFailed(it *Item, f *File, err error) {
+	switch debrid.Code(err) {
+	case "badId", "notAddTorrent":
+		e.fileFailed(it, f, "", err.Error())
+		return
+	}
+	wait := 30 * time.Second
+	var de *debrid.Error
+	if errors.As(err, &de) && !de.RetryAt.IsZero() {
+		wait = time.Until(de.RetryAt)
+	} else if debrid.Code(err) == "maxData" {
+		wait = 30 * time.Minute
+	}
+	e.nextLink = time.Now().Add(wait)
+	it.notice = err.Error()
+	slog.Warn("lien de téléchargement indisponible", "fichier", f.Path, "raison", err, "nouvel essai dans", wait.Round(time.Second))
 }
 
 // Called with mu held. Only tellStatus confirms the change.
@@ -380,7 +414,7 @@ func (e *Engine) fileComplete(it *Item, f *File) {
 	e.save(it)
 }
 
-func (e *Engine) refreshFile(it *Item, f *File, remote debridlink.File) {
+func (e *Engine) refreshFile(it *Item, f *File, remote debrid.File) {
 	f.ID, f.Percent, f.url = remote.ID, remote.Percent, remote.URL
 	dir := e.partDir(it)
 	if remote.Size > 0 && remote.Size != f.Size {

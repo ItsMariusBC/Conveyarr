@@ -1,15 +1,16 @@
 import { ArrowRight01Icon, CloudIcon, Download04Icon, GridViewIcon, UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useId, useState, type ComponentProps, type ReactNode } from 'react'
-import { api, message, useApi, type Account, type RefreshState, type Settings, type State } from '../api'
+import { api, debrids, message, useApi, type Account, type Provider, type RefreshState, type Settings, type State } from '../api'
 import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
-import { Button, cx, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { Segment } from '../Segment'
+import { Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { Apps } from './SettingsApps'
 import { Downloads, type Changes } from './SettingsDownloads'
 import { Group, SectionTitle, TextSetting } from './SettingsParts'
 
 const sections = [
-  { id: 'debrid-link', label: 'Debrid-Link', icon: CloudIcon },
+  { id: 'debrideur', label: 'Débrideur', icon: CloudIcon },
   { id: 'applications', label: 'Applications', icon: GridViewIcon },
   { id: 'telechargement', label: 'Téléchargement', icon: Download04Icon },
   { id: 'compte', label: 'Compte', icon: UserCircleIcon },
@@ -43,9 +44,9 @@ export function SettingsView({ section, state, refreshState, session }: {
   if (!data) return <Page title="Réglages"><Loading error={error} retry={refresh} /></Page>
 
   const summary: Record<(typeof sections)[number]['id'], { text: string; tone?: string }> = {
-    'debrid-link': !data.hasKey ? { text: 'Clé manquante', tone: 'text-error' }
+    debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
       : !account ? { text: 'Vérification…' }
-      : account.ok ? { text: premium(account) } : { text: 'Compte à vérifier', tone: 'text-error' },
+      : account.ok ? { text: debrids[data.provider].name } : { text: `${debrids[data.provider].name} à vérifier`, tone: 'text-error' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
     telechargement: Object.keys(changes).length ? { text: 'Modifications à enregistrer', tone: 'text-warning' } : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
     compte: { text: data.username },
@@ -82,8 +83,8 @@ export function SettingsView({ section, state, refreshState, session }: {
           </div>
         </div>
         {/* The other sections stay in the page, with what was typed in them. */}
-        <Section title="Debrid-Link" hidden={current?.id !== 'debrid-link'}>
-          <Debrid settings={data} account={account} reload={reload} />
+        <Section title="Débrideur" intro="Le service qui récupère les torrents avant leur envoi vers ton serveur." hidden={current?.id !== 'debrideur'}>
+          <Debrid settings={data} account={account} moving={state?.items.filter((t) => t.phase === 'remote' || t.phase === 'local').length ?? 0} reload={reload} />
         </Section>
         <Section title="Applications" intro="Conveyarr s’enregistre dans chaque application comme client de téléchargement." hidden={current?.id !== 'applications'}>
           <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
@@ -108,36 +109,71 @@ function Section({ title, intro, hidden, children }: { title: string; intro?: Re
   )
 }
 
-function Debrid({ settings, account, reload }: { settings: Settings; account?: Account; reload: () => Promise<void> }) {
+function Debrid({ settings, account, moving, reload }: { settings: Settings; account?: Account; moving: number; reload: () => Promise<void> }) {
+  const used = settings.provider
+  // The other service, from its choice until the server uses it.
+  const [choice, setChoice] = useState<Provider>()
+  const shown = choice ?? used
+  const { name, site, keys } = debrids[shown]
+  const saved = settings.savedKeys.includes(shown)
   const [key, setKey] = useState('')
+  const [asking, setAsking] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const toast = useToast()
   const hint = useId()
 
-  const save = async () => {
+  /** Checks a new key, or the saved one, then uses this service. */
+  const save = async (provider: Provider, debridKey: string) => {
+    setAsking(undefined)
     setBusy(true)
     setError(undefined)
     try {
-      const r = await api<{ account: Account }>('PUT', '/settings', { debridKey: key })
-      if (!r.account?.ok) setError(r.account?.error ?? 'Vérification de la clé impossible.')
-      else {
-        toast('Compte Debrid-Link connecté')
-        setKey('')
-      }
+      await api('PUT', '/settings', { provider, debridKey })
+      toast(`Compte ${debrids[provider].name} connecté`)
+      setKey('')
       await reload()
+      setChoice(undefined)
     } catch (e) {
       setError(message(e))
     } finally {
       setBusy(false)
     }
   }
+  const start = (provider: Provider, debridKey = '') => {
+    if (provider !== used && moving > 0) setAsking(debridKey)
+    else save(provider, debridKey)
+  }
+  const cancel = () => {
+    setAsking(undefined)
+    if (!asking) setChoice(undefined)
+  }
+  const choose = (next: Provider) => {
+    setChoice(next === used ? undefined : next)
+    if (busy) return
+    setKey('')
+    setError(undefined)
+    if (next !== used && settings.savedKeys.includes(next)) start(next)
+  }
 
   const { dayCount, daySize } = account?.limits ?? {}
   return (
     <>
-      {settings.hasKey && account && !account.ok && <Note tone="bad">{account.error ?? 'Compte à vérifier.'}</Note>}
-      {settings.hasKey && account?.ok && (
+      <Group>
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+          <div className="min-w-0 flex-1 basis-60">
+            <p className="text-sm font-medium">Service</p>
+            <p role="status" className="text-sm text-pretty text-muted">
+              {shown !== used && (busy ? 'Vérification…' : settings.hasKey ? `${debrids[used].name} reste utilisé tant que ${name} n’est pas connecté.` : `Enregistre ta clé ${name} pour l’utiliser.`)}
+            </p>
+          </div>
+          <div className="max-sm:w-full">
+            <Segment label="Service" value={shown} onChange={choose} items={(Object.keys(debrids) as Provider[]).map((id) => ({ value: id, label: debrids[id].name }))} />
+          </div>
+        </div>
+      </Group>
+      {shown === used && settings.hasKey && account && !account.ok && <Note tone="bad">{account.error ?? 'Compte à vérifier.'}</Note>}
+      {shown === used && settings.hasKey && account?.ok && (
         <Group title="Abonnement">
           <div className="flex flex-wrap justify-between gap-x-4 text-sm">
             <span className="font-medium">{premium(account)}</span>
@@ -156,23 +192,34 @@ function Debrid({ settings, account, reload }: { settings: Settings; account?: A
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault()
-            save()
+            start(shown, key)
           }}
         >
-          <KeyField label="Clé API" value={key} onChange={setKey} placeholder="Colle ta clé ici" aria-describedby={hint} />
+          <KeyField label={`Clé API ${name}`} value={key} onChange={setKey} placeholder="Colle ta clé ici" aria-describedby={hint} />
           {error && <Note tone="bad">{error}</Note>}
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <p id={hint} className="min-w-0 flex-1 basis-60 text-sm text-pretty text-muted">
-              {settings.hasKey && 'Une clé est enregistrée, colle une autre clé pour la remplacer. '}
-              Les clés se créent sur{' '}
-              <a href="https://debrid-link.com/webapp/apikey" target="_blank" rel="noreferrer" className="link text-base-content">debrid-link.com</a>.
+              {saved && 'Une clé est enregistrée, colle une autre clé pour la remplacer. '}
+              Tu trouveras ta clé sur{' '}
+              <a href={keys} target="_blank" rel="noreferrer" className="link text-base-content">{site}</a>.
             </p>
-            <Button type="submit" tone="strong" busy={busy} disabled={!key.trim()}>
-              {busy ? 'Vérification…' : 'Enregistrer la clé'}
+            <Button type="submit" tone="strong" busy={busy} disabled={!key.trim() && (shown === used || !saved)}>
+              {busy ? 'Vérification…' : shown === used ? 'Enregistrer la clé' : `Utiliser ${name}`}
             </Button>
           </div>
         </form>
       </Group>
+      {asking !== undefined && (
+        <Dialog title={`Passer à ${name} ?`} onClose={cancel}>
+          <p className="text-sm text-pretty text-muted">
+            {moving === 1 ? 'Le transfert en cours sera ajouté' : `Les ${moving} transferts en cours seront ajoutés`} à {name}. Conveyarr garde les fichiers déjà reçus. Les torrents déjà ajoutés restent sur ton compte {debrids[used].name}.
+          </p>
+          <div className="modal-action">
+            <Button onClick={cancel}>Annuler</Button>
+            <Button tone="strong" onClick={() => save(shown, asking)}>Utiliser {name}</Button>
+          </div>
+        </Dialog>
+      )}
     </>
   )
 }

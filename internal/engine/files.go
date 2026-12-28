@@ -18,7 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
 var videoExt = map[string]bool{
@@ -89,7 +89,7 @@ func fold(s string) string {
 
 // planFiles turns the remote file list into local relative paths and decides
 // which files are worth downloading.
-func planFiles(remote []debridlink.File, ignoreExt []string, skipSamples bool) []*File {
+func planFiles(remote []debrid.File, ignoreExt []string, skipSamples bool) []*File {
 	parts := make([][]string, len(remote))
 	sharedRoot := len(remote) > 0
 	for i, f := range remote {

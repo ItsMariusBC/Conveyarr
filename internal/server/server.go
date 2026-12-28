@@ -26,7 +26,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
@@ -53,6 +53,7 @@ type Server struct {
 	Logs         *Logs
 	Version      string
 	TrustedProxy netip.Addr
+	Debrids      []debrid.Client // the services the user can choose, without key
 
 	mu            sync.Mutex
 	fails         map[loginClient]*loginFails
@@ -345,7 +346,7 @@ var fetcher = &http.Client{
 	},
 }
 
-// fetchTorrent resolves a link to a magnet or to a .torrent file. Debrid-Link
+// fetchTorrent resolves a link to a magnet or to a .torrent file. The seedbox
 // only accepts public URLs, and those of Prowlarr are private.
 func fetchTorrent(ctx context.Context, link string) (magnet string, file []byte, err error) {
 	link = strings.TrimSpace(link)
@@ -447,26 +448,26 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 
 type accountInfo struct {
 	identity string
-	OK       bool                        `json:"ok"`
-	Error    string                      `json:"error,omitempty"`
-	Type     int                         `json:"type"`
-	Premium  int64                       `json:"premiumDays"`
-	Limits   map[string]debridlink.Limit `json:"limits,omitempty"`
-	Username string                      `json:"username,omitempty"`
-	LimitsAt int64                       `json:"limitsAt,omitempty"`
+	OK       bool                    `json:"ok"`
+	Error    string                  `json:"error,omitempty"`
+	Type     int                     `json:"type"`
+	Premium  int64                   `json:"premiumDays"`
+	Limits   map[string]debrid.Limit `json:"limits,omitempty"`
+	Username string                  `json:"username,omitempty"`
+	LimitsAt int64                   `json:"limitsAt,omitempty"`
 }
 
 func keyRejected(err error) bool {
-	code := debridlink.Code(err)
+	code := debrid.Code(err)
 	return code == "badToken" || code == "access_denied"
 }
 
-func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error) {
+func readAccount(ctx context.Context, dl debrid.Client) (accountInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	a, err := dl.Account(ctx)
 	if err == nil && a.Username == "" {
-		err = errors.New("réponse Debrid-Link incomplète")
+		err = fmt.Errorf("réponse %s incomplète", dl.Name())
 	}
 	if err != nil {
 		return accountInfo{Error: err.Error()}, err
@@ -477,7 +478,7 @@ func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error
 		if keyRejected(err) {
 			return accountInfo{Error: err.Error()}, err
 		}
-		slog.Debug("limites Debrid-Link indisponibles", "err", err)
+		slog.Debug("limites "+dl.Name()+" indisponibles", "err", err)
 	} else if len(info.Limits) > 0 {
 		info.LimitsAt = time.Now().Unix()
 	}
@@ -485,7 +486,7 @@ func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error
 }
 
 // accountStatus returns the last known account and refreshes it in the
-// background, so that a slow Debrid-Link never holds the page.
+// background, so that a slow service never holds the page.
 func (s *Server) accountStatus() *accountInfo {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
@@ -495,7 +496,7 @@ func (s *Server) accountStatus() *accountInfo {
 	}
 	if !s.accBusy && time.Since(s.accAt) >= ttl {
 		s.accBusy = true
-		dl := s.Engine.DebridClient()
+		key, dl := s.Engine.Config.Get().DebridKey, s.Engine.DebridClient()
 		go func() {
 			info, _ := readAccount(context.Background(), dl)
 			s.accountMu.Lock()
@@ -507,12 +508,12 @@ func (s *Server) accountStatus() *accountInfo {
 				// Remember an environment key's account before the key expires.
 				if info.OK && s.Engine.Config.Get().DebridAccount == "" {
 					if err := s.Engine.Config.Update(func(set *engine.Settings) error {
-						if set.DebridKey == dl.Key() {
+						if set.DebridKey == key {
 							set.DebridAccount = info.identity
 						}
 						return nil
 					}); err != nil {
-						slog.Warn("compte Debrid-Link non enregistré", "err", err)
+						slog.Warn("compte "+dl.Name()+" non enregistré", "err", err)
 					}
 				}
 			}

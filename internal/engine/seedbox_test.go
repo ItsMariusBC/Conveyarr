@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
@@ -247,13 +248,13 @@ func TestAccountChange(t *testing.T) {
 	it.Paused, it.Phase, it.Owned, it.RemoteID, it.Account = false, Remote, true, "s", e.account
 	it.Files = []*File{{ID: "f", Path: "film", Size: 50, Percent: 0, url: "stale", Completed: 10}}
 	e.queueRemoval(removal{ID: "previous", Account: e.account, Hash: "old", After: time.Now().Add(time.Hour)})
-	if err := e.SetDebridKey(t.Context(), "replacement", "one"); err != nil || !it.Owned || it.RemoteID != "s" {
+	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("replacement"), "replacement", "one"); err != nil || !it.Owned || it.RemoteID != "s" {
 		t.Fatal("same account", err, it)
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); e.remoteTick() }()
 	<-start
-	if err := e.SetDebridKey(t.Context(), "other", "two"); err != nil {
+	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("other"), "other", "two"); err != nil {
 		t.Error(err)
 	}
 	if it.Phase != Pending || it.RemoteID != "" || it.Owned || it.Files[0].url != "" || it.Files[0].Completed != 10 {
@@ -286,7 +287,7 @@ func TestOldSubmissionAfterSwitch(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); e.Add(AddRequest{Magnet: seedMagnet("a")}) }()
 	<-start
-	if err := e.SetDebridKey(t.Context(), "other", "two"); err != nil {
+	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("other"), "other", "two"); err != nil {
 		t.Error(err)
 	}
 	e.submitTick()
@@ -390,8 +391,8 @@ func TestIdleClockSkipsServiceInterruptions(t *testing.T) {
 	e := fileEngine(t)
 	it := &Item{Phase: Remote, Hash: strings.Repeat("a", 40), RemoteID: "s"}
 	e.items[it.Hash] = it
-	for _, status := range []int{debridlink.StatusQueued, debridlink.StatusVerifying, debridlink.StatusPaused, debridlink.StatusDownloading} {
-		it.maint = status == debridlink.StatusDownloading
+	for _, status := range []int{debrid.StatusQueued, debrid.StatusVerifying, debrid.StatusPaused, debrid.StatusDownloading} {
+		it.maint = status == debrid.StatusDownloading
 		e.applyProgress(it, status, 0, 0, 0)
 		it.observedAt = time.Now().Add(-time.Minute)
 		e.applyProgress(it, status, 0, 0, 0)
@@ -434,7 +435,7 @@ func TestRestartKeepsIdleButNotOfflineTime(t *testing.T) {
 func TestFullTorrentStartsRetention(t *testing.T) {
 	e := fileEngine(t)
 	it := &Item{Phase: Remote, Private: true}
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":4,"downloadPercent":30,"files":[{"id":"f","name":"film.mkv","downloadPercent":100},{"id":"t","name":"note.txt","downloadPercent":0}]}`), &tor); err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +574,7 @@ func TestRefusalSurvivesRestart(t *testing.T) {
 			} else if err == nil {
 				t.Error("expected refusal")
 			}
-			dl := debridlink.New(e.Debrid.Base, e.Debrid.Key)
+			dl := debridlink.New(e.Debrid.Endpoint(), func() string { return "test" })
 			restart, err := New(e.db, e.Config, dl, nil, e.root)
 			if err != nil {
 				t.Fatal(err)
@@ -600,7 +601,7 @@ func TestRateLimitSurvivesRestart(t *testing.T) {
 		http.Error(w, "limited", 429)
 	})
 	e.Add(AddRequest{Magnet: seedMagnet("a")})
-	dl := debridlink.New(e.Debrid.Base, e.Debrid.Key)
+	dl := debridlink.New(e.Debrid.Endpoint(), func() string { return "test" })
 	restart, err := New(e.db, e.Config, dl, nil, e.root)
 	if err != nil {
 		t.Fatal(err)
@@ -711,7 +712,7 @@ func TestSwitchDuringPublication(t *testing.T) {
 	e.Config.s.DebridAccount = "one"
 	it := readyItem(t, e)
 	it.Account, it.RemoteID, it.Owned = e.account, "s", true
-	if err := e.SetDebridKey(t.Context(), "replacement", "two"); err != nil {
+	if err := e.SetDebrid(t.Context(), e.Debrid.ForAccount("replacement"), "replacement", "two"); err != nil {
 		t.Fatal(err)
 	}
 	e.finalize(it)
@@ -952,7 +953,7 @@ func TestRemoteFileRechecked(t *testing.T) {
 	it, f := localItem(t, e)
 	f.Completed, f.url = 40, ""
 	for _, status := range []int{2, 8, 100} {
-		var tor debridlink.Torrent
+		var tor debrid.Torrent
 		body := fmt.Appendf(nil, `{"id":"torrent","totalSize":100,"status":%d,"downloadPercent":100,"files":[{"id":"f","name":"film.mkv","size":100,"downloadPercent":56,"downloadUrl":"early"}]}`, status)
 		if err := json.Unmarshal(body, &tor); err != nil {
 			t.Fatal(err)
@@ -981,7 +982,7 @@ func TestAmbiguousFileOrder(t *testing.T) {
 		})
 		it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
 		e.items[it.Hash] = it
-		var tor debridlink.Torrent
+		var tor debrid.Torrent
 		body := fmt.Appendf(nil, `{"id":"s","status":4,"totalSize":2,"files":[
 			{"id":"a",%s"name":"A","size":1,"downloadUrl":"a"},{"id":"b","i":1,"name":"B","size":1,"downloadUrl":"b"}]}`, index)
 		if err := json.Unmarshal(body, &tor); err != nil {
@@ -1001,7 +1002,7 @@ func TestRemoteProblemClears(t *testing.T) {
 	})
 	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
 	e.items[it.Hash] = it
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":4,"error":5,"errorString":"tracker indisponible","totalSize":1,"files":[{"id":"f","i":0,"name":"A","size":1}]}`), &tor); err != nil {
 		t.Fatal(err)
 	}
@@ -1013,11 +1014,11 @@ func TestRemoteProblemClears(t *testing.T) {
 	if it.notice != "" || it.maint || it.Files[0].Percent != 30 {
 		t.Error("provider error not cleared", it)
 	}
-	e.applyProgress(it, debridlink.StatusPaused, 30, 0, 0)
+	e.applyProgress(it, debrid.StatusPaused, 30, 0, 0)
 	if !strings.Contains(it.notice, "pause") || !it.observedAt.IsZero() {
 		t.Error("remote pause not reported", it.notice)
 	}
-	e.applyProgress(it, debridlink.StatusDownloading, 30, 0, 0)
+	e.applyProgress(it, debrid.StatusDownloading, 30, 0, 0)
 	if it.notice != "" {
 		t.Error("stale pause", it.notice)
 	}
@@ -1030,7 +1031,7 @@ func TestReplanUsesCurrentFilters(t *testing.T) {
 		{ID: "old2", Path: "B.mkv", Size: 10, GID: "active", Completed: 5},
 		{ID: "old3", Path: "C.mp4", Size: 10, Skip: true, retries: 4, next: time.Now().Add(time.Hour)},
 	}}
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","totalSize":30,"files":[
 		{"id":"1","name":"A.mkv","size":10},{"id":"2","name":"B.mkv","size":10},
 		{"id":"3","name":"C.mp4","size":10,"downloadPercent":100,"downloadUrl":"c"}]}`), &tor); err != nil {
@@ -1073,7 +1074,7 @@ func TestLostClearsRemoteProgress(t *testing.T) {
 	it.Cached, it.RemotePercent, it.remoteSpeed, it.peers = true, 100, 10, 2
 	it.noURLSince, it.RemoteDoneAt = time.Now(), time.Now()
 	e.lost(it)
-	e.applyTorrent(it, debridlink.Torrent{ID: "new"}, Settings{})
+	e.applyTorrent(it, debrid.Torrent{ID: "new"}, Settings{})
 	if it.Resubmits != 1 || it.Cached || it.RemotePercent != 0 || it.remoteSpeed != 0 || it.peers != 0 || !it.RemoteDoneAt.IsZero() || !it.noURLSince.IsZero() || f.ready() || f.url != "" || !f.next.IsZero() || f.retries != 0 || f.Completed != 30 {
 		t.Fatalf("stale state: %+v %+v", it, f)
 	}
@@ -1205,7 +1206,7 @@ func TestChangingInventory(t *testing.T) {
 	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
 	e.items[it.Hash] = it
 	for i, name := range []string{"A", "B", "B", "B"} {
-		var tor debridlink.Torrent
+		var tor debrid.Torrent
 		body := fmt.Appendf(nil, `{"id":"s","status":8,"downloadPercent":100,"totalSize":9,"files":[{"id":"f","name":%q,"size":4,"downloadPercent":100}]}`, name)
 		if err := json.Unmarshal(body, &tor); err != nil {
 			t.Fatal(err)
@@ -1221,7 +1222,7 @@ func TestFinishedEmptyInventoryCanBeRetried(t *testing.T) {
 	e := fileEngine(t)
 	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
 	e.items[it.Hash] = it
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":100,"downloadPercent":100,"files":[]}`), &tor); err != nil {
 		t.Fatal(err)
 	}
@@ -1261,7 +1262,7 @@ func TestPartialListsKeepFinishedEpisodes(t *testing.T) {
 	a := `{"id":"a","name":"A.mkv","size":4,"downloadPercent":100,"downloadUrl":"a"}`
 	b := `{"id":"b","name":"B.mkv","size":4,"downloadPercent":100,"downloadUrl":"b"}`
 	for i, files := range []string{a, b, a + "," + b} {
-		var tor debridlink.Torrent
+		var tor debrid.Torrent
 		if err := json.Unmarshal([]byte(`{"id":"s","status":4,"totalSize":8,"files":[`+files+`]}`), &tor); err != nil {
 			t.Fatal(err)
 		}
@@ -1281,7 +1282,7 @@ func TestJunkOnlyRelease(t *testing.T) {
 	e := fileEngine(t)
 	it := &Item{Hash: strings.Repeat("a", 40), Phase: Remote}
 	e.items[it.Hash] = it
-	var tor debridlink.Torrent
+	var tor debrid.Torrent
 	if err := json.Unmarshal([]byte(`{"id":"s","status":100,"downloadPercent":100,"totalSize":3,"files":[
 		{"id":"a","i":0,"name":"Film.2024.exe","size":2,"downloadPercent":100,"downloadUrl":"a"},
 		{"id":"b","i":1,"name":"readme.txt","size":1,"downloadPercent":100,"downloadUrl":"b"}]}`), &tor); err != nil {

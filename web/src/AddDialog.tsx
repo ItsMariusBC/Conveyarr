@@ -143,7 +143,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
           submit()
         }}
       >
-        {!state.hasKey && <Note tone="bad">Enregistre d'abord ta clé Debrid-Link dans les réglages.</Note>}
+        {!state.hasKey && <Note tone="bad">Connecte d'abord ton débrideur dans les réglages.</Note>}
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <Field label="Magnets ou liens" hint="Un par ligne. Tu peux aussi coller un magnet ou déposer un .torrent n'importe où dans Conveyarr.">
             {(id, hint) => (

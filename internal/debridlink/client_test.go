@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
 func client(t *testing.T, h http.HandlerFunc) *Client {
@@ -34,7 +36,7 @@ func TestFloodBlocksOneEndpointOnly(t *testing.T) {
 	ctx := context.Background()
 	for range 3 {
 		_, err := c.Activity(ctx, []string{"a"})
-		var e *Error
+		var e *debrid.Error
 		if !errors.As(err, &e) || e.Code != "floodDetected" || time.Until(e.RetryAt) < 50*time.Minute {
 			t.Fatalf("got %v", err)
 		}
@@ -54,7 +56,7 @@ func TestFloodBlocksOneEndpointOnly(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	ctx := context.Background()
-	if _, err := New("http://127.0.0.1:1", func() string { return "" }).Account(ctx); Code(err) != "badToken" {
+	if _, err := New("http://127.0.0.1:1", func() string { return "" }).Account(ctx); debrid.Code(err) != "badToken" {
 		t.Errorf("no key: %v", err)
 	}
 	for _, c := range []struct{ body, code, text string }{
@@ -65,20 +67,20 @@ func TestErrors(t *testing.T) {
 	} {
 		cl := client(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502); fmt.Fprint(w, c.body) })
 		_, err := cl.Account(ctx)
-		if Code(err) != c.code || !strings.Contains(err.Error(), c.text) {
+		if debrid.Code(err) != c.code || !strings.Contains(err.Error(), c.text) {
 			t.Errorf("%s: got %v", c.body, err)
 		}
 	}
 	// A cut connection is not an answer of the API, and tells no address.
 	cl := client(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
-	if _, err := cl.List(ctx, []string{"private-id"}); err == nil || Code(err) != "" || strings.Contains(err.Error(), "private-id") {
+	if _, err := cl.List(ctx, []string{"private-id"}); err == nil || debrid.Code(err) != "" || strings.Contains(err.Error(), "private-id") {
 		t.Errorf("got %v", err)
 	}
 }
 
 func TestFilesFollowTheActivityOrder(t *testing.T) {
 	parse := func(files string) (out []string) {
-		var tor Torrent
+		var tor debrid.Torrent
 		if err := json.Unmarshal([]byte(`{"files":`+files+`}`), &tor); err != nil {
 			t.Fatal(err)
 		}
@@ -240,11 +242,11 @@ func TestRequestSize(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"success": true, "value": ids})
 			return
 		}
-		rows := []Torrent{}
-		act := map[string]Activity{}
+		rows := []debrid.Torrent{}
+		act := map[string]debrid.Activity{}
 		for _, id := range ids {
-			rows = append(rows, Torrent{ID: id})
-			act[id] = Activity{Status: 4}
+			rows = append(rows, debrid.Torrent{ID: id})
+			act[id] = debrid.Activity{Status: 4}
 		}
 		if r.URL.Path == "/seedbox/activity" {
 			json.NewEncoder(w).Encode(map[string]any{"success": true, "value": act})
@@ -286,7 +288,7 @@ func TestRetryAfterWithoutEnvelope(t *testing.T) {
 		})
 		for range 2 {
 			_, err := c.AddURL(t.Context(), "test")
-			var de *Error
+			var de *debrid.Error
 			if !errors.As(err, &de) || de.Code != "floodDetected" || time.Until(de.RetryAt) < 115*time.Second || time.Until(de.RetryAt) > 121*time.Second {
 				t.Errorf("%v", err)
 			}

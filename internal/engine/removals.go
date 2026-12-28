@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
 type sharing struct {
@@ -149,10 +149,11 @@ func (e *Engine) runRemovals() {
 			}
 			t := ts[r.ID]
 			if !strings.EqualFold(t.Hash, r.Hash) || r.Hash == "" {
-				slog.Warn("torrent conservé sur Debrid-Link, empreinte non confirmée", "id", r.ID)
+				slog.Warn("torrent conservé sur "+dl.Name()+", empreinte non confirmée", "id", r.ID)
 				e.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
+			r.ID = t.ID // TorBox gives another one to a torrent that leaves its queue
 			if r.DoneAt.IsZero() && remoteComplete(t.Status, t.Percent) {
 				r.DoneAt = time.Now()
 			}
@@ -161,7 +162,7 @@ func (e *Engine) runRemovals() {
 			if time.Now().Before(r.After) {
 				continue
 			}
-			if r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debridlink.StatusDownloading && t.Status != debridlink.StatusQueued && t.Status != debridlink.StatusVerifying) {
+			if r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
 				e.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -171,14 +172,16 @@ func (e *Engine) runRemovals() {
 		saved := e.saveRemovals()
 		e.mu.Unlock()
 		if saved && len(ids) > 0 {
+			ts = nil
 			confirmed, err = dl.Remove(ctx, ids...)
 		}
 	}
-	if debridlink.Code(err) == "badId" {
+	if debrid.Code(err) == "badId" {
 		var present map[string]string
 		if present, err = dl.Seedbox(ctx); err == nil {
 			for _, id := range ids {
-				if _, ok := present[id]; !ok {
+				// The list may have found it under another ID.
+				if _, ok := present[id]; !ok && ts[id].ID == "" {
 					confirmed = append(confirmed, id)
 				}
 			}
@@ -198,7 +201,7 @@ func (e *Engine) runRemovals() {
 		return true
 	})
 	if err != nil || len(sent) > 0 {
-		slog.Warn("retraits sur Debrid-Link non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
+		slog.Warn("retraits sur "+dl.Name()+" non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
 		e.nextRemoval = time.Now().Add(time.Minute)
 	}
 	e.saveRemovals()

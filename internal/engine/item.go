@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
 // Phase is a step on the way from the magnet to Radarr/Sonarr.
@@ -15,8 +15,8 @@ type Phase string
 
 // The phases, in order.
 const (
-	Pending Phase = "pending" // not accepted by Debrid-Link yet
-	Remote  Phase = "remote"  // Debrid-Link is downloading
+	Pending Phase = "pending" // not accepted by the seedbox yet
+	Remote  Phase = "remote"  // the seedbox is downloading
 	Local   Phase = "local"   // aria2 is downloading
 	Done    Phase = "done"    // ready for import
 	Failed  Phase = "failed"
@@ -25,7 +25,7 @@ const (
 // Kinds of failure.
 const (
 	FailSubmission = "submission" // no evidence against this release
-	FailRejected   = "rejected"   // Debrid-Link refuses this torrent for good
+	FailRejected   = "rejected"   // the seedbox refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
 	FailNoFiles    = "nofiles"    // only junk inside
 	FailExcluded   = "excluded"   // the user's settings drop every video
@@ -43,7 +43,7 @@ type File struct {
 	ID      string  `json:"id"`
 	Path    string  `json:"path"`
 	Size    int64   `json:"size"`
-	Percent float64 `json:"percent"` // on Debrid-Link
+	Percent float64 `json:"percent"` // on the seedbox
 	Skip    bool    `json:"skip"`
 	Done    bool    `json:"done"`
 	// Completed is the number of bytes on this side. aria2 knows better, this
@@ -56,7 +56,7 @@ type File struct {
 	FinalID  string `json:"finalId,omitempty"`  // in the final one
 	GID      string `json:"gid,omitempty"`
 
-	received    string // stamp pending a fresh size from Debrid-Link
+	received    string // stamp pending a fresh size from the seedbox
 	sizeRetried bool
 	ariaState   string
 	pauseTries  int
@@ -92,7 +92,7 @@ type Item struct {
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
 	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"`     // Debrid-Link already had it
+	Cached        bool          `json:"cached,omitempty"`     // the seedbox already had it
 	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
@@ -134,7 +134,7 @@ type Item struct {
 	missing      int
 	observedAt   time.Time
 	attempts     int       // failed submissions
-	noURLSince   time.Time // finished on Debrid-Link, but without a link
+	noURLSince   time.Time // finished on the seedbox, but without a link
 	nextTry      time.Time
 	adding       chan struct{} // closed when the first Add has its answer
 	addErr       error
@@ -195,7 +195,7 @@ func (it *Item) remoteReady() bool {
 	return !it.Incomplete && len(it.Files) > 0
 }
 
-// stuck reports whether Debrid-Link has not delivered what it announced: a
+// stuck reports whether the seedbox has not delivered what it announced: a
 // ready file without its link, or a finished torrent whose files are not ready.
 func (it *Item) stuck() bool {
 	return it.needsURL() || it.Phase == Remote && !it.maint && remoteComplete(it.remoteStatus, it.RemotePercent)
@@ -337,7 +337,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		v.Progress = local
 	default:
 		// Both halves count, otherwise Radarr/Sonarr would show 0 % for the
-		// whole time Debrid-Link works.
+		// whole time the seedbox works.
 		v.Progress = 0.5*it.RemotePercent/100 + 0.5*local
 	}
 	if it.Phase != Done {
@@ -359,11 +359,11 @@ func (e *Engine) itemView(it *Item, details bool) View {
 			v.Stalled = it.Idle > 2*time.Minute
 		case it.advancedAt.IsZero():
 			v.RemoteWait = "suivi indisponible"
-		case it.remoteStatus == debridlink.StatusQueued:
+		case it.remoteStatus == debrid.StatusQueued:
 			v.RemoteWait = "en file"
-		case it.remoteStatus == debridlink.StatusVerifying:
+		case it.remoteStatus == debrid.StatusVerifying:
 			v.RemoteWait = "vérification"
-		case it.remoteStatus == debridlink.StatusPaused:
+		case it.remoteStatus == debrid.StatusPaused:
 			v.RemoteWait = "en pause"
 		default:
 			v.RemoteWait = "en attente"

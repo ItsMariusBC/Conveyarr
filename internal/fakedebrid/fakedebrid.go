@@ -1,5 +1,6 @@
-// Package fakedebrid imitates the Debrid-Link seedbox API, for tests and for
-// development without an account. Its answers copy those of the real API.
+// Package fakedebrid imitates the seedbox APIs of Debrid-Link and TorBox, for
+// tests and for development without an account. Its answers copy those of the
+// real APIs. Each has its own torrents.
 //
 // Every folder or file of Dir is a torrent that a magnet finds by its display
 // name (dn). Some words in the name change the behaviour:
@@ -12,7 +13,8 @@
 //	PREPARE queued, verifying, then seeding after Delay
 //	MAINT   the server is under maintenance
 //	CACHED  accepts the bare hash printed by the demo
-//	EXPIRED the link returned at addition is already expired
+//	EXPIRED the first link is already expired
+//	QUEUED  waits in the queue during Delay (TorBox only)
 package fakedebrid
 
 import (
@@ -45,6 +47,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	torrents map[string]*entry // by torrent ID
+	box      map[string]*entry // the same for TorBox
 	calls    map[string]int
 	added    int
 }
@@ -54,6 +57,8 @@ type entry struct {
 	added          time.Time
 	created        time.Time
 	files          []file
+	links          int  // asked for, TorBox only
+	started        bool // out of TorBox's queue
 }
 
 type file struct {
@@ -92,6 +97,10 @@ func refuse(w http.ResponseWriter, status int, code string) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/v1/api/") {
+		s.torbox(w, r)
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v2")
 	endpoint := path
 	if strings.HasPrefix(path, "/dl/") {
@@ -430,44 +439,39 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 		refuse(w, 422, "infringingFile")
 		return
 	}
-	name := filepath.Base(filepath.Clean("/" + meta.Name))
-	root := filepath.Join(s.Dir, name)
-	if st, serr := os.Stat(root); meta.Name == "" || serr != nil {
+	s.added++ // a torrent added again gets a new ID
+	e, err := s.load(fmt.Sprintf("t%d%s", s.added, meta.Hash[:16]), meta)
+	if err != nil {
 		refuse(w, 422, "notAddTorrent")
 		return
-	} else {
-		s.added++ // a torrent added again gets a new ID
-		id := fmt.Sprintf("t%d%s", s.added, meta.Hash[:16])
-		e := &entry{id: id, name: name, hash: meta.Hash, added: time.Now(), created: time.Now()}
-		addFile := func(rel, path string, size int64) {
-			e.files = append(e.files, file{id: fmt.Sprintf("%s-%d", id, len(e.files)+1), rel: rel, path: path, size: size})
-		}
-		if !st.IsDir() {
-			addFile(name, root, st.Size())
-		} else {
-			err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return err
-				}
-				info, err := d.Info()
-				if err != nil {
-					return err
-				}
-				rel, err := filepath.Rel(s.Dir, p)
-				if err != nil {
-					return err
-				}
-				addFile(rel, p, info.Size())
-				return nil
-			})
-			if err != nil {
-				refuse(w, 500, "internalError")
-				return
-			}
-		}
-		s.torrents[id] = e
-		send(w, 200, ok(s.describe(e, r, true)))
 	}
+	s.torrents[e.id] = e
+	send(w, 200, ok(s.describe(e, r, true)))
+}
+
+// load finds the files of a torrent by its display name.
+func (s *Server) load(id string, meta torrent.Meta) (*entry, error) {
+	name := filepath.Base(filepath.Clean("/" + meta.Name))
+	root := filepath.Join(s.Dir, name)
+	if meta.Name == "" {
+		return nil, os.ErrNotExist
+	}
+	e := &entry{id: id, name: name, hash: meta.Hash, added: time.Now(), created: time.Now()}
+	return e, filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(s.Dir, p)
+		if err != nil {
+			return err
+		}
+		e.files = append(e.files, file{id: fmt.Sprintf("%s-%d", id, len(e.files)+1), rel: rel, path: p, size: info.Size()})
+		return nil
+	})
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
@@ -478,10 +482,12 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
 	id, _, _ := strings.Cut(rest, "/")
 	s.mu.Lock()
 	var path string
-	for _, e := range s.torrents {
-		for _, f := range e.files {
-			if f.id == id {
-				path = f.path
+	for _, torrents := range []map[string]*entry{s.torrents, s.box} {
+		for _, e := range torrents {
+			for _, f := range e.files {
+				if f.id == id {
+					path = f.path
+				}
 			}
 		}
 	}

@@ -206,7 +206,7 @@ func TestOldAccountRefreshCannotReplaceValidation(t *testing.T) {
 		s.accountStatus()
 		synctest.Wait()
 		w := httptest.NewRecorder()
-		s.saveKey(w, httptest.NewRequest("PUT", "/api/settings", nil), "test")
+		s.saveKey(w, httptest.NewRequest("PUT", "/api/settings", nil), "debridlink", "test")
 		close(resume)
 		synctest.Wait()
 		if info := s.accountStatus(); w.Code != 200 || info == nil || info.Premium != 2 {

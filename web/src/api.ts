@@ -57,6 +57,13 @@ export interface AppRef {
   category: string
 }
 
+export type Provider = 'debridlink' | 'torbox'
+
+export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
+  debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
+  torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+}
+
 export interface Account {
   ok: boolean
   error?: string
@@ -71,6 +78,7 @@ export interface State {
   status: { debridError: string; ariaReady: boolean; diskFree: number; diskTotal: number }
   apps: (AppRef & { connected: boolean })[]
   categories: string[]
+  provider: Provider
   hasKey: boolean
   account?: Account
 }
@@ -101,6 +109,8 @@ export interface AppConfig extends AppRef {
 }
 
 export interface Settings {
+  provider: Provider
+  savedKeys: Provider[]
   debridKey?: string
   hasKey: boolean
   cachedOnly: boolean
@@ -168,9 +178,9 @@ function validResponse(method: string, path: string, data: Record<string, unknow
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
       && Array.isArray(data.apps) && data.apps.every((a) => typeof a?.id === 'string')
       && (data.categories === null || Array.isArray(data.categories))
-      && !!data.status && typeof data.status === 'object' && typeof data.hasKey === 'boolean'
+      && !!data.status && typeof data.status === 'object' && typeof data.hasKey === 'boolean' && String(data.provider) in debrids
   }
-  if (path === '/settings') return Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
+  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))

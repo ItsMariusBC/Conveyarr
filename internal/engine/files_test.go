@@ -18,6 +18,7 @@ import (
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 )
@@ -38,7 +39,7 @@ func TestCleanName(t *testing.T) {
 
 func TestPlanFiles(t *testing.T) {
 	const big = 1 << 30
-	plan := func(fs ...debridlink.File) map[string]bool {
+	plan := func(fs ...debrid.File) map[string]bool {
 		out := map[string]bool{}
 		for _, f := range planFiles(fs, []string{"exe", "txt"}, true) {
 			out[f.Path] = !f.Skip
@@ -58,14 +59,14 @@ func TestPlanFiles(t *testing.T) {
 		}
 	}
 	check("shared root, junk and samples",
-		plan(debridlink.File{Path: "Rel/film.mkv", Size: big}, debridlink.File{Path: "Rel/Sample/film-sample.mkv", Size: 1 << 20},
-			debridlink.File{Path: "Rel/Subs/fr.srt", Size: 9}, debridlink.File{Path: "Rel/READ.TXT", Size: 9}, debridlink.File{Path: "Rel/setup.exe", Size: 9}),
+		plan(debrid.File{Path: "Rel/film.mkv", Size: big}, debrid.File{Path: "Rel/Sample/film-sample.mkv", Size: 1 << 20},
+			debrid.File{Path: "Rel/Subs/fr.srt", Size: 9}, debrid.File{Path: "Rel/READ.TXT", Size: 9}, debrid.File{Path: "Rel/setup.exe", Size: 9}),
 		map[string]bool{"film.mkv": true, "Sample/film-sample.mkv": false, "Subs/fr.srt": true, "READ.TXT": false, "setup.exe": false})
-	check("a lone sample is kept", plan(debridlink.File{Path: "sample.mkv", Size: 1 << 20}), map[string]bool{"sample.mkv": true})
-	check("no shared root", plan(debridlink.File{Path: "a/x.mkv", Size: big}, debridlink.File{Path: "b/x.mkv", Size: big}),
+	check("a lone sample is kept", plan(debrid.File{Path: "sample.mkv", Size: 1 << 20}), map[string]bool{"sample.mkv": true})
+	check("no shared root", plan(debrid.File{Path: "a/x.mkv", Size: big}, debrid.File{Path: "b/x.mkv", Size: big}),
 		map[string]bool{"a/x.mkv": true, "b/x.mkv": true})
-	check("traversal", plan(debridlink.File{Path: "../../etc/cron.d/x.mkv", Size: big}), map[string]bool{"_/etc/cron.d/x.mkv": true})
-	check("same name twice", plan(debridlink.File{Path: "A.mkv", Size: big}, debridlink.File{Path: "a.mkv", Size: big}),
+	check("traversal", plan(debrid.File{Path: "../../etc/cron.d/x.mkv", Size: big}), map[string]bool{"_/etc/cron.d/x.mkv": true})
+	check("same name twice", plan(debrid.File{Path: "A.mkv", Size: big}, debrid.File{Path: "a.mkv", Size: big}),
 		map[string]bool{"A.mkv": true, "a_.mkv": true})
 }
 
@@ -76,12 +77,13 @@ func fileEngine(t *testing.T) *Engine {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	cfg := &Config{db: db, s: Settings{DebridKey: "test"}}
+	cfg := &Config{db: db, s: Settings{Provider: "debridlink", DebridKey: "test"}}
 	e, err := New(db, cfg, nil, nil, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.ctx = t.Context()
+	e.Debrid = debridlink.New("http://127.0.0.1:1", func() string { return "" })
 	return e
 }
 
@@ -514,10 +516,11 @@ func (f addTransport) RoundTrip(r *http.Request) (*http.Response, error) { retur
 func TestSimultaneousAdds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := fileEngine(t)
-		e.Debrid = debridlink.New("http://test", func() string { return "test" })
+		dl := debridlink.New("http://test", func() string { return "test" })
+		e.Debrid = dl
 		release := make(chan struct{})
 		calls := 0
-		e.Debrid.HTTP.Transport = addTransport(func(r *http.Request) (*http.Response, error) {
+		dl.HTTP.Transport = addTransport(func(r *http.Request) (*http.Response, error) {
 			body := `{"success":true,"value":[]}`
 			if r.Method == "POST" {
 				calls++
@@ -692,9 +695,9 @@ func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 	for i := range 30 {
 		names = append(names, long+string(rune('一'+i))+".mkv")
 	}
-	var remote []debridlink.File
+	var remote []debrid.File
 	for _, name := range names {
-		remote = append(remote, debridlink.File{Path: name})
+		remote = append(remote, debrid.File{Path: name})
 	}
 	dir := t.TempDir()
 	for _, f := range planFiles(remote, nil, false) {
@@ -719,8 +722,8 @@ func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 }
 
 func TestPlanStableAfterReorder(t *testing.T) {
-	a, b := debridlink.File{Path: "a?.mkv"}, debridlink.File{Path: "a:.mkv"}
-	before, after := planFiles([]debridlink.File{a, b}, nil, false), planFiles([]debridlink.File{b, a}, nil, false)
+	a, b := debrid.File{Path: "a?.mkv"}, debrid.File{Path: "a:.mkv"}
+	before, after := planFiles([]debrid.File{a, b}, nil, false), planFiles([]debrid.File{b, a}, nil, false)
 	if before[0].Path != after[1].Path || before[1].Path != after[0].Path {
 		t.Fatal("two files exchanged paths")
 	}
@@ -954,7 +957,7 @@ func TestPublishWithoutHardLinks(t *testing.T) {
 }
 
 func TestAccentsStayReadable(t *testing.T) {
-	alone := planFiles([]debridlink.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, nil, false)
+	alone := planFiles([]debrid.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, nil, false)
 	if alone[0].Path != "Ame\u0301lie.mkv" {
 		t.Errorf("renamed without a reason: %s", alone[0].Path)
 	}
@@ -996,7 +999,7 @@ func TestTemporaryControlIsReserved(t *testing.T) {
 
 func TestTransferMeasurements(t *testing.T) {
 	e := fileEngine(t)
-	it := &Item{Hash: "a", Phase: Remote, RemotePercent: 29, Idle: 3 * time.Minute, peers: 5, observedAt: time.Now(), remoteStatus: debridlink.StatusDownloading}
+	it := &Item{Hash: "a", Phase: Remote, RemotePercent: 29, Idle: 3 * time.Minute, peers: 5, observedAt: time.Now(), remoteStatus: debrid.StatusDownloading}
 	e.items[it.Hash] = it
 	check := func(want string) {
 		t.Helper()
@@ -1006,11 +1009,11 @@ func TestTransferMeasurements(t *testing.T) {
 		}
 	}
 	check(`"idleSeconds":180`)
-	e.applyProgress(it, debridlink.StatusVerifying, 29, 0, 0)
+	e.applyProgress(it, debrid.StatusVerifying, 29, 0, 0)
 	check(`"remoteWait":"vérification"`)
 	if e.view(it).Stalled {
 		t.Error("verification reported as stalled")
 	}
-	e.applyProgress(it, debridlink.StatusQueued, 29, 0, 0)
+	e.applyProgress(it, debrid.StatusQueued, 29, 0, 0)
 	check(`"remoteWait":"en file"`)
 }

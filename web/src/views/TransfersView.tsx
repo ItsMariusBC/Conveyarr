@@ -1,7 +1,7 @@
 import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, Film01Icon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon, Tv01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
-import { api, message, type AppRef, type RefreshState, type State, type Transfer } from '../api'
+import { api, debrids, message, type AppRef, type RefreshState, type State, type Transfer } from '../api'
 import { statusOf } from '../Belt'
 import { bytes, count } from '../format'
 import { Segment } from '../Segment'
@@ -37,11 +37,12 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   const toast = useToast()
 
   const { items } = state
+  const service = debrids[state.provider].name
   const importers = state.apps.filter((a) => a.kind !== 'prowlarr')
   const ready = state.hasKey && importers.some((a) => a.connected)
   const all = useMemo(() => items.map((t): Row => {
     const app = importer(t, importers)
-    return { t, app, name: t.name || t.hash, status: statusOf(t, app) }
+    return { t, app, name: t.name || t.hash, status: statusOf(t, app, service) }
   }), [state])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = sortRows(all.filter((r) => filters.find((f) => f.id === filter)!.match(r)
@@ -84,7 +85,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5">
-        {tab === 'general' ? <General transfer={current.t} app={current.app} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} /> : <p className="text-sm text-muted">Debrid-Link n’a pas encore donné la liste des fichiers.</p>}
+        {tab === 'general' ? <General transfer={current.t} app={current.app} service={service} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={service} /> : <p className="text-sm text-muted">{service} n’a pas encore donné la liste des fichiers.</p>}
       </div>
     </>
   )
@@ -222,7 +223,7 @@ function Warnings({ state }: { state: State }) {
   const { status, account, hasKey } = state
   const list: string[] = []
   if (!status.ariaReady) list.push('aria2 ne répond pas : les téléchargements vers ton serveur sont arrêtés.')
-  if (hasKey && account && !account.ok && account.error) list.push(`Compte Debrid-Link : ${account.error}`)
+  if (hasKey && account && !account.ok && account.error) list.push(`Compte ${debrids[state.provider].name} : ${account.error}`)
   else if (hasKey && status.debridError) list.push(status.debridError)
   if (status.diskTotal > 0 && status.diskFree < 5e9) list.push(`Il ne reste que ${bytes(status.diskFree)} sur le disque de téléchargement.`)
   if (!list.length) return null
@@ -239,7 +240,7 @@ function Warnings({ state }: { state: State }) {
 
 function FirstSteps({ state }: { state: State }) {
   const steps = [
-    { done: state.hasKey && state.account?.ok, title: 'Enregistre ta clé Debrid-Link', text: state.hasKey && !state.account ? 'Vérification en cours…' : 'Conveyarr vérifie ta clé dans les réglages.' },
+    { done: state.hasKey && state.account?.ok, title: 'Connecte ton débrideur', text: state.hasKey && !state.account ? 'Vérification en cours…' : 'Debrid-Link ou TorBox, avec sa clé API.' },
     { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur «\u00a0Connecter\u00a0».' },
     { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
   ]
@@ -260,7 +261,7 @@ function FirstSteps({ state }: { state: State }) {
           </li>
         ))}
       </ol>
-      <a href={`#/reglages/${steps[0].done ? 'applications' : 'debrid-link'}`} className="btn btn-neutral mt-5">
+      <a href={`#/reglages/${steps[0].done ? 'applications' : 'debrideur'}`} className="btn btn-neutral mt-5">
         Ouvrir les réglages
       </a>
     </section>

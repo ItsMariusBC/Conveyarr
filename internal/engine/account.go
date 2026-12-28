@@ -5,35 +5,54 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
 // DebridClient returns a snapshot. Even a paginated request uses just one key.
-func (e *Engine) DebridClient() *debridlink.Client {
+func (e *Engine) DebridClient() debrid.Client {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.Debrid
 }
 
-// SetDebridKey installs a validated key. Persist the account boundary with
-// the key so a restart midway through the switch also detaches old transfers.
-func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
+// service names the seedbox service in use.
+func (e *Engine) service() string {
+	if e.Debrid == nil {
+		return "la seedbox"
+	}
+	return e.Debrid.Name()
+}
+
+// SetDebrid installs a client whose key is valid. Persist the account boundary
+// with the key so a restart midway through the switch also detaches old
+// transfers.
+func (e *Engine) SetDebrid(ctx context.Context, next debrid.Client, key, identity string) error {
 	old := e.Config.Get()
-	previous := old.DebridAccount
+	provider := next.ID()
+	saved, switched := old.Debrid(provider), provider != old.Provider
+	previous := saved.Account
 	e.mu.Lock()
 	known := len(e.items)+len(e.removals)+len(e.rejected) > 0
 	dl := e.Debrid
 	e.mu.Unlock()
-	if previous == "" && old.DebridKey != "" && old.DebridKey != key && known {
-		if a, err := dl.Account(ctx); err == nil {
+	if previous == "" && saved.Key != "" && saved.Key != key && known {
+		if a, err := next.ForAccount(saved.Key).Account(ctx); err == nil {
 			previous = a.Identity()
 		}
 	}
-	changed := previous != "" && previous != identity || previous == "" && old.DebridKey != key
+	another := previous != "" && previous != identity || previous == "" && saved.Key != key
 	e.mu.Lock()
 	err := e.Config.Update(func(s *Settings) error {
+		if switched {
+			if s.OtherDebrids == nil {
+				s.OtherDebrids = map[string]DebridAccess{}
+			}
+			s.OtherDebrids[s.Provider] = s.Debrid(s.Provider)
+			delete(s.OtherDebrids, provider)
+			s.Provider, s.DebridScope = provider, saved.Scope
+		}
 		s.DebridKey, s.DebridAccount = key, identity
-		if changed {
+		if another {
 			s.DebridScope = RandomToken(16)
 		}
 		return nil
@@ -42,21 +61,20 @@ func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
 		e.mu.Unlock()
 		return err
 	}
-	if !changed {
+	if !another && !switched {
 		e.Debrid = dl.WithKey(key)
 		e.mu.Unlock()
 		e.RetryAll()
 		return nil
 	}
-	e.Debrid = debridlink.New(dl.Base, func() string { return key })
-	e.Debrid.HTTP = dl.HTTP
-	e.account = dl.Base + "/" + e.Config.Get().DebridScope
+	e.Debrid = next
+	e.account = next.Endpoint() + "/" + e.Config.Get().DebridScope
 	e.mutating = false // a change still in progress belongs to the previous account
-	e.nextRemoval, e.debridErr = time.Time{}, ""
+	e.nextRemoval, e.nextLink, e.debridErr = time.Time{}, time.Time{}, ""
 	clear(e.rejected)
 	e.quota = rejection{}
 	if err := e.restoreLimits(); err != nil {
-		slog.Error("lecture des délais Debrid-Link impossible", "err", err)
+		slog.Error("lecture des délais de la seedbox impossible", "err", err)
 	}
 	for _, it := range e.items {
 		if it.Removing == nil {
@@ -65,7 +83,7 @@ func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
 		}
 	}
 	e.mu.Unlock()
-	slog.Warn("compte Debrid-Link changé, les torrents de l’ancien compte sont conservés")
+	slog.Warn("compte " + next.Name() + " utilisé, les torrents de l’ancien compte sont conservés")
 	e.RetryAll()
 	return nil
 }
@@ -107,7 +125,7 @@ func (e *Engine) restoreLimits() error {
 	}
 	e.Debrid.TrackBlocks(blocks, func(m map[string]time.Time) {
 		if err := db.PutMeta("blocks:"+account, m); err != nil {
-			slog.Error("sauvegarde des délais Debrid-Link impossible", "err", err)
+			slog.Error("sauvegarde des délais de la seedbox impossible", "err", err)
 		}
 	})
 	return nil
