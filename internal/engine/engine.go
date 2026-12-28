@@ -434,19 +434,17 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 // A manual download can be picked up by an application, but a second
 // application must never take it away from the first.
 func (e *Engine) duplicate(it *Item, r AddRequest) error {
-	if r.Category != it.Category {
-		_, tracked := e.Config.Get().InstanceFor(it.Category)
-		if it.Category != "" && (!it.Manual || tracked) {
-			return &RejectError{Msg: fmt.Sprintf("ce torrent est déjà suivi dans la catégorie « %s »", it.Category)}
-		}
-		if err := e.addCategory(r.Category); err != nil {
-			return err
-		}
+	if r.Category == it.Category {
+		return nil
+	}
+	_, tracked := e.Config.Get().InstanceFor(it.Category)
+	if it.Category != "" && (!it.Manual || tracked) {
+		return &RejectError{Msg: fmt.Sprintf("ce torrent est déjà suivi dans la catégorie « %s »", it.Category)}
+	}
+	if err := e.addCategory(r.Category); err != nil {
+		return err
 	}
 	if it.Phase != Failed {
-		if it.Category == r.Category {
-			return nil
-		}
 		return e.saveCategory(it, r.Category, !r.Automatic)
 	}
 

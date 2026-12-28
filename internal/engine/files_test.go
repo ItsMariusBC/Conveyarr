@@ -561,6 +561,11 @@ func TestDuplicateCategory(t *testing.T) {
 	if it.Category != "films" || !it.Imported || slices.Contains(e.Categories(), "series") {
 		t.Errorf("changed owner or created unwanted category: %s %v", it.Category, e.Categories())
 	}
+	it.setFailed(FailGone, "gone")
+	req.Category = it.Category
+	if _, err := e.Add(req); err != nil || it.Phase != Failed || !it.Paused {
+		t.Errorf("duplicate retried a failed transfer: %s %v", it.Phase, err)
+	}
 }
 
 func TestBatchTags(t *testing.T) {
@@ -624,7 +629,7 @@ func TestRetryRefusalKeepsFiles(t *testing.T) {
 	}))
 	defer srv.Close()
 	e.Debrid = debridlink.New(srv.URL, func() string { return "test" })
-	if _, err := e.Add(AddRequest{Magnet: it.Magnet, Automatic: true}); err != nil {
+	if err := e.Retry(it.Hash); err != nil {
 		t.Fatal(err)
 	}
 	e.submitTick()

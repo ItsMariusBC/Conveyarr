@@ -187,7 +187,7 @@ func (e *Engine) SetCategory(hash, category string) error {
 
 func (e *Engine) saveCategory(it *Item, category string, manual bool) error {
 	if it.Category == category {
-		return e.save(it)
+		return nil
 	}
 	old, wasManual, imported, reported := it.Category, it.Manual, it.Imported, it.Reported
 	it.Category, it.Manual, it.Imported, it.Reported = category, manual, false, false
