@@ -157,24 +157,30 @@ func (e *Engine) start(r ref, set Settings) {
 		e.mu.Unlock()
 		return
 	}
+	err := e.preparePart(r.it)
+	dir, rel, source := e.partDir(r.it), r.f.Path, r.f.SourceID
 	path, url, size := e.partPath(r.it, r.f), r.f.url, r.f.Size
 	e.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err == nil {
+		source, err = prepareFile(dir, rel, source)
+	}
+	if err != nil {
 		e.mu.Lock()
-		r.it.setFailed(FailLocal, "création du dossier impossible : "+err.Error())
+		r.it.setFailed(FailLocal, "préparation du fichier impossible : "+err.Error())
 		e.save(r.it)
 		e.mu.Unlock()
-		slog.Error("dossier de téléchargement inaccessible", "err", err)
+		slog.Error("fichier de téléchargement inaccessible", "err", err)
 		return
 	}
+	e.mu.Lock()
+	r.f.SourceID = source
 	if size == 0 {
-		err := os.WriteFile(path, nil, 0o666)
-		e.mu.Lock()
-		r.f.Done = err == nil
+		e.fileComplete(r.it, r.f)
 		e.mu.Unlock()
 		return
 	}
+	e.mu.Unlock()
 	gid, err := e.Aria.Add(e.ctx, url, filepath.Dir(path), filepath.Base(path), set.Tuning())
 	e.mu.Lock()
 	switch {
@@ -202,14 +208,16 @@ func (e *Engine) item(hash string) *Item {
 }
 
 func (e *Engine) fileComplete(it *Item, f *File) {
-	st, err := os.Lstat(e.partPath(it, f))
-	if err != nil || !st.Mode().IsRegular() {
+	st, err := localStat(e.partDir(it), f.Path)
+	if err != nil || !st.Mode().IsRegular() || (f.SourceID != "" && fileID(st) != f.SourceID) {
 		e.fileFailed(it, f, "", "fichier introuvable après téléchargement, vérifie le dossier partagé avec aria2")
 		return
 	}
 	// An error page served with status 200 must not end up in the library.
 	if diff := st.Size() - f.Size; f.Size > 0 && max(diff, -diff) > f.Size/100 {
-		os.Remove(e.partPath(it, f))
+		if err := removeFile(e.partDir(it), f.Path, f.SourceID); err != nil {
+			slog.Warn("fichier de taille inattendue conservé", "err", err)
+		}
 		e.fileFailed(it, f, "", fmt.Sprintf("taille inattendue : %d octets au lieu de %d", st.Size(), f.Size))
 		return
 	}

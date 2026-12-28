@@ -633,3 +633,75 @@ func TestOldCategories(t *testing.T) {
 		}
 	}
 }
+
+func TestStartPreservesUnknownFiles(t *testing.T) {
+	e := fileEngine(t)
+	hash, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.item(hash)
+	it.Phase = Local
+	f := &File{Path: "file.nfo"}
+	it.Files = []*File{f}
+	name := e.partPath(it, f)
+	writeFile(t, name, "mine")
+	e.start(ref{it, f}, Settings{})
+	checkFile(t, name, "mine")
+	if f.Done {
+		t.Fatal("foreign file counted as downloaded")
+	}
+}
+
+func TestReplacedPartialDirectory(t *testing.T) {
+	e := fileEngine(t)
+	hash, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.item(hash)
+	it.Phase = Local
+	f := &File{Path: "file.nfo"}
+	it.Files = []*File{f}
+	dir := e.partDir(it)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "extra"), "mine")
+	e.start(ref{it, f}, Settings{})
+	if _, err := os.Stat(filepath.Join(dir, f.Path)); !os.IsNotExist(err) {
+		t.Error("wrote to a replaced directory")
+	}
+	checkFile(t, filepath.Join(dir, "extra"), "mine")
+}
+
+func TestPrepareFileRefusesAnotherDownload(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "film.mkv"), "mine")
+	if _, err := prepareFile(dir, "film.mkv", ""); err == nil {
+		t.Error("accepted a file without a matching reservation")
+	}
+}
+
+func TestPrepareFileProtectsControls(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "film.mkv.aria2"), "mine")
+	if _, err := prepareFile(dir, "film.mkv", ""); err == nil {
+		t.Fatal("reserved a name with an existing control file")
+	}
+}
+
+func TestPublishSucceedsWhenSourceCleanupFails(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	dir := filepath.Dir(e.partPath(it, it.Files[0]))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	e.finalize(it)
+	if it.Phase != Done {
+		t.Fatal(it.Error)
+	}
+	checkFile(t, filepath.Join(it.SavePath, it.Folder, it.Files[0].Path), "data")
+}

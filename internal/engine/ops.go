@@ -312,13 +312,6 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	}
 	if it.Removing == nil || *it.Removing != deleteFiles {
 		previous := it.Removing
-		for _, f := range it.Files {
-			if f.gid != "" && !f.Done {
-				if st, err := localStat(e.partDir(it), f.Path); err == nil {
-					f.SourceID = fileID(st)
-				}
-			}
-		}
 		it.Removing = &deleteFiles
 		if err := e.save(it); err != nil {
 			it.Removing = previous

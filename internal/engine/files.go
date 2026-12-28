@@ -242,6 +242,63 @@ func (e *Engine) reservePart(it *Item) error {
 	return nil
 }
 
+// A restored configuration may have no working directory on this volume.
+func (e *Engine) preparePart(it *Item) error {
+	dir := e.partDir(it)
+	st, err := localStat(filepath.Dir(dir), filepath.Base(dir))
+	if os.IsNotExist(err) {
+		if err := e.reservePart(it); err != nil {
+			return err
+		}
+		return e.save(it)
+	}
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || it.PartID != "" && fileID(st) != it.PartID {
+		return fmt.Errorf("dossier remplacé : %s", dir)
+	}
+	return nil
+}
+
+// Reserve the actual name on this volume before another download can use it.
+func prepareFile(dir, rel, source string) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Dir(rel), 0o777); err != nil {
+		return "", err
+	}
+	st, err := localStat(dir, rel)
+	control, controlErr := root.Lstat(rel + ".aria2")
+	if controlErr != nil && !os.IsNotExist(controlErr) {
+		return "", controlErr
+	}
+	if control != nil && (!control.Mode().IsRegular() || err != nil) {
+		return "", fmt.Errorf("fichier de reprise conservé : %s.aria2", rel)
+	}
+	if os.IsNotExist(err) {
+		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+		if err != nil {
+			return "", err
+		}
+		st, err := f.Stat()
+		if err := errors.Join(err, f.Close()); err != nil {
+			return "", err
+		}
+		return fileID(st), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || source == "" || fileID(st) != source {
+		return "", fmt.Errorf("fichier existant conservé : %s", rel)
+	}
+	return source, nil
+}
+
 func (e *Engine) restoreFiles(it *Item) {
 	if it.Folder != "" || it.Phase == Done {
 		if it.SaveDir == "" { // absolute paths from previous versions
@@ -267,6 +324,8 @@ func (e *Engine) restoreFiles(it *Item) {
 		}
 		if err := it.cleanStage(); err != nil {
 			slog.Warn("copie interrompue conservée", "err", err)
+			it.setFailed(FailLocal, "nettoyage de la copie impossible : "+err.Error())
+			return
 		}
 		it.Folder, it.SavePath, it.SaveDir, it.FolderID = "", "", "", ""
 	}
@@ -277,8 +336,14 @@ func (e *Engine) restoreFiles(it *Item) {
 		if f.Done && !matches(e.partDir(it), f, f.SourceID) {
 			f.Done, f.Completed = false, 0
 		} else if !f.Done {
-			if _, err := os.Lstat(e.partPath(it, f)); err != nil {
+			st, err := localStat(e.partDir(it), f.Path)
+			if err != nil {
 				f.Completed = 0
+			} else if f.SourceID == "" && st.Mode().IsRegular() {
+				// Older databases did not record the inode of partial files.
+				if control, err := localStat(e.partDir(it), f.Path+".aria2"); err == nil && control.Mode().IsRegular() {
+					f.SourceID = fileID(st)
+				}
 			}
 		}
 	}
@@ -478,6 +543,9 @@ func copyFile(src, dst string, f *File) (err error) {
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		return err
+	}
+	if st, err := in.Stat(); err != nil || stamp(st) != f.SourceID {
+		return fmt.Errorf("source modifiée pendant la copie : %s", src)
 	}
 	if err := out.Chmod(from.Mode().Perm()); err != nil {
 		return err
