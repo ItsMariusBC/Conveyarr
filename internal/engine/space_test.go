@@ -3,8 +3,10 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,9 +42,37 @@ func TestReservedSpaceIsNotAskedTwice(t *testing.T) {
 	if n := e.missingSpace(e.items["small"], small); n != 0 {
 		t.Errorf("%d bytes counted again", n)
 	}
-	// Other downloads need everything that is left above the reserve.
+	// Other downloads already need all free space, including the reserve.
 	free, _ = diskSpace(root)
-	if got := e.nextFiles(4, free-diskReserve-1<<20); len(got) != 1 || got[0].f != small {
+	if got := e.nextFiles(4, free); len(got) != 1 || got[0].f != small {
 		t.Errorf("a reserved file did not resume: %v", got)
+	}
+}
+
+func TestResumeDoesNotBypassDiskBudget(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	it.Paused, f.GID, f.Size = true, "a", 1<<60
+	fakeAria(t, e, func(m string, _ []json.RawMessage) string {
+		if m == "aria2.unpause" {
+			t.Error("resumed without disk space")
+		}
+		return `{"result":[[{"status":"paused"}]]}`
+	})
+	if err := e.SetPaused(it.Hash, false); err != nil {
+		t.Fatal(err)
+	}
+	e.localTick()
+	if !strings.Contains(it.notice, "disque") {
+		t.Fatal("no disk warning")
+	}
+}
+
+func TestUnknownSpaceAllowsDownload(t *testing.T) {
+	e := fileEngine(t)
+	_, f := localItem(t, e)
+	e.root = filepath.Join(e.root, "missing")
+	if got := e.nextFiles(1, 1<<60); len(got) != 1 || got[0].f != f {
+		t.Fatal("unknown free space prevented download")
 	}
 }

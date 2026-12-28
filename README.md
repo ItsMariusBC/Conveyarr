@@ -151,7 +151,10 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
   en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
-- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers.
+- **Pause** : elle arrête le transfert vers ton serveur et l’import. Debrid-Link
+  continue de son côté.
+- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers
+  terminés. Un fichier inachevé qui a perdu son `.aria2` repart de zéro.
   Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
 - **Doublons** : un torrent déjà suivi par une application est refusé à une autre.

@@ -48,13 +48,18 @@ type File struct {
 	// file may be someone else's.
 	SourceID string `json:"sourceId,omitempty"` // in the incomplete folder
 	FinalID  string `json:"finalId,omitempty"`  // in the final one
+	GID      string `json:"gid,omitempty"`
 
-	url     string
-	gid     string
-	speed   int64
-	conns   int
-	retries int
-	next    time.Time
+	received    string // stamp pending a fresh size from Debrid-Link
+	sizeRetried bool
+	ariaState   string
+	pauseTries  int
+	url         string
+	empty       bool // confirmed by the total size of the torrent
+	speed       int64
+	conns       int
+	retries     int
+	next        time.Time
 }
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
@@ -91,7 +96,9 @@ type Item struct {
 	FolderID  string  `json:"folderId,omitempty"`
 	PartDir   string  `json:"partDir,omitempty"`
 	PartID    string  `json:"partId,omitempty"`
-	Removing  *bool   `json:"removing,omitempty"` // pending deletion, value is deleteFiles
+
+	Stopping []string `json:"stopping,omitempty"` // wait for aria2 before reusing paths
+	Removing *bool    `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
@@ -119,7 +126,17 @@ type Item struct {
 	arrCheckedAt time.Time
 }
 
+func (it *Item) stopFile(f *File) {
+	if f.GID != "" {
+		it.Stopping = append(it.Stopping, f.GID)
+		f.GID, f.speed, f.conns = "", 0, 0
+	}
+}
+
 func (it *Item) setFailed(kind, msg string) {
+	for _, f := range it.Files {
+		it.stopFile(f)
+	}
 	it.Phase, it.ErrorKind, it.Error = Failed, kind, msg
 	it.notice, it.attempts, it.Reported = "", 0, false
 }
@@ -154,7 +171,7 @@ func (it *Item) remoteReady() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.Size > 0 {
+		if f.ready() && f.url == "" && f.GID == "" && !f.empty {
 			return true
 		}
 	}
@@ -220,7 +237,16 @@ func (e *Engine) view(it *Item) View {
 	if !it.DoneAt.IsZero() {
 		v.DoneAt = it.DoneAt.Unix()
 	}
+	if it.Paused {
+		v.RemoteSpeed, v.Peers = 0, 0
+	}
 	for _, f := range it.Files {
+		if f.GID != "" && f.pauseTries > 1 { // the first try gets a second to work
+			v.Paused, v.Notice = !it.Paused, "aria2 n’a pas encore confirmé la reprise"
+			if it.Paused {
+				v.Notice = "aria2 n’a pas encore confirmé la pause"
+			}
+		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {
 			fv.Completed = f.Size
@@ -253,7 +279,7 @@ func (e *Engine) view(it *Item) View {
 		v.ETA = 0
 	case v.Speed > 0:
 		v.ETA = int64(left / float64(v.Speed))
-	case it.Phase == Remote && it.remoteSpeed > 0:
+	case it.Phase == Remote && v.RemoteSpeed > 0:
 		v.ETA = int64(float64(it.TotalSize) * (1 - it.RemotePercent/100) / float64(it.remoteSpeed))
 	}
 	v.Stalled = it.Phase == Remote && !it.advancedAt.IsZero() && time.Since(it.advancedAt) > 2*time.Minute

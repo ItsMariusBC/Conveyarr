@@ -68,29 +68,35 @@ func (e *Engine) change(hash string, fn func(*Item)) error {
 
 // SetPaused pauses or resumes an item. A paused item keeps its partial files.
 func (e *Engine) SetPaused(hash string, paused bool) error {
-	var gids []string
-	err := e.change(hash, func(it *Item) {
-		if it.Phase == Done || it.Paused == paused {
-			return
-		}
-		it.Paused = paused
-		it.advancedAt = time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	it := e.items[strings.ToLower(hash)]
+	if it == nil {
+		return ErrNotFound
+	}
+	if it.Removing != nil {
+		return errors.New("suppression à reprendre")
+	}
+	if it.Phase == Done {
+		return nil
+	}
+	before := it.Paused
+	it.Paused = paused
+	if err := e.save(it); err != nil {
+		it.Paused = before
+		return err
+	}
+	if paused != before {
+		it.advancedAt, it.noURLSince = time.Now(), time.Time{}
+		it.remoteSpeed, it.peers = 0, 0
 		for _, f := range it.Files {
-			f.speed = 0
-			if f.gid != "" {
-				gids = append(gids, f.gid)
-			}
-		}
-	})
-	for _, g := range gids {
-		if paused {
-			e.Aria.Pause(e.ctx, g)
-		} else {
-			e.Aria.Resume(e.ctx, g)
+			f.pauseTries = 0
 		}
 	}
+	// The local loop checks space before resuming and follows the actual state.
+	kick(e.kickLocal)
 	kick(e.kickSubmit)
-	return err
+	return nil
 }
 
 // Retry starts a failed or waiting item again, keeping what was downloaded.
@@ -101,9 +107,10 @@ func (e *Engine) Retry(hash string) error {
 }
 
 func retry(it *Item) {
+	it.noURLSince = time.Time{}
 	it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
 	for _, f := range it.Files {
-		f.retries, f.next = 0, time.Time{}
+		f.retries, f.next, f.sizeRetried = 0, time.Time{}, false
 	}
 	if it.Phase != Failed {
 		return
@@ -310,11 +317,14 @@ func (e *Engine) Categories() []string {
 // Delete records the user's choice before stopping downloads or removing data.
 // A failed cleanup stays in the queue and can be retried after a restart.
 func (e *Engine) Delete(hash string, deleteFiles bool) error {
-	hash = strings.ToLower(hash)
-	it := e.item(hash)
+	return e.deleteItem(e.item(strings.ToLower(hash)), deleteFiles)
+}
+
+func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	if it == nil {
 		return ErrNotFound
 	}
+	hash := it.Hash
 	it.diskMu.Lock()
 	defer it.diskMu.Unlock()
 	set := e.Config.Get()
@@ -332,22 +342,29 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 			return err
 		}
 	}
+	if e.ariaSession == "" && it.Phase != Done && !it.LocalStartAt.IsZero() {
+		it.busy = true // syncAria will finish this removal
+		e.mu.Unlock()
+		return errors.New("suppression en attente du démarrage d’aria2")
+	}
 	e.deleting[hash] = true
 	delete(e.items, hash)
-	var active []string
+	active := slices.Clone(it.Stopping)
 	for _, f := range it.Files {
-		if f.gid != "" {
-			active = append(active, f.gid)
-			f.gid = ""
+		if f.GID != "" {
+			active = append(active, f.GID)
 		}
 	}
 	done, rec := it.Phase == Done, record(it)
 	e.mu.Unlock()
 
+	var err error
 	for _, g := range active {
-		e.Aria.Remove(e.ctx, g)
+		err = errors.Join(err, e.Aria.Remove(e.ctx, g))
 	}
-	err := e.deleteFiles(it, *it.Removing)
+	if err == nil {
+		err = e.deleteFiles(it, *it.Removing)
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -413,7 +430,7 @@ type Status struct {
 
 // Status returns the health summary.
 func (e *Engine) Status() Status {
-	free, total := diskSpace(e.root)
+	free, total := e.downloadSpace()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return Status{DebridError: e.debridErr, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}

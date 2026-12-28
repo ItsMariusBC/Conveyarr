@@ -47,6 +47,9 @@ type Engine struct {
 	nextPoll   time.Time
 	pollFails  int
 
+	ariaSession string
+	publishing  bool
+
 	nextRemoval time.Time // after a failed deletion
 
 	// seedbox is what the account held shortly before the last additions. It
@@ -55,7 +58,7 @@ type Engine struct {
 	seedbox   map[string]string
 	seedboxAt time.Time
 
-	kickSubmit, kickRemote, kickArr chan struct{}
+	kickSubmit, kickRemote, kickLocal, kickArr chan struct{}
 }
 
 // RejectError means that the torrent will never work, so the caller should
@@ -90,7 +93,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 	e := &Engine{
 		Config: cfg, Debrid: dl, Aria: aria, db: db, root: root,
 		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
-		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
+		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickLocal: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
 	}
 	var cats []string
 	if found, err := db.GetMeta("categoryDirs", &e.categories); err != nil {
@@ -192,6 +195,10 @@ func (e *Engine) Start(ctx context.Context) {
 	e.ctx = ctx
 	for _, it := range e.items {
 		if it.Removing != nil {
+			if it.Phase != Done {
+				it.busy = true // wait for the first aria2 purge
+				continue
+			}
 			if err := e.Delete(it.Hash, *it.Removing); err != nil {
 				slog.Error("retrait à reprendre", "nom", it.Name, "err", err)
 			}
@@ -216,20 +223,13 @@ func (e *Engine) Start(ctx context.Context) {
 			}
 		})
 	}
-	purged, known := false, false
-	loop(time.Second, nil, func() {
+	loop(time.Second, e.kickLocal, func() {
 		if !e.Aria.Ready() {
-			known = false
 			return
 		}
-		if !purged {
-			// Downloads left in an external aria2 by a previous run.
-			e.Aria.PurgeUnder(ctx, filepath.Join(e.root, incompleteDir))
-			purged = true
-		}
-		if !known {
-			// An external aria2 has its own limits every time it starts.
-			known = e.Aria.ApplyTuning(ctx, e.Config.Get().Tuning()) == nil
+		if err := e.syncAria(); err != nil {
+			slog.Warn("préparation d’aria2 à reprendre", "err", err)
+			return
 		}
 		e.localTick()
 	})
@@ -615,23 +615,28 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 			}
 			it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
 			for i, n := range it.Files {
-				if f := old[n.Path]; f != nil && f.Size == n.Size {
-					f.ID, f.Percent, f.url = n.ID, n.Percent, n.url
+				if f := old[n.Path]; f != nil {
 					it.Files[i] = f
+					delete(old, n.Path)
 				}
+			}
+			for _, f := range old {
+				it.stopFile(f)
 			}
 			if !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
 				it.setFailed(FailNoFiles, "aucun fichier utile dans ce torrent")
 				kick(e.kickArr)
 				return
 			}
-		} else {
-			for i, f := range it.Files {
-				f.Percent, f.url = fs[i].Percent, fs[i].URL
-				if !f.Done && fs[i].Size > 0 {
-					f.Size = fs[i].Size
-				}
-			}
+		}
+		var sum int64
+		for _, f := range fs {
+			sum += f.Size
+		}
+		// A size check can fail the item and stop every other file.
+		for i, f := range it.Files {
+			f.empty = fs[i].Size == 0 && sum > 0 && sum == t.TotalSize
+			e.refreshFile(it, f, fs[i])
 		}
 	}
 	e.applyProgress(it, t.Status, t.Percent, t.Speed, t.Peers)
@@ -806,6 +811,11 @@ func (e *Engine) remoteTick() {
 				if t, ok := ts[id]; ok {
 					it.missing = 0
 					e.applyTorrent(it, t, set)
+					if !it.needsURL() {
+						it.noURLSince = time.Time{}
+					} else if !it.Paused && !it.noURLSince.IsZero() && time.Since(it.noURLSince) >= 10*time.Minute {
+						it.setFailed(FailLocal, "Debrid-Link ne fournit pas de lien de téléchargement depuis 10 minutes")
+					}
 					e.save(it)
 				} else {
 					e.markMissing(it)
