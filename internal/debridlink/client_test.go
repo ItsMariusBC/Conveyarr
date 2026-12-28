@@ -295,3 +295,16 @@ func TestRetryAfterWithoutEnvelope(t *testing.T) {
 		}
 	}
 }
+
+func TestSmallerInventoryPages(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("perPage") == "500" {
+			w.WriteHeader(413)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"s"}],"pagination":{"next":-1}}`)
+	})
+	if got, err := c.Seedbox(t.Context()); err != nil || len(got) != 1 {
+		t.Error(got, err)
+	}
+}

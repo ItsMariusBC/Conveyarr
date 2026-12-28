@@ -19,14 +19,15 @@ func seedboxEngine(t *testing.T, h http.HandlerFunc) *Engine {
 	e := fileEngine(t)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	e.Debrid = debridlink.New(srv.URL, func() string { return e.Config.Get().DebridKey })
 	e.Config.s.RemoveRemote = true
-	e.account = srv.URL + "/test"
 	e.Config.s.DebridScope = "test"
-	if err := e.restoreLimits(); err != nil {
+	dl := debridlink.New(srv.URL, func() string { return "test" })
+	eng, err := New(e.db, e.Config, dl, nil, e.root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return e
+	eng.ctx = t.Context()
+	return eng
 }
 
 func TestRemovalConfirmation(t *testing.T) {
@@ -634,5 +635,62 @@ func TestClientErrorIsNotARefusal(t *testing.T) {
 		if err != nil || e.item(h).Phase != Pending || len(e.rejected) > 0 {
 			t.Error("blamed torrent", err)
 		}
+	}
+}
+
+func TestChangedRemoteIsPreserved(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			t.Error("wrong hash removed")
+		}
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","hashString":"other"}]}`)
+	})
+	e.queueRemoval(removal{ID: "s", Account: e.account, Hash: "mine"})
+	e.runRemovals()
+	if len(e.removals) != 1 || e.nextRemoval.IsZero() {
+		t.Fatal("missing confirmation discarded")
+	}
+}
+
+func TestOldRemovalCannotAcknowledgeNewDeadline(t *testing.T) {
+	start, resume := make(chan struct{}), make(chan struct{})
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			close(start)
+			<-resume
+			fmt.Fprint(w, `{"success":true,"value":["s"]}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"value":[{"id":"s","hashString":"a"}]}`)
+	})
+	r := removal{ID: "s", Account: e.account, Hash: "a"}
+	e.queueRemoval(r)
+	done := make(chan struct{})
+	go func() { defer close(done); e.runRemovals() }()
+	<-start
+	e.mu.Lock()
+	r.After = time.Now().Add(72 * time.Hour)
+	e.queueRemoval(r)
+	e.mu.Unlock()
+	close(resume)
+	<-done
+	if len(e.removals) != 1 || e.removals[0].After != r.After {
+		t.Fatal(e.removals)
+	}
+}
+
+func TestFailedInventoryDoesNotRepeatInterruptedAdd(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			t.Error("added despite pending lookup")
+		}
+		fmt.Fprint(w, `{"success":false,"error":"badToken"}`)
+	})
+	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
+	it := e.item(h)
+	it.Paused, it.Submitting = false, true
+	e.submitTick()
+	if !it.Submitting || it.Phase != Pending {
+		t.Fatal("forgot interrupted POST")
 	}
 }

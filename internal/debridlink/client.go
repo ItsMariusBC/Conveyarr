@@ -379,6 +379,11 @@ func validID(id string) bool {
 	return strings.TrimSpace(id) != "" && !strings.ContainsAny(id, ",/[]")
 }
 
+func sizeError(err error) bool {
+	var de *Error
+	return errors.As(err, &de) && (de.Status == 414 || de.Status == 413 || de.Code == "tooLarge")
+}
+
 // Bound the encoded request target as well as the number of IDs. A gateway
 // can have a lower limit, and a single list can contain millions of files.
 func batches(ids []string, send func([]string) error) error {
@@ -399,8 +404,7 @@ func batches(ids []string, send func([]string) error) error {
 			if err == nil {
 				break
 			}
-			var de *Error
-			if n == 1 || !errors.As(err, &de) || (de.Status != 414 && de.Status != 413 && de.Code != "tooLarge") {
+			if n == 1 || !sizeError(err) {
 				return err
 			}
 			n /= 2
@@ -411,7 +415,8 @@ func batches(ids []string, send func([]string) error) error {
 }
 
 func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read func(json.RawMessage) (int, error)) error {
-	q := url.Values{"perPage": {strconv.Itoa(MaxIDs)}}
+	perPage := MaxIDs
+	q := url.Values{}
 	if len(ids) > 0 {
 		q.Set("ids", strings.Join(ids, ","))
 		if endpoint == "list" {
@@ -420,8 +425,14 @@ func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read 
 	}
 	for page := 0; ; {
 		q.Set("page", strconv.Itoa(page))
+		q.Set("perPage", strconv.Itoa(perPage))
 		var env envelope
 		if err := c.do(ctx, "GET", endpoint, "/seedbox/"+endpoint+"?"+q.Encode(), nil, "", &env); err != nil {
+			if len(ids) == 0 && perPage > 20 && sizeError(err) {
+				// Changing the page size changes every offset.
+				page, perPage = 0, max(20, perPage/2)
+				continue
+			}
 			return err
 		}
 		n, err := read(env.Value)
@@ -429,7 +440,7 @@ func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read 
 			return fmt.Errorf("réponse Debrid-Link illisible : %w", err)
 		}
 		if env.Pagination == nil {
-			if len(ids) > 0 || n < MaxIDs {
+			if len(ids) > 0 || n < perPage {
 				return nil
 			}
 			page++
