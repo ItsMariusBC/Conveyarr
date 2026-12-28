@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +17,19 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
+// seedboxEngine answers h's requests from an account that starts empty.
 func seedboxEngine(t *testing.T, h http.HandlerFunc) *Engine {
+	t.Helper()
+	return accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/seedbox/list" && !r.URL.Query().Has("ids") {
+			fmt.Fprint(w, `{"success":true,"value":[]}`)
+			return
+		}
+		h(w, r)
+	})
+}
+
+func accountEngine(t *testing.T, h http.HandlerFunc) *Engine {
 	t.Helper()
 	e := fileEngine(t)
 	srv := httptest.NewServer(h)
@@ -32,7 +47,7 @@ func seedboxEngine(t *testing.T, h http.HandlerFunc) *Engine {
 
 func TestRemovalConfirmation(t *testing.T) {
 	for _, reply := range []string{`{"success":false,"error":"badId"}`, `{"success":true,"value":["a"]}`} {
-		e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "DELETE" {
 				fmt.Fprint(w, reply)
 			} else {
@@ -58,24 +73,16 @@ func seedMagnet(letter string) string {
 func TestSubmissionIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, hash string
-		code           int
 		phase          Phase
 		owned          bool
 	}{
-		{"ordinary success", "s", "a", 200, Remote, false},
-		{"creation", "s", "a", 201, Remote, true},
-		{"wrong hash", "s", "b", 201, Pending, false},
-		{"incomplete metadata", "s", "", 201, Remote, false},
-		{"missing id", "", "a", 200, Pending, false},
+		{"creation", "s", "a", Remote, true},
+		{"incomplete metadata", "s", "", Remote, true},
+		{"wrong hash", "s", "b", Pending, false},
+		{"missing id", "", "a", Pending, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "POST" {
-					t.Error("unexpected inventory", r.URL)
-					fmt.Fprint(w, `{"success":true,"value":[]}`)
-					return
-				}
-				w.WriteHeader(tc.code)
 				fmt.Fprintf(w, `{"success":true,"value":{"id":%q,"hashString":%q,"status":4}}`, tc.id, strings.Repeat(tc.hash, 40))
 			})
 			h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
@@ -91,7 +98,7 @@ func TestSubmissionIdentity(t *testing.T) {
 }
 
 func TestRetryChangesID(t *testing.T) {
-	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			fmt.Fprintf(w, `{"success":true,"value":{"id":"new","hashString":%q}}`, strings.Repeat("a", 40))
 			return
@@ -160,7 +167,7 @@ func TestCheckQueueBeforePosting(t *testing.T) {
 
 func TestInterruptedSubmission(t *testing.T) {
 	posts := 0
-	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			posts++
 			panic(http.ErrAbortHandler)
@@ -181,12 +188,14 @@ func TestInterruptedSubmission(t *testing.T) {
 
 func TestRemovalInFlight(t *testing.T) {
 	start, resume := make(chan struct{}), make(chan struct{})
+	var posts atomic.Int32
 	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DELETE" {
 			close(start)
 			<-resume
 			fmt.Fprint(w, `{"success":true,"value":["s"]}`)
 		} else if r.Method == "POST" {
+			posts.Add(1)
 			fmt.Fprint(w, `{"success":true,"value":{"id":"new"}}`)
 		} else {
 			fmt.Fprintf(w, `{"success":true,"value":[{"id":"s","hashString":%q}]}`, strings.Repeat("a", 40))
@@ -196,14 +205,18 @@ func TestRemovalInFlight(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); e.runRemovals() }()
 	<-start
-	h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
-	if err != nil || e.item(h).Phase != Pending {
-		t.Error("adopted during deletion", err)
+	added := make(chan error)
+	go func() { _, err := e.Add(AddRequest{Magnet: seedMagnet("a")}); added <- err }()
+	time.Sleep(100 * time.Millisecond)
+	if posts.Load() != 0 {
+		t.Error("adopted during deletion")
 	}
 	close(resume)
 	<-done
-	e.submitTick()
-	if it := e.item(h); it.RemoteID != "new" || it.Owned {
+	if err := <-added; err != nil {
+		t.Fatal(err)
+	}
+	if it := e.item(strings.Repeat("a", 40)); it.RemoteID != "new" || !it.Owned {
 		t.Fatal(it)
 	}
 }
@@ -247,7 +260,7 @@ func TestAccountChange(t *testing.T) {
 	e.submitTick()
 	close(resume)
 	<-done
-	if it.Phase != Remote || it.RemotePercent != 0 || it.Owned {
+	if it.Phase != Remote || it.RemotePercent != 0 || !it.Owned {
 		t.Error("old poll reused", it)
 	}
 	for i := range e.removals {
@@ -277,7 +290,7 @@ func TestOldSubmissionAfterSwitch(t *testing.T) {
 	e.submitTick()
 	close(resume)
 	<-done
-	if it := e.item(strings.Repeat("a", 40)); it.RemoteID != "new" || it.Owned {
+	if it := e.item(strings.Repeat("a", 40)); it.RemoteID != "new" || !it.Owned {
 		t.Error("old submission reused", it)
 	}
 }
@@ -288,7 +301,6 @@ func TestOnlyRemoveConfirmedCreation(t *testing.T) {
 		row := fmt.Sprintf(`{"id":"s","hashString":%q,"status":4}`, strings.Repeat("a", 40))
 		switch r.Method {
 		case "POST":
-			w.WriteHeader(201)
 			fmt.Fprintf(w, `{"success":true,"value":%s}`, row)
 		case "DELETE":
 			if r.URL.Path != "/seedbox/s/remove" {
@@ -447,9 +459,6 @@ func TestPrivateMagnetAndLaterDeadlines(t *testing.T) {
 			return
 		}
 		posts++
-		if posts == 1 {
-			w.WriteHeader(201)
-		}
 		fmt.Fprintf(w, `{"success":true,"value":{"id":"s","hashString":%q,"status":8,"downloadPercent":100}}`, meta.Hash)
 	})
 	e.Config.s.SeedPrivateHours = 72
@@ -680,7 +689,7 @@ func TestOldRemovalCannotAcknowledgeNewDeadline(t *testing.T) {
 }
 
 func TestFailedInventoryDoesNotRepeatInterruptedAdd(t *testing.T) {
-	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			t.Error("added despite pending lookup")
 		}
@@ -755,8 +764,12 @@ func TestManualRetryClearsRefusal(t *testing.T) {
 }
 
 func TestRetryCannotInheritAnotherAccount(t *testing.T) {
-	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"success":true,"value":{"id":"s","hashString":%q,"status":4}}`, strings.Repeat("a", 40))
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		row := fmt.Sprintf(`{"id":"s","hashString":%q,"status":4}`, strings.Repeat("a", 40))
+		if r.Method == "GET" {
+			row = "[" + row + "]"
+		}
+		fmt.Fprintf(w, `{"success":true,"value":%s}`, row)
 	})
 	h, _ := e.Add(AddRequest{Magnet: seedMagnet("a"), Paused: true})
 	it := e.item(h)
@@ -764,5 +777,112 @@ func TestRetryCannotInheritAnotherAccount(t *testing.T) {
 	e.submitTick()
 	if it.Owned {
 		t.Fatal("inherited another account's ownership")
+	}
+}
+
+// box is an account shared with the user. Like the real service, it answers 200
+// whether it creates the torrent or already has it.
+type box struct {
+	mu     sync.Mutex
+	rows   []string // info hashes; the ID is "id-" and the hash
+	broken bool
+	bare   bool // metadata still missing: no info hash yet
+}
+
+func (b *box) add(hash string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !slices.Contains(b.rows, hash) {
+		b.rows = append(b.rows, hash)
+	}
+}
+
+func (b *box) row(hash string) string {
+	shown := hash
+	if b.bare {
+		shown = ""
+	}
+	return fmt.Sprintf(`{"id":"id-%s","hashString":%q,"status":4}`, hash, shown)
+}
+
+func (b *box) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" {
+		var body struct{ URL string }
+		json.NewDecoder(r.Body).Decode(&body)
+		_, hash, _ := strings.Cut(body.URL, "btih:")
+		b.add(hash)
+		fmt.Fprintf(w, `{"success":true,"value":%s}`, b.row(hash))
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r.Method == "DELETE" {
+		id := strings.Split(r.URL.Path, "/")[2]
+		b.rows = slices.DeleteFunc(b.rows, func(h string) bool { return "id-"+h == id })
+		fmt.Fprintf(w, `{"success":true,"value":[%q]}`, id)
+		return
+	}
+	if b.broken {
+		w.WriteHeader(503)
+		return
+	}
+	var out []string
+	for _, h := range b.rows {
+		out = append(out, b.row(h))
+	}
+	fmt.Fprintf(w, `{"success":true,"value":[%s]}`, strings.Join(out, ","))
+}
+
+func TestOnlyOwnTorrentsAreRemoved(t *testing.T) {
+	mine, theirs := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for name, tc := range map[string]struct {
+		setup func(*box)
+		kept  bool
+	}{
+		"created by Conveyarr":           {func(*box) {}, false},
+		"added by the user in between":   {func(b *box) { b.add(theirs) }, true},
+		"same, with missing metadata":    {func(b *box) { b.bare = true; b.add(theirs) }, true},
+		"inventory unavailable":          {func(b *box) { b.broken = true }, true},
+		"created, with missing metadata": {func(b *box) { b.bare = true }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &box{}
+			e := accountEngine(t, b.ServeHTTP)
+			if _, err := e.Add(AddRequest{Magnet: seedMagnet("a")}); err != nil || !e.item(mine).Owned {
+				t.Fatal("first torrent", err)
+			}
+			tc.setup(b)
+			if _, err := e.Add(AddRequest{Magnet: seedMagnet("b")}); err != nil || e.item(theirs).Phase != Remote {
+				t.Fatal("second torrent", err)
+			}
+			if err := e.Delete(theirs, true); err != nil {
+				t.Fatal(err)
+			}
+			b.broken, b.bare = false, false
+			e.runRemovals()
+			if slices.Contains(b.rows, theirs) != tc.kept || !slices.Contains(b.rows, mine) {
+				t.Errorf("left on the account: %v", b.rows)
+			}
+		})
+	}
+}
+
+func TestSimultaneousAddsAreBothAnswered(t *testing.T) {
+	var posts atomic.Int32
+	first := make(chan struct{})
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if posts.Add(1) == 1 {
+			close(first)
+			time.Sleep(200 * time.Millisecond)
+		}
+		fmt.Fprint(w, `{"success":false,"error":"notAddTorrent"}`)
+	})
+	e.Config.s.CachedOnly = true
+	done := make(chan error)
+	go func() { _, err := e.Add(AddRequest{Magnet: seedMagnet("a"), Automatic: true}); done <- err }()
+	<-first
+	_, second := e.Add(AddRequest{Magnet: seedMagnet("b"), Automatic: true})
+	if err := <-done; err == nil || second == nil {
+		t.Errorf("refusals not reported to the application: %v, %v", err, second)
 	}
 }

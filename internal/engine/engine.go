@@ -523,29 +523,40 @@ func (e *Engine) duplicate(it *Item, r AddRequest) error {
 	return nil
 }
 
-// An interrupted POST may already have succeeded. Check before repeating it.
-func (e *Engine) reconcile(dl *debridlink.Client, hash string) (debridlink.Torrent, error) {
+// inventory reads the account just before an addition. It also returns the ID
+// of the torrent if the account already has it.
+func (e *Engine) inventory(dl *debridlink.Client, hash string) (present map[string]string, id string, err error) {
 	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
 	defer cancel()
-	present, err := dl.Seedbox(ctx)
-	if err != nil {
-		return debridlink.Torrent{}, err
-	}
-	for id, h := range present {
+	present, err = dl.Seedbox(ctx)
+	for i, h := range present {
 		if h == hash {
-			ts, err := dl.List(ctx, []string{id})
-			if err == nil && ts[id].ID == "" {
-				err = errors.New("ajout Debrid-Link à vérifier")
-			}
-			return ts[id], err
+			id = i
 		}
 	}
-	return debridlink.Torrent{}, nil
+	return present, id, err
+}
+
+// details finds the torrent left by an interrupted addition.
+func (e *Engine) details(dl *debridlink.Client, id string) (debridlink.Torrent, error) {
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+	ts, err := dl.List(ctx, []string{id})
+	if err == nil && ts[id].ID == "" {
+		err = errors.New("réponse sans ce torrent")
+	}
+	return ts[id], err
 }
 
 // submit returns an error only for a final refusal of a new item.
 func (e *Engine) submit(it *Item, initial bool) error {
 	e.mu.Lock()
+	// The application waits for the answer to a new torrent.
+	for end := time.Now().Add(30 * time.Second); initial && e.mutating && time.Now().Before(end); {
+		e.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		e.mu.Lock()
+	}
 	if e.items[it.Hash] != it || it.Phase != Pending || it.Paused || it.Removing != nil || e.mutating || e.ctx.Err() != nil {
 		it.busy = false
 		e.mu.Unlock()
@@ -560,10 +571,14 @@ func (e *Engine) submit(it *Item, initial bool) error {
 
 	var t debridlink.Torrent
 	var err error
-	if check {
-		t, err = e.reconcile(dl, hash)
+	// The service answers the same way whether it creates the torrent or already
+	// has it: only what was absent just before was created by Conveyarr.
+	present, known, listErr := e.inventory(dl, hash)
+	if check { // the previous request may have succeeded
+		if err = listErr; err == nil && known != "" {
+			t, err = e.details(dl, known)
+		}
 		if err != nil {
-			// A failed inventory says nothing about the previous POST.
 			err = fmt.Errorf("ajout à vérifier sur Debrid-Link, %v", err)
 		}
 	}
@@ -628,7 +643,8 @@ func (e *Engine) submit(it *Item, initial bool) error {
 	e.noteDebrid(err)
 	if err == nil {
 		it.Submitting = false
-		owned := t.Hash != "" && (t.New || it.Owned && it.RemoteID == t.ID && it.Account == account)
+		_, existed := present[t.ID]
+		owned := listErr == nil && known == "" && !existed || it.Owned && it.RemoteID == t.ID && it.Account == account
 		if it.RemoteID != t.ID {
 			if it.Owned {
 				slog.Warn("ancien torrent conservé sur Debrid-Link, identifiant modifié", "nom", name)
@@ -642,13 +658,15 @@ func (e *Engine) submit(it *Item, initial bool) error {
 			it.Private = it.Private || r.Private
 			it.SeedMinutes = max(it.SeedMinutes, r.SeedMinutes)
 			it.KeepUntil = later(it.KeepUntil, r.After)
-			if r.ID == t.ID && t.Hash != "" {
+			if r.ID == t.ID {
 				owned = true
 				it.RemoteDoneAt = later(it.RemoteDoneAt, r.DoneAt)
 			}
 		}
-		if !owned {
-			slog.Warn("torrent conservé sur Debrid-Link, création par Conveyarr non confirmée", "nom", name)
+		if listErr != nil {
+			slog.Warn("liste du compte illisible, ce torrent restera sur Debrid-Link", "nom", name, "err", listErr)
+		} else if !owned {
+			slog.Info("torrent déjà présent sur Debrid-Link, il y restera", "nom", name)
 		}
 		it.Account, it.Owned = account, owned
 		if e.items[hash] != it {

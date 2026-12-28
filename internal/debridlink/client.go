@@ -213,11 +213,8 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 	if err := json.Unmarshal(env.Value, out); err != nil {
 		return fmt.Errorf("réponse Debrid-Link illisible : %w", err)
 	}
-	if t, ok := out.(*Torrent); ok {
-		if !validID(t.ID) {
-			return errors.New("ajout Debrid-Link sans identifiant valide")
-		}
-		t.New = res.StatusCode == http.StatusCreated
+	if t, ok := out.(*Torrent); ok && !validID(t.ID) {
+		return errors.New("ajout Debrid-Link sans identifiant valide")
 	}
 	return nil
 }
@@ -297,7 +294,6 @@ type node struct {
 
 // Torrent is a torrent of the remote seedbox.
 type Torrent struct {
-	New         bool    `json:"-"` // only an explicit HTTP 201 proves creation
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Created     int64   `json:"created"`
