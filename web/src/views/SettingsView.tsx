@@ -1,5 +1,5 @@
 import { Pencil, Trash2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, message, useApi, type Account, type AppConfig, type AppKind, type Settings } from '../api'
 import { count } from '../format'
 import { Button, Check, control, cx, Dialog, Field, IconButton, Loading, Note, Page, TextField, useToast } from '../ui'
@@ -112,7 +112,14 @@ function guessPublicURL(saved: string) {
 
 function AppsSection({ settings, reload }: { settings: Settings; reload: () => Promise<void> }) {
   const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
+  const [revision, setRevision] = useState<Record<string, number>>({})
   const [publicURL, setPublicURL] = useState(() => guessPublicURL(settings.publicURL))
+  const saved = async () => {
+    const id = editing?.id
+    // A changed API key isn't included in the settings response.
+    if (id) setRevision((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }))
+    await reload()
+  }
   return (
     <Section title="Applications" intro="Conveyarr se déclare tout seul comme client de téléchargement dans chaque application. Tu n'as rien à régler de leur côté.">
       <div className="max-w-2xl space-y-5">
@@ -126,7 +133,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
         {settings.arrs.length > 0 && (
           <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
             {settings.arrs.map((a) => (
-              <AppRow key={a.id} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing({ ...a })} reload={reload} />
+              <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing({ ...a })} reload={reload} />
             ))}
           </ul>
         )}
@@ -138,7 +145,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
           ))}
         </div>
       </div>
-      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={reload} />}
+      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={saved} />}
     </Section>
   )
 }
@@ -150,7 +157,8 @@ interface ConnectResult {
 }
 
 function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; publicURL: string; folder: string; onEdit: () => void; reload: () => Promise<void> }) {
-  const { data: status, refresh } = useApi<{ version?: string; connected?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const problem = statusError ?? (status?.error && message(status.error))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<ConnectResult>()
@@ -189,12 +197,13 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
             {app.url}
             {app.kind !== 'prowlarr' && ` · catégorie ${app.category}`}
           </p>
-          <p className={cx('text-sm', status?.error ? 'text-bad-ink' : status?.connected ? 'text-done-ink' : 'text-muted')}>
-            {!status ? 'Vérification…' : status.error ? message(status.error) : status.connected ? `Connecté, version ${status.version}` : 'Joignable, pas encore configuré'}
+          <p role="status" className={cx('text-sm', problem ? 'text-bad-ink' : status?.connected ? 'text-done-ink' : 'text-muted')}>
+            {problem || (!status ? 'Vérification…' : status.connected ? `Connecté, version ${status.version}` : 'Joignable, pas encore configuré')}
           </p>
         </div>
         <div className="flex items-center gap-1 max-sm:-ml-1">
-          <Button tone={status?.connected || status?.error ? 'plain' : 'strong'} busy={busy} onClick={connect}>
+          {problem && <Button onClick={refresh} disabled={busy}>Réessayer</Button>}
+          <Button tone={status?.connected || problem ? 'plain' : 'strong'} busy={busy} onClick={connect}>
             {busy ? 'Connexion…' : status?.connected ? 'Reconfigurer' : 'Connecter'}
           </Button>
           <IconButton label={`Modifier ${app.name}`} onClick={onEdit}>
@@ -285,16 +294,21 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
 }
 
 function TransferSection({ settings, reload }: { settings: Settings; reload: () => Promise<void> }) {
-  const [s, setS] = useState(settings)
-  const [ext, setExt] = useState(settings.ignoreExt.join(', '))
+  const values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
+  type Values = typeof values
+  const [changes, setChanges] = useState<Partial<Values>>({})
+  const [original, setOriginal] = useState(values)
+  const s = { ...values, ...changes }
+  const conflict = (Object.keys(changes) as (keyof Values)[]).some((k) => values[k] !== original[k] && values[k] !== changes[k])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const toast = useToast()
-  useEffect(() => {
-    setS(settings)
-    setExt(settings.ignoreExt.join(', '))
-  }, [settings])
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((o) => ({ ...o, [k]: v }))
+  const set = <K extends keyof Values>(k: K, v: Values[K]) => {
+    if (!(k in changes)) setOriginal({ ...original, [k]: values[k] })
+    const next = { ...changes, [k]: v }
+    if (v === values[k]) delete next[k]
+    setChanges(next)
+  }
   const numeric = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedPrivateHours', min: number, max: number) => ({
     type: 'number',
     inputMode: 'numeric' as const,
@@ -309,9 +323,10 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
     setBusy(true)
     setError(undefined)
     try {
-      await api('PUT', '/settings', { ...s, debridKey: '', ignoreExt: ext.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) })
+      await api('PUT', '/settings', { ...s, debridKey: '', ignoreExt: s.ignoreExt.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) })
       toast('Réglages enregistrés')
       await reload()
+      setChanges((current) => current === changes ? {} : current)
     } catch (e) {
       setError(message(e))
     } finally {
@@ -376,7 +391,8 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
           )}
           <Check label="Ignorer les extraits vidéo" hint="Les petits fichiers « sample » ne sont pas téléchargés." checked={s.skipSamples} onChange={(v) => set('skipSamples', v)} />
         </div>
-        <TextField label="Extensions à ne pas télécharger" value={ext} onChange={(e) => setExt(e.target.value)} hint="Séparées par des virgules." />
+        <TextField label="Extensions à ne pas télécharger" value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} hint="Séparées par des virgules." />
+        {conflict && <Note tone="bad">Un réglage que tu modifies a changé ailleurs. Si tu enregistres, ta saisie le remplacera.</Note>}
         {error && <Note tone="bad">{error}</Note>}
         <Button type="submit" tone="strong" busy={busy}>
           Enregistrer
