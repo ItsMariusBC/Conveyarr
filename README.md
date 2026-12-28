@@ -125,8 +125,8 @@ Les tests lancent un vrai `aria2c` et un faux Debrid-Link
 npm run dev
 ```
 
-Pour publier une version, pousse un tag comme `v1.2.3` : GitHub lance les tests,
-publie l'image, puis crée la version.
+Pour publier une version, crée-la dans la page Releases de GitHub avec un tag
+comme `v1.2.3`, ou pousse ce tag : GitHub lance les tests, puis publie l'image.
 
 | Dossier | Contenu |
 | --- | --- |
