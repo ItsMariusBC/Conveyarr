@@ -85,10 +85,6 @@ func (r removal) due(set Settings, ratio float64) bool {
 	return enough || time.Now().After(r.until(set))
 }
 
-func (r removal) needsRatio(set Settings) bool {
-	return r.Plan.Mode == PlanRatio || r.Plan.Mode == "" && set.RemoveRemote && set.SeedRatio > 0
-}
-
 // releasePlanned lets finished transfers leave their account before their import
 // or their removal, if the user has chosen when.
 func (e *Engine) releasePlanned(b *seedbox, set Settings) {
@@ -101,16 +97,9 @@ func (e *Engine) releasePlanned(b *seedbox, set Settings) {
 	}
 }
 
-// followRatios reads them now and then, only if a torrent waits for one.
-func (e *Engine) followRatios(b *seedbox) {
-	set := e.Config.Get()
-	e.mu.Lock()
-	wanted := slices.ContainsFunc(e.removals, func(r removal) bool { return r.Account == b.account && r.needsRatio(set) })
-	e.mu.Unlock()
-	if wanted {
-		e.listing(e.ctx, b, 10*time.Minute)
-	}
-}
+// followSharing reads the torrents now and then, for their ratio and for the
+// statistics.
+func (e *Engine) followSharing(b *seedbox) { e.listing(e.ctx, b, 10*time.Minute) }
 
 // inventoried is the last list of an account, shared by the interface and the
 // ratios: the services block those who ask too often.
@@ -121,6 +110,7 @@ type inventoried struct {
 	at       time.Time
 	changes  int                  // a list read during a change is already old
 	absent   map[string]time.Time // removals whose torrent was not in the list
+	sent     map[string]int64     // by each torrent, for the statistics
 
 	stats   *debrid.Stats
 	statsAt time.Time
@@ -159,6 +149,7 @@ func (e *Engine) listing(ctx context.Context, b *seedbox, maxAge time.Duration) 
 		return b.seen.torrents, err
 	}
 	b.seen.torrents = rows
+	e.countSent(b, rows)
 	e.reviewRemovals(b, rows)
 	return rows, nil
 }
@@ -329,7 +320,7 @@ func (e *Engine) owner(b *seedbox, t debrid.Torrent) (*Item, *removal) {
 func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 	s := Shared{
 		Provider: b.dl.ID(), ID: t.ID, Hash: strings.ToLower(t.Hash), Name: cmp.Or(t.Name, t.Hash), Size: t.TotalSize, State: state(t), Percent: t.Percent,
-		Speed: t.Speed, UpSpeed: t.UpSpeed, Ratio: t.Ratio, Uploaded: cmp.Or(t.Uploaded, int64(t.Ratio*float64(t.TotalSize))), Peers: t.Peers, Seeds: t.Seeds,
+		Speed: t.Speed, UpSpeed: t.UpSpeed, Ratio: t.Ratio, Uploaded: uploaded(t), Peers: t.Peers, Seeds: t.Seeds,
 		AddedAt: t.Created, Expires: t.Expires, Cached: t.Cached, Private: t.Private, Protected: t.Protected,
 		Tags: append([]string{}, t.Tags...), Magnet: magnet(t), Tracker: t.Tracker, TrackerMessage: t.TrackerMessage,
 	}

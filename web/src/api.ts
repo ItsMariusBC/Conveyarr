@@ -170,6 +170,36 @@ export interface SharedFile {
   percent: number
 }
 
+export type StatsPeriod = 'day' | 'week' | 'month' | 'year' | 'all'
+
+interface StatsTotals {
+  /** On this server. */
+  received: number
+  /** By the services, to the other peers. */
+  sent: number
+  done: number
+  failed: number
+}
+
+export interface Stats extends StatsTotals {
+  period: StatsPeriod
+  /** Start of the measures. */
+  since: number
+  step: 'hour' | 'day' | 'month'
+  bars: { at: number; received: number; sent: number }[]
+  peak: number
+  /** Seconds of download. */
+  busy: number
+  cached: number
+  /** On average, for the finished transfers. */
+  seconds: number
+  flows: { provider: Provider | ''; app: string; received: number; done: number; failed: number }[]
+  bySent: Partial<Record<Provider, number>>
+  biggest: { at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
+  /** The period of the same length just before, if it was measured. */
+  before?: StatsTotals
+}
+
 export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
@@ -294,10 +324,12 @@ function validResponse(method: string, path: string, data: Record<string, unknow
       && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
   }
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
+  if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent
   if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
+  if (path === '/stats/speed') return data.every((s) => Number.isFinite(s?.at) && Number.isFinite(s.speed))
   if (path === '/alerts') return data.every((a) => Number.isFinite(a?.id) && typeof a.text === 'string')
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')

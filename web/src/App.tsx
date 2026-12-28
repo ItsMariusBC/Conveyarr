@@ -1,5 +1,5 @@
-import { ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Share01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Analytics01Icon, ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Share01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api, LOGGED_OUT, message, names, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
@@ -14,6 +14,11 @@ import { SettingsView } from './views/SettingsView'
 import { SharingView } from './views/SharingView'
 import { TransfersView } from './views/TransfersView'
 
+// The charts weigh as much as the rest of the interface.
+const StatsView = lazy(() => import('./views/StatsView').then((m) => ({ default: m.StatsView })))
+// The page was open during an update: its files have changed.
+addEventListener('vite:preloadError', () => location.reload())
+
 interface Me {
   setup: boolean
   auth: boolean
@@ -24,6 +29,7 @@ const tabs = [
   { id: 'transferts', label: 'Transferts', icon: ArrowDataTransferVerticalIcon },
   { id: 'recherche', label: 'Recherche', icon: Search01Icon },
   { id: 'partage', label: 'Partage', icon: Share01Icon },
+  { id: 'stats', label: 'Stats', icon: Analytics01Icon },
   { id: 'historique', label: 'Historique', icon: TransactionHistoryIcon },
   { id: 'reglages', label: 'Réglages', icon: Settings01Icon },
   { id: 'journal', label: 'Journal', icon: ScrollIcon },
@@ -162,7 +168,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           </div>
         )}
         <main key={tab} className="flex min-h-0 flex-1 flex-col">
-          {!state && (tab === 'transferts' || tab === 'recherche' || tab === 'partage') && (
+          {!state && (tab === 'transferts' || tab === 'recherche' || tab === 'partage' || tab === 'stats') && (
             <Page title={tabs.find((t) => t.id === tab)!.label}>
               <Loading error={error} retry={refresh} />
             </Page>
@@ -170,13 +176,14 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           {tab === 'transferts' && state && <TransfersView state={state} refresh={refresh} onAdd={() => setAdding({})} />}
           {tab === 'recherche' && state && <SearchView state={state} refresh={refresh} />}
           {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
+          {tab === 'stats' && state && <Suspense><StatsView state={state} section={section} /></Suspense>}
           {tab === 'historique' && <HistoryView />}
           {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} />}
           {tab === 'journal' && <LogsView section={section} />}
         </main>
         {state && <StatusBar state={state} rate={rate} version={version} />}
         <nav aria-label="Navigation principale" className="dock relative shrink-0 border-base-300 bg-base-200 md:hidden">
-          {links((active) => active ? 'dock-active' : 'text-muted', 'dock-label')}
+          {links((active) => active ? 'dock-active' : 'text-muted', 'dock-label text-[10px] max-[22rem]:sr-only')}
         </nav>
       </div>
       {adding && state && <AddDialog prefill={adding} state={state} onClose={() => setAdding((current) => current === adding ? undefined : current)} refresh={refresh} />}

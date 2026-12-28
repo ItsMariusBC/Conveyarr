@@ -46,6 +46,7 @@ type Engine struct {
 	arrDown    map[string]bool // only used by arrTick
 
 	alerts      alertBook
+	meter       meter
 	ariaSession string
 	publishing  bool
 
@@ -116,6 +117,9 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 	if _, err := db.GetMeta("alerts", &e.alerts); err != nil {
 		return nil, err
 	}
+	if err := e.openStats(); err != nil {
+		return nil, err
+	}
 	var old []string // the format of the first versions
 	if _, err := db.GetMeta("removals", &old); err != nil {
 		return nil, err
@@ -162,6 +166,7 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 		} else if e.seedbox(it.Account) == nil && len(e.boxes) > 0 {
 			it.resetAccount()
 		}
+		it.counted = it.Phase == Failed
 		e.items[hash] = it
 		return nil
 	})
@@ -296,6 +301,7 @@ func (e *Engine) Wait() {
 			e.save(it) // no worker can change the progress now
 		}
 	}
+	e.saveStats()
 }
 
 // A restored database may be older than the downloads.

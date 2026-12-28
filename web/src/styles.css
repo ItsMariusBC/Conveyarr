@@ -6,7 +6,8 @@
 }
 
 /* Neutral surfaces: 100 for the content, 200 for what stands out from it, 300
-   for the lines. The primary orange only means "moving right now". */
+   for the lines. The primary orange only means "moving right now". In the
+   charts, blue is what this server received and green what the services sent. */
 @plugin 'daisyui/theme' {
   name: 'light';
   default: true;
@@ -31,6 +32,14 @@
   --color-warning-content: #ffffff;
   --color-error: #b3232c;
   --color-error-content: #ffffff;
+  --chart-received: #257de0;
+  --chart-received-soft: #84b9f3;
+  --chart-sent: #009a7b;
+  --chart-day-1: #b6d5f8;
+  --chart-day-2: #84b9f3;
+  --chart-day-3: #519ced;
+  --chart-day-4: #2370cd;
+  --chart-day-5: #0f4a96;
   --radius-selector: 0.25rem;
   --radius-field: 0.375rem;
   --radius-box: 0.5rem;
@@ -63,6 +72,14 @@
   --color-warning-content: #1f1402;
   --color-error: #ff858b;
   --color-error-content: #2a0507;
+  --chart-received: #338ced;
+  --chart-received-soft: #9dc8f7;
+  --chart-sent: #00a888;
+  --chart-day-1: #0e3d7e;
+  --chart-day-2: #1757ac;
+  --chart-day-3: #257de0;
+  --chart-day-4: #6aabf1;
+  --chart-day-5: #b6d5f8;
   --radius-selector: 0.25rem;
   --radius-field: 0.375rem;
   --radius-box: 0.5rem;
@@ -76,6 +93,18 @@
 @theme inline {
   --font-sans: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
   --color-muted: color-mix(in oklab, var(--color-base-content) 68%, var(--color-base-100));
+}
+
+/* The names that the components of evilcharts use for our colors. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+@theme inline {
+  --color-background: var(--color-base-100);
+  --color-foreground: var(--color-base-content);
+  --color-muted-foreground: color-mix(in oklab, var(--color-base-content) 68%, var(--color-base-100));
+  --color-border: var(--color-base-300);
+}
+[data-chart] .font-mono {
+  font-family: inherit;
 }
 
 @layer base {
