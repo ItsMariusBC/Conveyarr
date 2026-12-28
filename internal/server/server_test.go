@@ -333,7 +333,9 @@ func TestQbitCategories(t *testing.T) {
 	code, body = r.form(c, "torrents/add", url.Values{"urls": {film}, "category": {"new"}})
 	r.want("duplicate", code, body, 409, "a/b")
 	code, body = r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {"new"}})
-	r.want("unknown category", code, body, 409, "")
+	r.want("new category", code, body, 200, "")
+	r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {"a/b"}})
+	r.form(c, "torrents/removeCategories", url.Values{"categories": {"new"}})
 	code, body = r.form(c, "torrents/removeCategories", url.Values{"categories": {"a/b"}})
 	r.want("category in use", code, body, 409, "")
 	if v, _ := r.eng.Item(hash); v.Category != "a/b" || len(r.eng.Categories()) != 1 {

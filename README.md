@@ -151,23 +151,18 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
   en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
-- **Reprise** — En cas d’échec, clique sur « Réessayer » pour garder les fichiers
-  déjà reçus. Le journal signale les dossiers conservés sans transfert connu.
+- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers.
+  Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
-- **Doublons** — Rajouter un torrent dans sa catégorie ne change rien.
-  Une application peut reprendre un ajout manuel sans suivi. Si une autre
-  application le suit déjà, Conveyarr refuse le nouvel ajout.
-- **Catégories** — Évite `\`, `//` et les noms qui commencent ou finissent par
-  `/`. Conveyarr choisit le dossier et ajoute un suffixe si deux noms donnent
-  le même chemin. Pour supprimer une catégorie, vide-la d’abord.
-- **Réglages qBittorrent** — Même un fichier seul a son dossier. Le démarrage
-  forcé respecte la file d’attente. L’ordre des morceaux et les changements
-  de limites de partage après l’ajout restent sans effet.
-- **Progression** — Radarr et Sonarr affichent les octets reçus sur ton serveur.
-  Pour suivre aussi le téléchargement sur Debrid-Link, ouvre Conveyarr.
-  Les fichiers ignorés restent dans la liste avec une priorité zéro.
-- **Torrents v2** — Conveyarr les transmet à Debrid-Link, qui ne précise pas
-  si sa seedbox accepte les torrents exclusivement v2.
+- **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
+  Une application peut en revanche reprendre un ajout fait à la main.
+- **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
+  qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
+  ajoute un suffixe. Une catégorie encore utilisée ne peut pas être supprimée.
+- **Options de qBittorrent sans effet** : disposition des fichiers (chaque torrent
+  a son dossier), ordre des morceaux et démarrage forcé, qui respecte la file.
+- **Progression** : Radarr et Sonarr affichent ce qui est arrivé sur ton serveur.
+  Le téléchargement sur Debrid-Link se suit dans Conveyarr.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.

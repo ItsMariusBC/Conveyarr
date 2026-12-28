@@ -437,31 +437,36 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 // A manual download can be picked up by an application, but a second
 // application must never take it away from the first.
 func (e *Engine) duplicate(it *Item, r AddRequest) error {
-	if r.Category == it.Category {
+	category, manual, imported, reported := it.Category, it.Manual, it.Imported, it.Reported
+	again, paused, kind, msg, files := it.Phase == Failed, it.Paused, it.ErrorKind, it.Error, it.Files
+	if r.Category != it.Category {
+		_, tracked := e.Config.Get().InstanceFor(it.Category)
+		if it.Category != "" && (!it.Manual || tracked) {
+			return &RejectError{Msg: fmt.Sprintf("ce torrent est déjà suivi dans la catégorie « %s »", it.Category)}
+		}
+		if err := e.addCategory(r.Category); err != nil {
+			return err
+		}
+		it.Category, it.Manual, it.Imported, it.Reported = r.Category, !r.Automatic, false, false
+		it.arrState, it.arrReasons, it.arrCheckedAt = "", nil, time.Time{}
+	} else if !again {
 		return nil
 	}
-	_, tracked := e.Config.Get().InstanceFor(it.Category)
-	if it.Category != "" && (!it.Manual || tracked) {
-		return &RejectError{Msg: fmt.Sprintf("ce torrent est déjà suivi dans la catégorie « %s »", it.Category)}
+	if again { // keeps the files already downloaded
+		retry(it)
+		it.Paused = r.Paused
 	}
-	if err := e.addCategory(r.Category); err != nil {
+	if err := e.save(it); err != nil {
+		if again {
+			it.setFailed(kind, msg)
+		}
+		it.Category, it.Manual, it.Imported, it.Reported, it.Paused, it.Files = category, manual, imported, reported, paused, files
 		return err
 	}
-	if it.Phase != Failed {
-		return e.saveCategory(it, r.Category, !r.Automatic)
+	if again {
+		e.nextPoll = time.Time{}
 	}
-
-	// Retry in place to keep any files already downloaded.
-	paused, reported := it.Paused, it.Reported
-	kind, msg, files := it.ErrorKind, it.Error, it.Files
-	retry(it)
-	it.Paused = r.Paused
-	if err := e.saveCategory(it, r.Category, !r.Automatic); err != nil {
-		it.setFailed(kind, msg)
-		it.Paused, it.Reported, it.Files = paused, reported, files
-		return err
-	}
-	e.nextPoll = time.Time{}
+	kick(e.kickArr)
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
 	return nil

@@ -33,10 +33,7 @@ func ParseMagnet(raw string) (Meta, error) {
 	if err != nil || !strings.EqualFold(u.Scheme, "magnet") {
 		return Meta{}, errors.New("lien magnet invalide")
 	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return Meta{}, errors.New("paramètres du magnet invalides")
-	}
+	q := u.Query() // skips malformed names, which are common
 	var v1, v2 string
 	for key, values := range q {
 		if key != "xt" && !strings.HasPrefix(key, "xt.") {
@@ -114,9 +111,6 @@ func ParseFile(data []byte) (Meta, error) {
 	if err != nil {
 		return Meta{}, fmt.Errorf("fichier .torrent invalide : %w", err)
 	}
-	if d.i != len(data) {
-		return Meta{}, errors.New("données après la fin du fichier .torrent")
-	}
 	if m.Hash == "" {
 		return Meta{}, errors.New("fichier .torrent sans section info")
 	}
@@ -169,7 +163,7 @@ func (d *decoder) info() (Meta, error) {
 		return Meta{}, err
 	}
 	info := d.b[start:d.i]
-	if m.Name == "" || pieceLength <= 0 || tree != v2 || !v2 && pieces < 0 {
+	if pieceLength <= 0 || tree != v2 || !v2 && pieces < 0 {
 		return Meta{}, errors.New("informations du torrent incomplètes")
 	}
 	if pieces >= 0 || single || multi {
@@ -201,22 +195,15 @@ type fileSizes struct {
 func (d *decoder) file(s *fileSizes, v2 bool) error {
 	length := int64(-1)
 	var path, padding, root bool
-	// Some v1 torrents store path before length. Hash the original order.
-	err := d.dictionary(v2, func(key string) error {
+	err := d.dict(func(key string) error {
 		switch key {
 		case "length":
 			n, err := d.int()
 			length = n
 			return err
 		case "path":
-			return d.list(func() error {
-				name, err := d.str()
-				if err != nil || name == "" {
-					return errBencode
-				}
-				path = true
-				return nil
-			})
+			path = true
+			return d.skip(0)
 		case "attr":
 			attr, err := d.str()
 			padding = strings.Contains(attr, "p")
@@ -332,18 +319,13 @@ func (d *decoder) list(item func() error) error {
 	}
 }
 
+// dict accepts unsorted keys, as other clients do, but not repeated ones.
 func (d *decoder) dict(value func(key string) error) error {
-	return d.dictionary(true, value)
-}
-
-func (d *decoder) dictionary(ordered bool, value func(key string) error) error {
 	if c, err := d.peek(); err != nil || c != 'd' {
 		return errBencode
 	}
 	d.i++
-	var previous string
 	seen := map[string]bool{}
-	first := true
 	for {
 		c, err := d.peek()
 		if err != nil {
@@ -354,13 +336,10 @@ func (d *decoder) dictionary(ordered bool, value func(key string) error) error {
 			return nil
 		}
 		key, err := d.str()
-		if err != nil || ordered && !first && key <= previous || !ordered && seen[key] {
+		if err != nil || seen[key] {
 			return errBencode
 		}
-		if !ordered {
-			seen[key] = true
-		}
-		previous, first = key, false
+		seen[key] = true
 		if err := value(key); err != nil {
 			return err
 		}

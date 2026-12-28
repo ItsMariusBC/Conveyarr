@@ -127,6 +127,10 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 			http.Error(w, "Conveyarr choisit le dossier de chaque catégorie", http.StatusConflict)
 			return
 		}
+		if slices.Contains(s.Engine.Categories(), name) {
+			http.Error(w, "Cette catégorie existe déjà", http.StatusConflict)
+			return
+		}
 		if err := s.Engine.AddCategory(name); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 		}
@@ -141,11 +145,14 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 
 	each := func(fn func(r *http.Request, hash string) error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			var failed error
 			for _, h := range s.hashes(r.FormValue("hashes")) {
 				if err := fn(r, h); err != nil && !errors.Is(err, engine.ErrNotFound) {
-					http.Error(w, err.Error(), http.StatusConflict)
-					return
+					failed = err
 				}
+			}
+			if failed != nil {
+				http.Error(w, failed.Error(), http.StatusConflict)
 			}
 		}
 	}

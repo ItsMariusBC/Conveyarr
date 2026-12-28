@@ -179,24 +179,15 @@ func (e *Engine) SetCategory(hash, category string) error {
 	if it.Removing != nil {
 		return errors.New("suppression à reprendre")
 	}
-	if category != "" && e.categories[category] == "" {
-		return errors.New("catégorie inconnue")
-	}
-	return e.saveCategory(it, category, false)
-}
-
-func (e *Engine) saveCategory(it *Item, category string, manual bool) error {
-	if it.Category == category {
-		return nil
-	}
-	old, wasManual, imported, reported := it.Category, it.Manual, it.Imported, it.Reported
-	it.Category, it.Manual, it.Imported, it.Reported = category, manual, false, false
-	if err := e.save(it); err != nil {
-		it.Category, it.Manual, it.Imported, it.Reported = old, wasManual, imported, reported
+	if err := e.addCategory(category); err != nil {
 		return err
 	}
-	it.arrState, it.arrReasons, it.arrCheckedAt = "", nil, time.Time{}
-	kick(e.kickArr)
+	old := it.Category
+	it.Category = category
+	if err := e.save(it); err != nil {
+		it.Category = old
+		return err
+	}
 	return nil
 }
 
@@ -282,10 +273,11 @@ func (e *Engine) addCategory(name string) error {
 func (e *Engine) AddCategory(name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.categories[name] != "" {
-		return errors.New("cette catégorie existe déjà")
+	err := e.addCategory(name)
+	if err != nil {
+		slog.Error("création de catégorie impossible", "err", err)
 	}
-	return e.addCategory(name)
+	return err
 }
 
 // RemoveCategories keeps the category while an application may still need it.

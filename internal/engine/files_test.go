@@ -561,10 +561,14 @@ func TestDuplicateCategory(t *testing.T) {
 	if it.Category != "films" || !it.Imported || slices.Contains(e.Categories(), "series") {
 		t.Errorf("changed owner or created unwanted category: %s %v", it.Category, e.Categories())
 	}
+	if err := e.SetCategory(hash, "archived"); err != nil || !it.Imported {
+		t.Errorf("the category set after the import lost the import: %+v, %v", it, err)
+	}
+	it.Category = "films"
 	it.setFailed(FailGone, "gone")
-	req.Category = it.Category
-	if _, err := e.Add(req); err != nil || it.Phase != Failed || !it.Paused {
-		t.Errorf("duplicate retried a failed transfer: %s %v", it.Phase, err)
+	req.Category, req.Paused = it.Category, true
+	if _, err := e.Add(req); err != nil || it.Phase != Pending {
+		t.Errorf("adding a failed torrent again must retry it: %s %v", it.Phase, err)
 	}
 }
 

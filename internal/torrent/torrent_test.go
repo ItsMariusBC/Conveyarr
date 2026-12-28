@@ -19,6 +19,9 @@ func TestParseMagnet(t *testing.T) {
 		"v2 only":    {"magnet:?xt=urn:btmh:" + v2, v2[4:], ""},
 		"numbered":   {"magnet:?xt.1=urn:btih:" + hash, hash, ""},
 		"upper case": {"MAGNET:?xt=URN:BTIH:" + hash, hash, ""},
+		"html":       {"magnet:?xt=urn:btih:" + hash + "&amp;dn=Sintel", hash, ""},
+		"semicolon":  {"magnet:?xt=urn:btih:" + hash + "&dn=Sintel;2010", hash, ""},
+		"percent":    {"magnet:?xt=urn:btih:" + hash + "&dn=100% Loup", hash, ""},
 	} {
 		m, err := ParseMagnet(c.in)
 		if err != nil || m.Hash != c.hash || m.Name != c.name {
@@ -50,7 +53,7 @@ func TestAmbiguousMagnet(t *testing.T) {
 	for _, xt := range []string{
 		"urn:btih:" + hash + "&xt.1=urn:btih:" + strings.Repeat("a", 40),
 		"urn:btmh:1220" + v2 + "&xt=urn:btmh:1220" + strings.Repeat("a", 64),
-		"urn:btih:" + v2, "urn:btih:" + hash + "&dn=%zz",
+		"urn:btih:" + v2,
 		"urn:btih:" + hash + "&xt=urn:btmh:1220" + hash,
 	} {
 		if _, err := ParseMagnet("magnet:?xt=" + xt); err == nil {
@@ -69,7 +72,7 @@ const tree = "9:file treed3:dird1:ad0:d6:lengthi3e11:pieces root32:aaaaaaaaaaaaa
 func TestInvalidFile(t *testing.T) {
 	for _, fields := range []string{
 		"", "6:lengthi-5e4:name1:x" + pieces, "6:lengthi03e4:name1:x" + pieces,
-		"6:lengthi3e4:name1:x4:name1:y" + pieces, "4:name1:x6:lengthi3e" + pieces,
+		"6:lengthi3e4:name1:x4:name1:y" + pieces,
 		"6:lengthi3e4:name1:x12:piece lengthi1e6:piecesi1e",
 		"6:lengthi3e4:name1:x12:piece lengthi1e6:pieces1:a",
 		"6:lengthi16385e4:name1:x" + pieces, "5:filesle6:lengthi3e4:name1:x" + pieces,
@@ -83,8 +86,28 @@ func TestInvalidFile(t *testing.T) {
 			t.Errorf("accepted %q", fields)
 		}
 	}
-	if _, err := ParseFile([]byte("d4:infod6:lengthi3e4:name1:x" + pieces + "ee!")); err == nil {
-		t.Error("accepted trailing data")
+	if _, err := ParseFile([]byte("d4:infod6:lengthi3e4:name1:x" + pieces + "e4:infod6:lengthi3e4:name1:y" + pieces + "ee")); err == nil {
+		t.Error("accepted two descriptions")
+	}
+}
+
+// Real torrents are not always tidy, and other clients accept these.
+func TestUntidyFile(t *testing.T) {
+	info := "d6:lengthi3e4:name1:x" + pieces + "e"
+	sum := sha1.Sum([]byte(info))
+	for _, file := range []string{
+		"d4:info" + info + "8:announce3:fooe", "d4:info" + info + "e\n", "d5:extrad1:bi1e1:ai2ee4:info" + info + "e",
+	} {
+		if m, err := ParseFile([]byte(file)); err != nil || m.Hash != hex.EncodeToString(sum[:]) {
+			t.Errorf("%q: %+v, %v", file, m, err)
+		}
+	}
+	for _, fields := range []string{
+		"5:filesld6:lengthi3e4:pathl0:1:aeee4:name1:x" + pieces, "6:lengthi3e4:name0:" + pieces, "4:name1:x6:lengthi3e" + pieces,
+	} {
+		if m, err := ParseFile([]byte("d4:infod" + fields + "ee")); err != nil || m.Size != 3 {
+			t.Errorf("%q: %+v, %v", fields, m, err)
+		}
 	}
 }
 
@@ -111,7 +134,7 @@ func FuzzParseFile(f *testing.F) {
 	f.Add([]byte("d4:infod4:name99999999999:aee"))
 	f.Add([]byte("lllllllllllll"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if m, err := ParseFile(b); err == nil && (m.Size < 0 || m.Name == "" || len(m.Hash) != 40 && len(m.Hash) != 64) {
+		if m, err := ParseFile(b); err == nil && (m.Size < 0 || len(m.Hash) != 40 && len(m.Hash) != 64) {
 			t.Fatalf("invalid metadata: %+v", m)
 		}
 	})
