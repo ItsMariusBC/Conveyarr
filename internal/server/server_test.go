@@ -230,6 +230,7 @@ func TestQbittorrent(t *testing.T) {
 	}
 	_, body = r.form(c, "torrents/info", url.Values{"category": {"tv"}})
 	r.want("other category", 200, body, 200, "[]")
+	r.form(c, "torrents/createCategory", url.Values{"category": {"done"}})
 	r.form(c, "torrents/setCategory", url.Values{"hashes": {strings.ToUpper(hash)}, "category": {"done"}})
 	_, body = r.form(c, "torrents/info", url.Values{"category": {"done"}})
 	r.want("category change, upper case hash", 200, body, 200, hash)
@@ -306,6 +307,88 @@ func TestTorrentHashes(t *testing.T) {
 			t.Fatal("delete by v2 hash failed")
 		}
 	}
+}
+
+func TestQbitCategories(t *testing.T) {
+	r, c := qbitRig(t)
+	create := func(name string, want int) {
+		t.Helper()
+		code, body := r.form(c, "torrents/createCategory", url.Values{"category": {name}})
+		r.want("create "+name, code, body, want, "")
+	}
+	create("", 400)
+	for _, name := range []string{"a//b", "a/", "/a", `a\b`} {
+		create(name, 409)
+	}
+	create("a/b", 200)
+	create("a/b", 409)
+	code, body := r.form(c, "torrents/createCategory", url.Values{"category": {"new"}, "savePath": {"/other"}})
+	r.want("custom location", code, body, 409, "")
+	code, body = r.form(c, "torrents/add", url.Values{"urls": {film}, "category": {"a/b"}, "paused": {"true"}})
+	r.want("add", code, body, 200, "Ok.")
+	code, body = r.form(c, "torrents/add", url.Values{"urls": {film}, "category": {"new"}})
+	r.want("duplicate", code, body, 409, "a/b")
+	code, body = r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {"new"}})
+	r.want("unknown category", code, body, 409, "")
+	code, body = r.form(c, "torrents/removeCategories", url.Values{"categories": {"a/b"}})
+	r.want("category in use", code, body, 409, "")
+	if v, _ := r.eng.Item(hash); v.Category != "a/b" || len(r.eng.Categories()) != 1 {
+		t.Fatalf("moved torrent or changed categories: %s %v", v.Category, r.eng.Categories())
+	}
+	code, body = r.form(c, "torrents/setCategory", url.Values{"hashes": {hash}, "category": {""}})
+	r.want("clear category", code, body, 200, "")
+	code, body = r.form(c, "torrents/removeCategories", url.Values{"categories": {"a/b"}})
+	r.want("remove category", code, body, 200, "")
+	if v, _ := r.eng.Item(hash); v.Category != "" || len(r.eng.Categories()) != 0 {
+		t.Error("category not cleared")
+	}
+}
+
+func TestQbitCommands(t *testing.T) {
+	r, c := qbitRig(t)
+	for _, tc := range []struct {
+		path string
+		form url.Values
+		want int
+	}{
+		{"torrents/add", nil, 400},
+		{"torrents/files", nil, 400},
+		{"torrents/files", url.Values{"hash": {hash}}, 404},
+		{"torrents/delete", nil, 400},
+		{"torrents/setCategory", url.Values{"hashes": {hash}}, 400},
+		{"torrents/addTags", url.Values{"hashes": {hash}}, 400},
+		{"torrents/setForceStart", url.Values{"hashes": {hash}}, 400},
+		{"torrents/removeCategories", nil, 400},
+		{"torrents/delete", url.Values{"hashes": {hash}}, 200},
+		{"torrents/add", url.Values{"urls": {film}, "paused": {"True"}, "sequentialDownload": {"True"}, "firstLastPiecePrio": {"True"}, "contentLayout": {"Original"}}, 200},
+		{"torrents/setShareLimits", url.Values{"hashes": {hash}, "ratioLimit": {"1"}, "seedingTimeLimit": {"30"}}, 200},
+		{"torrents/setForceStart", url.Values{"hashes": {hash}, "value": {"true"}}, 200},
+	} {
+		code, body := r.form(c, tc.path, tc.form)
+		r.want(tc.path, code, body, tc.want, "")
+	}
+	for _, path := range []string{"app/setPreferences", "torrents/editCategory", "torrents/recheck", "torrents/increasePrio", "torrents/setLocation", "torrents/filePrio", "torrents/createTags"} {
+		code, body := r.form(c, path, url.Values{"hashes": {hash}})
+		r.want(path, code, body, 501, "Conveyarr")
+	}
+	for _, method := range []string{"GET", "DELETE"} {
+		req, _ := http.NewRequest(method, r.url+"/api/v2/torrents/delete?hashes=all", nil)
+		code, body := r.do(c, req)
+		r.want(method+" delete", code, body, 405, "")
+	}
+	if v, ok := r.eng.Item(hash); !ok || v.Paused {
+		t.Error("torrent removed or still paused")
+	}
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	f, _ := w.CreateFormFile("torrents", "bad.torrent")
+	io.WriteString(f, "invalid")
+	w.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/v2/torrents/add", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	code, body := r.do(c, req)
+	r.want("bad file", code, body, 415, "")
 }
 
 func TestUploadAndSecrets(t *testing.T) {

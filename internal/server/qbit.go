@@ -28,16 +28,44 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 			io.WriteString(w, body)
 		}
 	}
-	handle := func(path string, h http.HandlerFunc) {
+	register := func(path string, h http.HandlerFunc, read bool, required ...string) {
 		mux.HandleFunc("/api/v2/"+path, func(w http.ResponseWriter, r *http.Request) {
 			if !s.qbitAllowed(r) {
 				http.Error(w, "Forbidden", http.StatusForbidden)
 				return
 			}
+			if r.Method != http.MethodPost && !(read && r.Method == http.MethodGet) {
+				allow := "POST"
+				if read {
+					allow = "GET, POST"
+				}
+				w.Header().Set("Allow", allow)
+				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			err := r.ParseForm()
+			if err == nil && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+				err = r.ParseMultipartForm(maxTorrent)
+			}
+			if err != nil {
+				http.Error(w, "Bad Request", http.StatusBadRequest)
+				return
+			}
+			for _, key := range required {
+				empty := strings.Trim(r.FormValue(key), "| ") == ""
+				if !r.Form.Has(key) || empty && (key == "hashes" || key == "categories") {
+					http.Error(w, "Missing parameter: "+key, http.StatusBadRequest)
+					return
+				}
+			}
 			h(w, r)
 		})
 	}
-	ok := text("")
+	handle := func(path string, h http.HandlerFunc) { register(path, h, true) }
+	post := func(path string, h http.HandlerFunc, required ...string) { register(path, h, false, required...) }
+	unsupported := func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Commande non prise en charge par Conveyarr", http.StatusNotImplemented)
+	}
 
 	mux.HandleFunc("POST /api/v2/auth/login", s.qbitLogin)
 	mux.HandleFunc("/api/v2/auth/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +78,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	})
 	handle("app/defaultSavePath", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, s.Engine.Root()) })
 	handle("app/preferences", s.qbitPreferences)
-	handle("app/setPreferences", ok)
+	post("app/setPreferences", unsupported)
 
 	handle("transfer/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.qbitTransfer(s.Engine.List())) })
 	handle("transfer/speedLimitsMode", text("0"))
@@ -79,59 +107,67 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	handle("torrents/files", s.qbitFiles)
 	handle("torrents/trackers", s.qbitEmptyFor)
 	handle("torrents/webseeds", s.qbitEmptyFor)
-	handle("torrents/add", s.qbitAdd)
+	post("torrents/add", s.qbitAdd)
 	handle("torrents/categories", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.qbitCategories()) })
-	handle("torrents/createCategory", func(w http.ResponseWriter, r *http.Request) {
+	post("torrents/createCategory", func(w http.ResponseWriter, r *http.Request) {
 		name := r.FormValue("category")
 		if name == "" {
 			http.Error(w, "Category name is empty", http.StatusBadRequest)
 			return
 		}
-		s.Engine.AddCategory(name)
+		if r.FormValue("savePath") != "" || r.FormValue("downloadPath") != "" || qbitBool(r.FormValue("downloadPathEnabled")) {
+			http.Error(w, "Conveyarr choisit le dossier de chaque catégorie", http.StatusConflict)
+			return
+		}
+		if err := s.Engine.AddCategory(name); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+		}
 	})
-	handle("torrents/editCategory", ok)
-	handle("torrents/removeCategories", func(w http.ResponseWriter, r *http.Request) {
-		s.Engine.RemoveCategories(strings.Split(r.FormValue("categories"), "\n"))
-	})
+	post("torrents/editCategory", unsupported)
+	post("torrents/removeCategories", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Engine.RemoveCategories(strings.Split(r.FormValue("categories"), "\n")); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+		}
+	}, "categories")
 	handle("torrents/tags", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, qbitTags(s.Engine.List())) })
 
 	each := func(fn func(r *http.Request, hash string) error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			for _, h := range s.hashes(r.FormValue("hashes")) {
-				_ = fn(r, h) // like qBittorrent, ignore unknown hashes
+				if err := fn(r, h); err != nil && !errors.Is(err, engine.ErrNotFound) {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
 			}
 		}
 	}
 	pause := each(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) })
 	resume := each(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) })
-	handle("torrents/pause", pause)
-	handle("torrents/stop", pause)
-	handle("torrents/resume", resume)
-	handle("torrents/start", resume)
-	handle("torrents/setForceStart", resume)
-	handle("torrents/delete", each(func(r *http.Request, h string) error {
+	post("torrents/pause", pause, "hashes")
+	post("torrents/stop", pause, "hashes")
+	post("torrents/resume", resume, "hashes")
+	post("torrents/start", resume, "hashes")
+	// The apps send these after adding a torrent. Force start still resumes it.
+	post("torrents/setForceStart", resume, "hashes", "value")
+	post("torrents/setShareLimits", text(""), "hashes")
+	post("torrents/delete", each(func(r *http.Request, h string) error {
+		// The apps omit deleteFiles when keeping the data.
 		return s.Engine.Delete(h, qbitBool(r.FormValue("deleteFiles")))
-	}))
-	handle("torrents/recheck", each(func(_ *http.Request, h string) error { return s.Engine.Retry(h) }))
-	handle("torrents/setCategory", each(func(r *http.Request, h string) error {
+	}), "hashes")
+	post("torrents/setCategory", each(func(r *http.Request, h string) error {
 		return s.Engine.SetCategory(h, r.FormValue("category"))
-	}))
-	handle("torrents/addTags", each(func(r *http.Request, h string) error {
+	}), "hashes", "category")
+	post("torrents/addTags", each(func(r *http.Request, h string) error {
 		return s.Engine.SetTags(h, splitList(r.FormValue("tags")), true)
-	}))
-	handle("torrents/removeTags", each(func(r *http.Request, h string) error {
+	}), "hashes", "tags")
+	post("torrents/removeTags", each(func(r *http.Request, h string) error {
 		return s.Engine.SetTags(h, splitList(r.FormValue("tags")), false)
-	}))
-	top := each(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, true) })
-	bottom := each(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, false) })
-	handle("torrents/topPrio", top)
-	handle("torrents/increasePrio", top)
-	handle("torrents/bottomPrio", bottom)
-	handle("torrents/decreasePrio", bottom)
-	// Settings that make no sense without BitTorrent.
-	for _, p := range []string{"setShareLimits", "setLocation", "setAutoManagement", "setSuperSeeding", "reannounce", "createTags",
+	}), "hashes")
+	post("torrents/topPrio", each(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, true) }), "hashes")
+	post("torrents/bottomPrio", each(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, false) }), "hashes")
+	for _, p := range []string{"increasePrio", "decreasePrio", "recheck", "setLocation", "setAutoManagement", "setSuperSeeding", "reannounce", "createTags",
 		"deleteTags", "toggleSequentialDownload", "toggleFirstLastPiecePrio", "filePrio", "setDownloadLimit", "setUploadLimit"} {
-		handle("torrents/"+p, ok)
+		post("torrents/"+p, unsupported)
 	}
 }
 
@@ -333,7 +369,6 @@ func matchFilter(filter, state string) bool {
 }
 
 func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
 	want := s.hashes(r.FormValue("hashes"))
 	out := []map[string]any{}
 	for _, v := range s.Engine.List() {
@@ -380,6 +415,10 @@ func compareAny(a, b any) int {
 }
 
 func (s *Server) qbitItem(w http.ResponseWriter, r *http.Request) (engine.View, bool) {
+	if r.FormValue("hash") == "" {
+		http.Error(w, "Missing parameter: hash", http.StatusBadRequest)
+		return engine.View{}, false
+	}
 	v, ok := s.Engine.Item(s.Engine.ResolveHash(r.FormValue("hash")))
 	if !ok {
 		http.Error(w, "Not Found", http.StatusNotFound)
@@ -434,8 +473,8 @@ func (s *Server) qbitFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) qbitAdd(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(maxTorrent); err != nil && !errors.Is(err, http.ErrNotMultipart) {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
+	if strings.TrimSpace(r.FormValue("urls")) == "" && (r.MultipartForm == nil || len(r.MultipartForm.File["torrents"]) == 0) {
+		http.Error(w, "Aucun torrent fourni", http.StatusBadRequest)
 		return
 	}
 	added, err := s.addAll(r, "torrents", engine.AddRequest{
@@ -446,6 +485,8 @@ func (s *Server) qbitAdd(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case added > 0:
 		io.WriteString(w, "Ok.")
+	case errors.Is(err, engine.ErrInvalidTorrent):
+		http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
 	case errors.As(err, &reject):
 		// 409 makes Radarr and Sonarr skip this release and try the next one.
 		http.Error(w, reject.Msg, http.StatusConflict)

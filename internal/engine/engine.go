@@ -79,6 +79,9 @@ type removal struct {
 
 func (e *RejectError) Error() string { return e.Msg }
 
+// ErrInvalidTorrent distinguishes an unreadable file from a release refusal.
+var ErrInvalidTorrent = errors.New("fichier .torrent illisible")
+
 // ErrNotFound means that no item has the given hash.
 var ErrNotFound = errors.New("torrent inconnu")
 
@@ -312,8 +315,11 @@ type AddRequest struct {
 func (e *Engine) Add(r AddRequest) (string, error) {
 	var meta torrent.Meta
 	var err error
-	if len(r.File) > 0 {
+	if r.File != nil {
 		meta, err = torrent.ParseFile(r.File)
+		if err != nil {
+			return "", fmt.Errorf("%w : %v", ErrInvalidTorrent, err)
+		}
 	} else {
 		meta, err = torrent.ParseMagnet(r.Magnet)
 	}
