@@ -856,8 +856,11 @@ func TestPartialProgressNeedsControl(t *testing.T) {
 	if !f.Done || f.Completed != 4 {
 		t.Fatal("lost a verified file")
 	}
-	f.Done, f.SourceID = false, partial
+	f.Done, f.SourceID, f.GID = false, partial, "old"
 	e.checkPartial(it)
+	if f.GID != "" || len(it.Stopping) != 1 {
+		t.Fatal("an old aria2 result could still validate the restored file")
+	}
 	if f.Completed != 0 {
 		t.Fatal("trusted a partial without its control file")
 	}

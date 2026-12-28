@@ -366,6 +366,8 @@ func (e *Engine) filesLost(it *Item) {
 func (e *Engine) checkPartial(it *Item) {
 	dir := e.partDir(it)
 	for _, f := range it.Files {
+		// An old aria2 result cannot vouch for a restored file.
+		it.stopFile(f)
 		st, err := localStat(dir, f.Path)
 		switch {
 		case f.Done && matches(dir, f, ""):
