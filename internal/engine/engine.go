@@ -119,6 +119,7 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			return nil, err
 		}
 	}
+	set := cfg.Get()
 	err := db.EachItem(func(hash string, raw []byte) error {
 		it := &Item{}
 		if err := json.Unmarshal(raw, it); err != nil {
@@ -128,6 +129,9 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 		if h, err := torrent.NormalizeHash(hash); err != nil || h != hash || it.Hash != hash || !it.validPaths() {
 			slog.Error("transfert invalide, ignoré", "empreinte", hash)
 			return nil
+		}
+		if inst, ok := it.importer(set); ok {
+			it.AppID = inst.ID
 		}
 		e.restoreFiles(it)
 		e.items[hash] = it
@@ -265,6 +269,11 @@ func (e *Engine) cleanOrphans() {
 func (e *Engine) save(it *Item) error {
 	if e.items[it.Hash] != it {
 		return ErrNotFound
+	}
+	if it.AppID == "" {
+		if inst, ok := e.Config.Get().InstanceFor(it.Category); ok {
+			it.AppID = inst.ID
+		}
 	}
 	err := e.db.PutItem(it.Hash, it)
 	if err != nil {
