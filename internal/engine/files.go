@@ -118,7 +118,7 @@ func planFiles(remote []debridlink.File, ignoreExt []string, skipSamples bool) [
 
 // Treat paths read from an old or damaged database as untrusted.
 func (it *Item) validPaths() bool {
-	for _, name := range []string{it.Folder, it.Stage, it.SaveDir} {
+	for _, name := range []string{it.Folder, it.Stage, it.SaveDir, it.PartDir} {
 		if name != "" && (!filepath.IsLocal(name) || filepath.Base(name) != name || name == "..") {
 			return false
 		}
@@ -128,7 +128,7 @@ func (it *Item) validPaths() bool {
 			return false
 		}
 	}
-	return it.Folder != "." && (it.Stage == "" || strings.HasPrefix(it.Stage, ".conveyarr-"))
+	return (it.PartDir == "" || strings.HasPrefix(it.PartDir, it.Hash+"-")) && it.Folder != "." && (it.Stage == "" || strings.HasPrefix(it.Stage, ".conveyarr-"))
 }
 
 func stamp(st os.FileInfo) string {
@@ -183,6 +183,30 @@ func (it *Item) published() bool {
 	return found
 }
 
+func (e *Engine) reservePart(it *Item) error {
+	parent := filepath.Join(e.root, incompleteDir)
+	if err := os.MkdirAll(parent, 0o777); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(parent); err != nil || !st.IsDir() {
+		return fmt.Errorf("dossier temporaire inaccessible : %s", parent)
+	}
+	err := os.Mkdir(e.partDir(it), 0o777)
+	if os.IsExist(err) {
+		it.PartDir = it.Hash + "-" + RandomToken(8)
+		err = os.Mkdir(e.partDir(it), 0o777)
+	}
+	if err != nil {
+		return err
+	}
+	st, err := os.Lstat(e.partDir(it))
+	if err != nil {
+		return err
+	}
+	it.PartID = fileID(st)
+	return nil
+}
+
 func (e *Engine) restoreFiles(it *Item) {
 	if it.Folder != "" || it.Phase == Done {
 		if it.SaveDir == "" { // absolute paths from previous versions
@@ -192,7 +216,7 @@ func (e *Engine) restoreFiles(it *Item) {
 			}
 		}
 		it.SavePath = filepath.Join(e.root, it.SaveDir)
-		if it.Phase == Done && it.Imported {
+		if it.Removing != nil || it.Phase == Done && it.Imported {
 			return
 		}
 		if it.published() {
@@ -211,8 +235,11 @@ func (e *Engine) restoreFiles(it *Item) {
 		}
 		it.Folder, it.SavePath, it.SaveDir, it.FolderID = "", "", "", ""
 	}
+	if it.Removing != nil {
+		return
+	}
 	for _, f := range it.Files {
-		if f.Done && !matches(e.incompletePath(it.Hash), f, f.SourceID) {
+		if f.Done && !matches(e.partDir(it), f, f.SourceID) {
 			f.Done, f.Completed = false, 0
 		} else if !f.Done {
 			if _, err := os.Lstat(e.partPath(it, f)); err != nil {
@@ -271,27 +298,63 @@ func (it *Item) cleanStage() error {
 	if it.Stage == "" {
 		return nil
 	}
-	dir := filepath.Join(it.SavePath, it.Stage)
+	err := it.cleanFolder(filepath.Join(it.SavePath, it.Stage), it.FolderID, false)
+	if err == nil {
+		it.Stage = ""
+	}
+	return err
+}
+
+func (it *Item) cleanFolder(dir, id string, partial bool) error {
 	st, err := os.Lstat(dir)
-	if err != nil && !os.IsNotExist(err) {
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	if err == nil {
-		if !st.IsDir() || it.FolderID == "" || fileID(st) != it.FolderID {
-			slog.Warn("dossier temporaire non identifié conservé", "dossier", dir)
-		} else {
-			for _, f := range it.Files {
-				if err := removeFile(dir, f.Path, f.FinalID); err != nil {
+	if !st.IsDir() || id == "" || fileID(st) != id {
+		slog.Warn("dossier non identifié conservé", "dossier", dir)
+		return nil
+	}
+	for _, f := range it.Files {
+		if f.Skip {
+			continue
+		}
+		want := f.FinalID
+		if partial {
+			want = f.SourceID
+			if f.ControlID != "" {
+				if err := removeFile(dir, f.Path+".aria2", f.ControlID); err != nil {
 					return err
 				}
 			}
-			if err := removeEmpty(dir); err != nil {
-				return err
-			}
+		}
+		if err := removeFile(dir, f.Path, want); err != nil {
+			return err
 		}
 	}
-	it.Stage = ""
-	return nil
+	return removeEmpty(dir)
+}
+
+func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
+	if err := it.cleanStage(); err != nil {
+		return err
+	}
+	if !deleteFiles {
+		dir := e.partDir(it)
+		if it.Folder != "" && it.Phase == Done {
+			dir = filepath.Join(it.SavePath, it.Folder)
+		}
+		slog.Info("fichiers conservés", "dossier", dir)
+		return nil
+	}
+	if it.Folder != "" {
+		if err := it.cleanFolder(filepath.Join(it.SavePath, it.Folder), it.FolderID, false); err != nil {
+			return err
+		}
+	}
+	return it.cleanFolder(e.partDir(it), it.PartID, true)
 }
 
 // Only publish paths created for this plan, even if the directory changed

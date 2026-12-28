@@ -150,7 +150,13 @@ func (e *Engine) missingSpace(it *Item, f *File) int64 {
 }
 
 func (e *Engine) start(r ref, set Settings) {
+	r.it.diskMu.Lock()
+	defer r.it.diskMu.Unlock()
 	e.mu.Lock()
+	if e.items[r.it.Hash] != r.it || !slices.Contains(r.it.Files, r.f) {
+		e.mu.Unlock()
+		return
+	}
 	path, url, size := e.partPath(r.it, r.f), r.f.url, r.f.Size
 	e.mu.Unlock()
 
@@ -179,9 +185,6 @@ func (e *Engine) start(r ref, set Settings) {
 	case e.items[r.it.Hash] != r.it || r.it.Phase == Failed: // deleted meanwhile
 		e.mu.Unlock()
 		e.Aria.Remove(e.ctx, gid)
-		if e.item(r.it.Hash) == nil {
-			os.RemoveAll(e.incompletePath(r.it.Hash))
-		}
 	default:
 		r.f.gid = gid
 		paused := r.it.Paused
@@ -275,7 +278,7 @@ func (e *Engine) finalize(it *Item) {
 	total, _ := it.size()
 	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
 	kick(e.kickArr)
-	src := e.incompletePath(it.Hash)
+	src := e.partDir(it)
 	e.mu.Unlock()
 	defer e.mu.Lock()
 	if err := syncDir(it.SavePath); err != nil {
@@ -302,7 +305,7 @@ func (e *Engine) publish(it *Item) error {
 	if err := it.cleanStage(); err != nil {
 		return err
 	}
-	src, base := e.incompletePath(it.Hash), e.CategoryPath(it.Category)
+	src, base := e.partDir(it), e.CategoryPath(it.Category)
 	if err := os.MkdirAll(base, 0o777); err != nil {
 		return err
 	}

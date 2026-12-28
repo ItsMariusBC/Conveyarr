@@ -1,11 +1,16 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 )
@@ -280,4 +285,186 @@ func TestOnlyCompleteInventoryCanBePublished(t *testing.T) {
 	if it.Phase == Done {
 		t.Fatal("published an empty transfer")
 	}
+}
+
+func TestDeleteOnlyPublishedFiles(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		e := fileEngine(t)
+		it := readyItem(t, e)
+		e.finalize(it)
+		dir := filepath.Join(it.SavePath, it.Folder)
+		file := filepath.Join(dir, it.Files[0].Path)
+		if replace {
+			if err := os.Rename(file, file+".bak"); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, "mine")
+		}
+		writeFile(t, filepath.Join(dir, "another/film.mkv"), "other")
+		writeFile(t, filepath.Join(dir, "personal.txt"), "mine")
+		if err := e.Delete(it.Hash, true); err != nil {
+			t.Fatal(err)
+		}
+		e.wg.Wait()
+		checkFile(t, filepath.Join(dir, "another/film.mkv"), "other")
+		checkFile(t, filepath.Join(dir, "personal.txt"), "mine")
+		if replace {
+			checkFile(t, file, "mine")
+		} else if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatal("published file was not removed")
+		}
+	}
+}
+
+func TestDeleteKeepsCompletedEpisodes(t *testing.T) {
+	for _, phase := range []Phase{Remote, Local, Failed} {
+		t.Run(string(phase), func(t *testing.T) {
+			e := fileEngine(t)
+			it := readyItem(t, e)
+			it.Phase = phase
+			it.Files = append(it.Files, &File{Path: "later.mkv", Size: 10})
+			if err := e.Delete(it.Hash, false); err != nil {
+				t.Fatal(err)
+			}
+			e.wg.Wait()
+			e.finalize(it) // already scheduled by the local loop
+			checkFile(t, e.partPath(it, it.Files[0]), "data")
+		})
+	}
+}
+
+func TestDeleteNeedsDatabase(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.finalize(it)
+	e.db.Close()
+	if err := e.Delete(it.Hash, true); err == nil || e.item(it.Hash) != it {
+		t.Error("deletion acknowledged with a closed database")
+	}
+	e.wg.Wait()
+	checkFile(t, filepath.Join(it.SavePath, it.Folder, it.Files[0].Path), "data")
+}
+
+func TestDeleteFailureCanBeRetried(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.finalize(it)
+	dir := filepath.Join(it.SavePath, it.Folder, "Subs")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if err := os.Remove(filepath.Join(dir, "movie.srt")); err == nil {
+		t.Skip("can remove read-only files as root")
+	}
+	if err := e.Delete(it.Hash, true); err == nil || e.item(it.Hash) == nil {
+		t.Fatal("lost the pending cleanup")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Delete(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	e.wg.Wait()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("cleanup failed", err)
+	}
+	if len(e.db.History()) != 1 {
+		t.Error("expected a single removal record")
+	}
+}
+
+func TestDeleteReservesHashUntilCleanup(t *testing.T) {
+	e := fileEngine(t)
+	wait, resume := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "aria2.forceRemove" {
+			close(wait)
+			<-resume
+		}
+		w.Write([]byte(`{"result":{}}`))
+	}))
+	defer server.Close()
+	e.Aria = aria2.Remote(t.Context(), server.URL, "test", e.root)
+	req := AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true}
+	hash, err := e.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.item(hash)
+	it.Files = []*File{{gid: "busy", Path: "part"}}
+	writeFile(t, e.partPath(it, it.Files[0]), "data")
+	result := make(chan error)
+	go func() { result <- e.Delete(hash, true) }()
+	<-wait
+	if _, err := e.Add(req); err == nil {
+		t.Error("hash reused during cleanup")
+	}
+	close(resume)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, e.partPath(e.item(hash), it.Files[0]), "new")
+	e.start(ref{it, it.Files[0]}, Settings{})
+	checkFile(t, e.partPath(e.item(hash), it.Files[0]), "new")
+}
+
+func TestWaitSavesLastProgress(t *testing.T) {
+	e := fileEngine(t)
+	e.Aria = &aria2.Client{}
+	it := readyItem(t, e)
+	f := it.Files[0]
+	f.Done, f.Completed = false, 1
+	e.wg.Go(func() { f.Completed = 2 })
+	e.Wait()
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restart.items[it.Hash].Files[0].Completed; got != 2 {
+		t.Errorf("last progress lost: %d", got)
+	}
+}
+
+func TestInterruptedRemoval(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.finalize(it)
+	remove := true
+	it.Removing = &remove
+	if err := e.save(it); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, &aria2.Client{}, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	restart.Start(ctx)
+	cancel()
+	restart.Wait()
+	if _, err := os.Stat(filepath.Join(it.SavePath, it.Folder)); !os.IsNotExist(err) || restart.item(it.Hash) != nil || len(e.db.History()) != 1 {
+		t.Fatal("removal not recovered", err)
+	}
+}
+
+func TestDeleteLeavesUnrelatedControlFile(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	st, _ := os.Stat(e.partDir(it))
+	it.PartID = fileID(st)
+	f := it.Files[0]
+	f.Done = false
+	control := e.partPath(it, f) + ".aria2"
+	writeFile(t, control, "mine")
+	if err := e.Delete(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, control, "mine")
 }

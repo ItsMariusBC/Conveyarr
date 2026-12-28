@@ -2,10 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -57,9 +57,11 @@ func (e *Engine) change(hash string, fn func(*Item)) error {
 	if it == nil {
 		return ErrNotFound
 	}
+	if it.Removing != nil {
+		return errors.New("suppression à reprendre")
+	}
 	fn(it)
-	e.save(it)
-	return nil
+	return e.save(it)
 }
 
 // SetPaused pauses or resumes an item. A paused item keeps its partial files.
@@ -218,60 +220,93 @@ func (e *Engine) Categories() []string {
 	return slices.Sorted(maps.Keys(e.categories))
 }
 
-// Delete removes an item, its partial files and, when deleteFiles is set, its
-// finished files. It also deletes the torrent from the seedbox if Conveyarr
-// added it and the settings allow it.
+// Delete records the user's choice before stopping downloads or removing data.
+// A failed cleanup stays in the queue and can be retried after a restart.
 func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	hash = strings.ToLower(hash)
+	it := e.item(hash)
+	if it == nil {
+		return ErrNotFound
+	}
+	it.diskMu.Lock()
+	defer it.diskMu.Unlock()
 	set := e.Config.Get()
 	e.mu.Lock()
-	it := e.items[hash]
-	if it == nil {
+	if e.items[hash] != it {
 		e.mu.Unlock()
 		return ErrNotFound
 	}
+	if it.Removing == nil || *it.Removing != deleteFiles {
+		previous := it.Removing
+		for _, f := range it.Files {
+			if f.gid != "" && !f.Done {
+				if st, err := localStat(e.partDir(it), f.Path); err == nil {
+					f.SourceID = fileID(st)
+				}
+			}
+		}
+		it.Removing = &deleteFiles
+		if err := e.save(it); err != nil {
+			it.Removing = previous
+			e.mu.Unlock()
+			return err
+		}
+	}
+	e.deleting[hash] = true
 	delete(e.items, hash)
-	e.db.DeleteItem(hash)
-	var gids []string
+	active := map[string]*File{}
 	for _, f := range it.Files {
 		if f.gid != "" {
-			gids = append(gids, f.gid)
+			active[f.gid] = f
 			f.gid = ""
 		}
 	}
-	e.releaseRemote(it, set)
-	done, moving := it.Phase == Done, it.busy && it.Phase == Local
-	final := filepath.Join(it.SavePath, it.Folder)
-	rec := record(it)
+	done, rec := it.Phase == Done, record(it)
 	e.mu.Unlock()
 
-	for _, g := range gids {
+	for g, f := range active {
 		e.Aria.Remove(e.ctx, g)
-	}
-	if !moving {
-		os.RemoveAll(e.incompletePath(hash))
-	}
-	if done && deleteFiles && it.Folder != "" {
-		if err := os.RemoveAll(final); err != nil {
-			slog.Error("suppression impossible", "dossier", final, "err", err)
+		if st, err := localStat(e.partDir(it), f.Path); err == nil && fileID(st) == f.SourceID {
+			if c, err := localStat(e.partDir(it), f.Path+".aria2"); err == nil {
+				f.ControlID = stamp(c)
+			}
 		}
 	}
-	slog.Info("supprimé", "nom", it.Name)
+	err := e.deleteFiles(it, *it.Removing)
 
-	e.wg.Go(func() {
-		// Radarr/Sonarr delete a download once they have imported it: ask them,
-		// so that the history tells an import from a removal.
-		if inst, ok := set.InstanceFor(it.Category); ok && done && rec.Result == "removed" {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.deleting, hash)
+	queue := e.removals
+	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID }) {
+		queue = append(queue, r)
+	}
+	var seq uint64
+	if err == nil {
+		seq, err = e.db.FinishRemoval(hash, queue, rec)
+	}
+	if err != nil {
+		e.items[hash] = it
+		it.setFailed(FailLocal, "suppression à reprendre : "+err.Error())
+		slog.Error("suppression à reprendre", "nom", it.Name, "err", err)
+		return errors.Join(err, e.save(it))
+	}
+	e.removals = queue
+	kick(e.kickRemote)
+	slog.Info("retiré de la file", "nom", it.Name)
+
+	if inst, ok := set.InstanceFor(it.Category); ok && done && rec.Result == "removed" {
+		e.wg.Go(func() {
 			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 			defer cancel()
 			if ok, err := inst.Imported(ctx, hash, it.AddedAt); err == nil && ok {
 				rec.Result = "imported"
+				if err := e.db.UpdateHistory(seq, rec); err != nil {
+					slog.Error("historique non mis à jour", "err", err)
+				}
 			}
-		}
-		if err := e.db.AddHistory(rec); err != nil {
-			slog.Error("historique non enregistré", "err", err)
-		}
-	})
+		})
+	}
 	return nil
 }
 

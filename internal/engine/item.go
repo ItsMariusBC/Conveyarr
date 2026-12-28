@@ -44,8 +44,9 @@ type File struct {
 	// only fills the gap after a restart.
 	Completed int64 `json:"completed,omitempty"`
 
-	SourceID string `json:"sourceId,omitempty"`
-	FinalID  string `json:"finalId,omitempty"`
+	SourceID  string `json:"sourceId,omitempty"`
+	FinalID   string `json:"finalId,omitempty"`
+	ControlID string `json:"controlId,omitempty"`
 
 	url     string
 	gid     string
@@ -85,6 +86,9 @@ type Item struct {
 	SaveDir   string  `json:"saveDir,omitempty"` // relative to the download root
 	Stage     string  `json:"stage,omitempty"`
 	FolderID  string  `json:"folderId,omitempty"`
+	PartDir   string  `json:"partDir,omitempty"`
+	PartID    string  `json:"partId,omitempty"`
+	Removing  *bool   `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
