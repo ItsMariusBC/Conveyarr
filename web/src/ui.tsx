@@ -99,6 +99,12 @@ export function Loading({ error, retry }: { error?: string; retry: () => void })
   )
 }
 
+/** In place of a text that loads. */
+export const Bone = ({ className }: { className?: string }) => <span aria-hidden className={cx('skeleton block h-3 shrink-0 rounded', className)} />
+
+/** Uneven widths, for enough lines to fill a screen. */
+export const boneWidths = Array.from({ length: 24 }, (_, i) => ['w-56', 'w-80', 'w-64', 'w-48', 'w-72'][(i * 2) % 5])
+
 export function Dialog({ title, onClose, busy, children }: { title: ReactNode; onClose: () => void; busy?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()

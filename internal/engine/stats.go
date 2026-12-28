@@ -133,10 +133,7 @@ func (e *Engine) measure() {
 		for _, f := range it.Files {
 			speed += f.speed
 		}
-		if it.Phase == Failed && !it.counted {
-			e.stats().flow(e.origin(it)).Failed++
-		}
-		it.counted = it.Phase == Failed
+		e.countFailed(it)
 	}
 	if elapsed := now.Sub(m.tickAt); !m.tickAt.IsZero() && (speed > 0 || m.got > 0) {
 		h := e.stats()
@@ -151,6 +148,16 @@ func (e *Engine) measure() {
 	if now.Sub(m.savedAt) > time.Minute {
 		e.saveStats()
 	}
+}
+
+// countFailed counts a failure once, as soon as it is saved: the application may
+// remove the transfer before the next tick.
+func (e *Engine) countFailed(it *Item) {
+	if it.Phase == Failed && !it.counted {
+		e.stats().flow(e.origin(it)).Failed++
+		e.tellStep(AlertFailed, it)
+	}
+	it.counted = it.Phase == Failed
 }
 
 func (e *Engine) countFinished(it *Item) {

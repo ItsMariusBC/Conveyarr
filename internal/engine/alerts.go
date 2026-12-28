@@ -1,15 +1,12 @@
 package engine
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,13 +23,6 @@ const (
 	AlertFull   = "full"   // an account has reached its limit, or will soon
 )
 
-// The services that can receive the alerts.
-const (
-	alertDiscord = "discord"
-	alertNtfy    = "ntfy"
-	alertWebhook = "webhook"
-)
-
 // Alert is something the user may want to act on.
 type Alert struct {
 	ID    int64    `json:"id"`
@@ -47,6 +37,9 @@ type alertBook struct {
 	List []Alert // the last ones, the newest first
 	Seen int64   // the ID of the last one that the user has seen
 	Told map[string]time.Time
+
+	queue   []notice
+	sending bool
 }
 
 func (s Settings) wants(kind string) bool {
@@ -61,9 +54,12 @@ func (s Settings) wants(kind string) bool {
 	return false
 }
 
+// tells reports whether an alert has somewhere to go.
+func (s Settings) tells(kind string) bool { return s.wants(kind) || s.sends(kind) }
+
 // tellOnce does not repeat the alert of a key before some time.
 func (e *Engine) tellOnce(key string, again time.Duration, kind, text string, names ...string) {
-	if !e.Config.Get().wants(kind) {
+	if !e.Config.Get().tells(kind) {
 		return
 	}
 	if e.untold(key, again) {
@@ -88,35 +84,20 @@ func (e *Engine) untold(key string, again time.Duration) bool {
 
 func (e *Engine) tell(kind, text string, names ...string) {
 	set := e.Config.Get()
-	if !set.wants(kind) {
-		return
-	}
 	b := &e.alerts
 	b.mu.Lock()
-	a := Alert{ID: 1, At: time.Now().Unix(), Kind: kind, Text: text, Names: names}
-	if len(b.List) > 0 {
-		a.ID = b.List[0].ID + 1
-	}
-	b.List = append([]Alert{a}, b.List[:min(len(b.List), 199)]...)
-	e.saveAlerts()
-	b.mu.Unlock()
-	if set.AlertTo == "" {
-		return
-	}
-	e.wg.Go(func() {
-		var err error
-		for _, wait := range []time.Duration{0, 10 * time.Second, time.Minute} {
-			select {
-			case <-e.ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			if err = sendAlert(e.ctx, set.AlertTo, set.AlertURL, a); err == nil {
-				return
-			}
+	if set.wants(kind) {
+		a := Alert{ID: 1, At: time.Now().Unix(), Kind: kind, Text: text, Names: names}
+		if len(b.List) > 0 {
+			a.ID = b.List[0].ID + 1
 		}
-		slog.Warn("alerte non envoyée", "vers", set.AlertTo, "err", err)
-	})
+		b.List = append([]Alert{a}, b.List[:min(len(b.List), 199)]...)
+	}
+	e.saveAlerts() // with what tellOnce remembers
+	b.mu.Unlock()
+	if set.sends(kind) {
+		e.send(notice{Kind: kind, Title: text, Names: names})
+	}
 }
 
 // saveAlerts is called with the lock of the book held.
@@ -174,67 +155,6 @@ func CheckAlertURL(to, address string) error {
 	return nil
 }
 
-// TestAlert sends an example, without keeping it.
-func (e *Engine) TestAlert(ctx context.Context, to, address string) error {
-	return sendAlert(ctx, to, address, Alert{At: time.Now().Unix(), Kind: "test", Text: "Essai réussi, tes alertes arriveront ici"})
-}
-
-func (a Alert) message() string {
-	var out strings.Builder
-	out.WriteString(a.Text)
-	for i, name := range a.Names {
-		if i == 10 {
-			fmt.Fprintf(&out, "\n… et %d de plus", len(a.Names)-i)
-			break
-		}
-		if r := []rune(name); len(r) > 150 {
-			name = string(r[:150]) + "…"
-		}
-		out.WriteString("\n- " + name)
-	}
-	return out.String()
-}
-
-// sendAlert never puts the address in its errors: it gives access to the
-// channel.
-func sendAlert(ctx context.Context, to, address string, a Alert) error {
-	var body []byte
-	ctype := "application/json"
-	switch to {
-	case alertDiscord: // the name of a torrent must not call everyone
-		body, _ = json.Marshal(map[string]any{"content": "**Conveyarr** " + a.message(), "allowed_mentions": map[string]any{"parse": []string{}}})
-	case alertNtfy:
-		body, ctype = []byte(a.message()), "text/plain; charset=utf-8"
-	case alertWebhook:
-		body, _ = json.Marshal(map[string]any{"title": "Conveyarr", "message": a.message(), "kind": a.Kind, "text": a.Text, "names": append([]string{}, a.Names...), "at": a.At})
-	default:
-		return errors.New("destination des alertes inconnue")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", address, bytes.NewReader(body))
-	if err != nil {
-		return errors.New("adresse des alertes invalide")
-	}
-	req.Header.Set("Content-Type", ctype)
-	if to == alertNtfy {
-		req.Header.Set("Title", "Conveyarr")
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return fmt.Errorf("adresse des alertes injoignable : %w", err)
-	}
-	res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("alerte refusée (erreur %d), vérifie l’adresse", res.StatusCode)
-	}
-	return nil
-}
-
 // counters are the limits whose use Conveyarr follows.
 var counters = []struct{ name, label string }{
 	{"dayCount", "des torrents du jour"}, {"daySize", "du volume du jour"},
@@ -252,15 +172,19 @@ func (e *Engine) watch(b *seedbox) {
 	e.mu.Lock()
 	dl := b.dl
 	// Only the services that can protect a torrent say when it expires.
-	expiry := set.AlertExpiry && now.After(b.nextExpiry) && slices.Contains(dl.Actions(), debrid.ActionEdit)
+	expiry := set.tells(AlertExpiry) && now.After(b.nextExpiry) && slices.Contains(dl.Actions(), debrid.ActionEdit)
 	if expiry {
 		b.nextExpiry = now.Add(time.Hour)
 	}
-	quota := set.AlertFull && now.After(b.nextQuota)
+	quota := set.tells(AlertFull) && now.After(b.nextQuota)
 	if quota {
 		b.nextQuota = now.Add(30 * time.Minute)
 	}
+	refused := b.refused
 	e.mu.Unlock()
+	if refused {
+		e.tellOnce("refused:"+b.account, 20*time.Hour, AlertProblem, dl.Name()+" refuse ton compte ou ta clé, les transferts attendent")
+	}
 	if expiry {
 		e.watchExpiry(b, dl, set)
 	}

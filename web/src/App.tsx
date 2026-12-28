@@ -5,7 +5,7 @@ import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
 import { Logo } from './Logo'
 import { isDark, systemTheme, toggleTheme } from './theme'
-import { cx, Icon, IconButton, Loading, Note, Page, Toasts, useToast } from './ui'
+import { cx, Icon, Loading, Note, Page, Toasts, useToast } from './ui'
 import { HistoryView } from './views/HistoryView'
 import { LoginView } from './views/LoginView'
 import { LogsView } from './views/LogsView'
@@ -26,13 +26,13 @@ interface Me {
 }
 
 const tabs = [
-  { id: 'transferts', label: 'Transferts', icon: ArrowDataTransferVerticalIcon },
-  { id: 'recherche', label: 'Recherche', icon: Search01Icon },
-  { id: 'partage', label: 'Partage', icon: Share01Icon },
-  { id: 'stats', label: 'Stats', icon: Analytics01Icon },
-  { id: 'historique', label: 'Historique', icon: TransactionHistoryIcon },
-  { id: 'reglages', label: 'Réglages', icon: Settings01Icon },
-  { id: 'journal', label: 'Journal', icon: ScrollIcon },
+  { id: 'transferts', label: 'Transferts', icon: ArrowDataTransferVerticalIcon, group: 'work' },
+  { id: 'recherche', label: 'Recherche', icon: Search01Icon, group: 'work' },
+  { id: 'partage', label: 'Partage', icon: Share01Icon, group: 'work' },
+  { id: 'stats', label: 'Stats', icon: Analytics01Icon, group: 'past' },
+  { id: 'historique', label: 'Historique', icon: TransactionHistoryIcon, group: 'past' },
+  { id: 'journal', label: 'Journal', icon: ScrollIcon, group: 'past' },
+  { id: 'reglages', label: 'Réglages', icon: Settings01Icon, group: 'app' },
 ] as const
 type Tab = (typeof tabs)[number]['id']
 
@@ -131,7 +131,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
 
   const session = [
     {
-      label: dark ? 'Passer au thème clair' : 'Passer au thème sombre',
+      label: dark ? 'Thème clair' : 'Thème sombre',
       icon: dark ? Sun03Icon : Moon02Icon,
       onClick: () => {
         toggleTheme()
@@ -140,25 +140,45 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     },
     { label: 'Se déconnecter', icon: Logout03Icon, disabled: loggingOut, onClick: logout },
   ]
-  const links = (className: (active: boolean) => string, labelClass: string) => tabs.map(({ id, label, icon }) => (
-    <a key={id} href={`#/${id}${id === 'journal' && state?.alerts ? '/alertes' : ''}`} aria-current={tab === id ? 'page' : undefined} className={className(tab === id)}>
+  const active = state?.items.filter((i) => !i.paused && i.phase !== 'done' && i.phase !== 'failed').length ?? 0
+  const alerts = state?.alerts ?? 0
+  const link = (id: Tab) => ({ href: `#/${id}${id === 'journal' && alerts ? '/alertes' : ''}`, 'aria-current': tab === id ? 'page' as const : undefined })
+  const badge = (className: string) => <span aria-hidden className={cx('badge badge-neutral badge-xs tabular-nums', className)}>{Math.min(alerts, 99)}</span>
+  const news = <span className="sr-only">{count(alerts, 'nouvelle alerte', 'nouvelles alertes')}</span>
+  const row = 'flex h-10 shrink-0 cursor-pointer items-center gap-3 rounded-field text-sm font-medium transition-colors max-xl:w-10 max-xl:justify-center xl:px-3'
+  const idle = 'text-muted hover:bg-base-300/60 hover:text-base-content'
+  const group = (name: (typeof tabs)[number]['group']) => tabs.filter((t) => t.group === name).map(({ id, label, icon }) => (
+    <a key={id} {...link(id)} title={label} className={cx(row, tab === id ? 'bg-base-300' : idle)}>
       <span className="relative">
-        <Icon icon={icon} size={20} className={tab === id ? 'text-primary' : undefined} />
-        {id === 'journal' && !!state?.alerts && <span aria-hidden className="badge badge-neutral badge-xs absolute -top-1.5 left-3.5 tabular-nums">{Math.min(state.alerts, 99)}</span>}
+        <Icon icon={icon} size={20} />
+        {id === 'journal' && alerts > 0 && badge('absolute -top-1.5 left-3 xl:hidden')}
       </span>
-      <span className={labelClass}>{label}</span>
-      {id === 'journal' && !!state?.alerts && <span className="sr-only">{count(state.alerts, 'nouvelle alerte', 'nouvelles alertes')}</span>}
+      <span className="max-xl:sr-only">{label}</span>
+      {id === 'transferts' && active > 0 && <span className={cx('ml-auto text-xs tabular-nums max-xl:hidden', rate > 0 ? 'font-semibold text-primary' : 'text-muted')}>{active}<span className="sr-only"> en cours</span></span>}
+      {id === 'journal' && alerts > 0 && <>{badge('ml-auto max-xl:hidden')}{news}</>}
     </a>
   ))
 
   return (
     <div className="flex h-dvh">
-      <nav aria-label="Navigation principale" className="flex w-22 shrink-0 flex-col items-center gap-1 border-r border-base-300 bg-base-200 pb-3 max-md:hidden">
-        <a href="#/transferts" aria-label="Conveyarr, accueil" className="mb-2 grid h-14 place-items-center">
-          <Logo compact />
+      <nav aria-label="Navigation principale" className="flex w-16 shrink-0 flex-col overflow-y-auto border-r border-base-300 bg-base-200 max-md:hidden xl:w-52">
+        <a href="#/transferts" aria-label="Conveyarr, accueil" className="flex h-14 shrink-0 items-center border-b border-base-300 max-xl:justify-center xl:px-6">
+          <span className="xl:hidden"><Logo compact /></span>
+          <span className="max-xl:hidden"><Logo /></span>
         </a>
-        {links((active) => cx('flex h-14 w-18 flex-col items-center justify-center gap-1 rounded-field transition-colors', active ? 'bg-base-300' : 'text-muted hover:text-base-content'), 'text-xs font-medium')}
-        <div className="mt-auto flex flex-col">{session.map((action, i) => <IconButton key={i} {...action} />)}</div>
+        <div className="flex flex-1 flex-col gap-0.5 px-3 py-3">
+          {group('work')}
+          <hr className="my-2.5 border-base-300" />
+          {group('past')}
+          <hr className="mt-auto mb-2.5 border-base-300" />
+          {group('app')}
+          {session.map(({ icon, label, ...rest }) => (
+            <button key={label} type="button" title={label} className={cx(row, idle)} {...rest}>
+              <Icon icon={icon} size={20} />
+              <span className="max-xl:sr-only">{label}</span>
+            </button>
+          ))}
+        </div>
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -177,13 +197,22 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           {tab === 'recherche' && state && <SearchView state={state} refresh={refresh} />}
           {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
           {tab === 'stats' && state && <Suspense><StatsView state={state} section={section} /></Suspense>}
-          {tab === 'historique' && <HistoryView />}
+          {tab === 'historique' && <HistoryView state={state} />}
           {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} />}
           {tab === 'journal' && <LogsView section={section} />}
         </main>
         {state && <StatusBar state={state} rate={rate} version={version} />}
         <nav aria-label="Navigation principale" className="dock relative shrink-0 border-base-300 bg-base-200 md:hidden">
-          {links((active) => active ? 'dock-active' : 'text-muted', 'dock-label text-[10px] max-[22rem]:sr-only')}
+          {tabs.map(({ id, label, icon }) => (
+            <a key={id} {...link(id)} className={tab === id ? 'dock-active' : 'text-muted'}>
+              <span className="relative">
+                <Icon icon={icon} size={20} />
+                {id === 'journal' && alerts > 0 && badge('absolute -top-1.5 left-3.5')}
+              </span>
+              <span className="dock-label text-[10px] max-[22rem]:sr-only">{label}</span>
+              {id === 'journal' && alerts > 0 && news}
+            </a>
+          ))}
         </nav>
       </div>
       {adding && state && <AddDialog prefill={adding} state={state} onClose={() => setAdding((current) => current === adding ? undefined : current)} refresh={refresh} />}

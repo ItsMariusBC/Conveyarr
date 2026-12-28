@@ -27,8 +27,9 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link et/ou TorBo
 - **Statistiques** : ce que ton serveur a reçu et ce que tes débrideurs ont
   envoyé, sur 24 h comme sur plusieurs années, le trajet des fichiers jusqu’à tes
   applications, un calendrier de l’année et la vitesse en direct.
-- **Alertes** : partage terminé, torrent bientôt expiré ou compte presque plein,
-  dans l’interface et, si tu veux, sur Discord, ntfy ou un webhook.
+- **Alertes** : import, échec, partage terminé, compte presque plein, clé
+  refusée… Choisis ce qui part vers Discord, ntfy ou un webhook, avec l’affiche du
+  film et les détails de ton choix.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -171,8 +172,10 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   en cours dans `.incomplete`. Le journal indique le dossier. Les morceaux
   inachevés sont effacés. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
-- **Historique** : tu y retrouves les transferts retirés de la file. Si Radarr
-  ou Sonarr ne répond pas au retrait, vérifie l’import dans l’application.
+- **Historique** : tu y retrouves les 500 derniers transferts retirés de la file,
+  jour par jour. Si Radarr ou Sonarr ne répond pas au retrait, le transfert est
+  marqué « À vérifier » : contrôle l’import dans l’application.
+- **Journal** : il garde les 500 dernières lignes, même après un redémarrage.
 - **Pause** : elle arrête le transfert vers ton serveur et l’import. Le débrideur
   continue de son côté.
 - **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers
@@ -199,12 +202,12 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
 - **Partage** : tes fichiers sont importés sans attendre, mais chaque torrent
   ajouté par Conveyarr reste sur ton débrideur pendant 72 h après la fin de son
-  téléchargement, puis il est retiré. Règle cette durée dans « Téléchargement »,
+  téléchargement, puis il est retiré. Règle cette durée dans Réglages, « Partage »,
   ou mets 0 pour retirer les torrents publics juste après l’import. Tu peux
   aussi fixer un ratio qui met fin au partage plus tôt. La page « Partage »
   indique si le débrideur envoie vraiment chaque torrent : c’est lui qui décide,
   et il peut garder sans l’envoyer un torrent qu’il avait déjà en cache.
-- **Faire de la place** : cette option de « Téléchargement », éteinte au départ,
+- **Faire de la place** : cette option de Réglages, « Partage », éteinte au départ,
   arrête le partage au meilleur ratio quand un transfert attend une place depuis
   15 secondes. Sur TorBox, l’envoi s’arrête et le torrent reste sur ton compte.
   Debrid-Link ne sait que supprimer : Conveyarr n’y retire que des torrents déjà
@@ -236,13 +239,21 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   serveur, même après le retrait des transferts. Pour connaître l’envoi, Conveyarr
   relève les torrents de tes débrideurs toutes les dix minutes : un pic plus court
   n’apparaît pas.
-- **Alertes** : choisis-les dans les réglages, elles sont toutes allumées au
-  départ. Conveyarr prévient quand un partage se termine, trois jours avant que
-  TorBox supprime un torrent, à 90 % d’un quota de Debrid-Link et quand un compte
-  n’accepte plus de torrent. Les 200 dernières restent dans « Journal ». Pour les
-  recevoir ailleurs, donne l’adresse d’un webhook Discord, d’un sujet ntfy ou
-  d’un webhook qui accepte du JSON. Cette adresse est un secret : Conveyarr ne la
-  montre plus une fois enregistrée. Un envoi raté est retenté deux fois.
+- **Alertes dans « Journal »** : Conveyarr prévient quand un partage se termine,
+  trois jours avant que TorBox supprime un torrent, à 90 % d’un quota de
+  Debrid-Link et quand un compte n’accepte plus de torrent. Les 200 dernières
+  restent.
+- **Alertes ailleurs** : donne l’adresse d’un webhook Discord, d’un sujet ntfy ou
+  d’un webhook qui accepte du JSON, puis choisis une par une celles qui partent.
+  S’y ajoutent les étapes de chaque transfert et les problèmes à régler : clé
+  refusée, disque plein, Radarr ou Sonarr muet depuis cinq minutes.
+- **Contenu des alertes** : le nom, l’affiche et les détails se masquent
+  séparément, et l’aperçu montre le message exact. Radarr et Sonarr donnent le
+  titre et l’affiche, que Discord ou ntfy télécharge depuis un site public. Sans le
+  nom, rien ne permet de reconnaître le film ou la série.
+- **Envoi des alertes** : elles partent une par une, au rythme que Discord accepte.
+  Un envoi raté est retenté deux fois. L’adresse est un secret, Conveyarr ne la
+  montre plus une fois enregistrée.
 - **Torrents ajoutés ailleurs** : la page « Partage » les affiche aussi. Conveyarr
   ne les retire que si tu le demandes ou si tu leur choisis une fin.
 - **Partager seulement** : cette option d’ajout envoie le torrent sur ton

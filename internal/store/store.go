@@ -18,6 +18,7 @@ var (
 	bMeta    = []byte("meta")
 	bHistory = []byte("history")
 	bStats   = []byte("stats")
+	bLogs    = []byte("logs")
 )
 
 const historyMax = 500
@@ -32,7 +33,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bItems, bFiles, bMeta, bHistory, bStats} {
+		for _, b := range [][]byte{bItems, bFiles, bMeta, bHistory, bStats, bLogs} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -227,6 +228,35 @@ func (s *Store) History() []json.RawMessage {
 		slog.Error("lecture de l’historique impossible", "err", err)
 	}
 	return out
+}
+
+// AddLogs saves lines in a row, the first one under this number, and forgets
+// all but the last ones.
+func (s *Store) AddLogs(first uint64, lines []json.RawMessage, keep uint64) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bLogs)
+		next := first
+		for _, raw := range lines {
+			if err := b.Put(binary.BigEndian.AppendUint64(nil, next), raw); err != nil {
+				return err
+			}
+			next++
+		}
+		c := b.Cursor()
+		for k, _ := c.First(); k != nil && binary.BigEndian.Uint64(k)+keep < next; k, _ = c.First() {
+			if err := c.Delete(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// EachLog calls fn with the saved lines, oldest first.
+func (s *Store) EachLog(fn func(raw []byte) error) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bLogs).ForEach(func(_, v []byte) error { return fn(v) })
+	})
 }
 
 // PutHour saves the statistics of an hour, counted since 1970.

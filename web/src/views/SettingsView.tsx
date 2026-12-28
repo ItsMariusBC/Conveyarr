@@ -1,27 +1,32 @@
-import { ArrowRight01Icon, CloudIcon, Notification01Icon, Download04Icon, GridViewIcon, UserCircleIcon } from '@hugeicons/core-free-icons'
-import { useId, useState, type ComponentProps, type ReactNode } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useId, useRef, useState, type ComponentProps } from 'react'
 import { api, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
+import { StatusBadge } from '../Belt'
 import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Segment } from '../Segment'
-import { Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { Alerts, places } from './SettingsAlerts'
-import { Apps } from './SettingsApps'
-import { Downloads, type Changes } from './SettingsDownloads'
-import { Group, SectionTitle, TextSetting } from './SettingsParts'
-
-const sections = [
-  { id: 'debrideur', label: 'Débrideur', icon: CloudIcon },
-  { id: 'applications', label: 'Applications', icon: GridViewIcon },
-  { id: 'telechargement', label: 'Téléchargement', icon: Download04Icon },
-  { id: 'alertes', label: 'Alertes', icon: Notification01Icon },
-  { id: 'compte', label: 'Compte', icon: UserCircleIcon },
-] as const
+import { AppBones, Apps, SearchOnly } from './SettingsApps'
+import { Downloads, Seeding, type Changes } from './SettingsDownloads'
+import { Choice, ChoiceBones, Group, LineBones, Section, sections, TextSetting, type SectionId } from './SettingsParts'
 
 function premium(a: Account) {
   if (a.type === 2) return 'Premium à vie'
   if (a.type !== 1) return 'Sans abonnement premium'
   return `Premium, encore ${a.premiumDays > 0 ? count(a.premiumDays, 'jour') : 'moins d’un jour'}`
+}
+
+function sharing({ removeRemote, seedHours: h, seedRatio }: Settings) {
+  if (!removeRemote) return 'Sans fin prévue'
+  if (!h) return 'Jusqu’à l’import'
+  return `Pendant ${h % 24 ? `${h} h` : count(h / 24, 'jour')}${seedRatio ? `, ou ratio ${seedRatio.toLocaleString('fr-FR')}` : ''}`
+}
+
+function alerting({ alertShared, alertExpiry, alertFull, alertTo, alertSend }: Settings) {
+  const sent = alertTo && alertSend.length ? places[alertTo] : ''
+  if (alertShared || alertExpiry || alertFull) return `Dans Conveyarr${sent && ` et ${sent}`}`
+  return sent ? `Vers ${sent}` : 'Aucune alerte'
 }
 
 /** On a phone, the list of sections and each section are separate pages. */
@@ -33,6 +38,7 @@ export function SettingsView({ section, state, refreshState, session }: {
 }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
   const [changes, setChanges] = useState<Changes>({})
+  const [seeding, setSeeding] = useState<Changes>({})
   const wide = useMedia('(min-width: 48rem)')
   const reload = async () => {
     await Promise.all([refresh(), refreshState()])
@@ -44,15 +50,17 @@ export function SettingsView({ section, state, refreshState, session }: {
   const apps = state?.apps ?? []
   const missing = apps.filter((a) => !a.connected).length
 
-  if (!data) return <Page title="Réglages"><Loading error={error} retry={refresh} /></Page>
+  if (!data && error) return <Page title="Réglages"><Loading error={error} retry={refresh} /></Page>
 
-  const summary: Record<(typeof sections)[number]['id'], { text: string; tone?: string }> = {
+  const unsaved = { text: 'Modifications à enregistrer', tone: 'text-warning' }
+  const summary: Record<SectionId, { text: string; tone?: string }> | undefined = data && {
     debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
       : refused.length ? { text: `${names(refused)} à vérifier`, tone: 'text-error' }
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
-    telechargement: Object.keys(changes).length ? { text: 'Modifications à enregistrer', tone: 'text-warning' } : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
-    alertes: { text: !data.alertShared && !data.alertExpiry && !data.alertFull ? 'Aucune alerte' : `Dans Conveyarr${data.alertTo && ` et ${places[data.alertTo]}`}` },
+    telechargement: Object.keys(changes).length ? unsaved : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
+    partage: Object.keys(seeding).length ? unsaved : { text: sharing(data) },
+    alertes: { text: alerting(data) },
     compte: { text: data.username },
   }
   const item = 'flex w-full cursor-pointer items-center gap-3 rounded-field px-3 text-left transition-colors min-h-14'
@@ -69,7 +77,7 @@ export function SettingsView({ section, state, refreshState, session }: {
                     <Icon icon={s.icon} size={20} className="text-muted" />
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-medium">{s.label}</span>
-                      <span className={cx('block truncate text-xs', summary[s.id].tone ?? 'text-muted')}>{summary[s.id].text}</span>
+                      {summary ? <span className={cx('block truncate text-xs', summary[s.id].tone ?? 'text-muted')}>{summary[s.id].text}</span> : <Bone className="my-0.5 w-28 max-w-full bg-base-content/15!" />}
                     </span>
                     <Icon icon={ArrowRight01Icon} className="text-muted md:hidden" />
                   </a>
@@ -87,42 +95,93 @@ export function SettingsView({ section, state, refreshState, session }: {
           </div>
         </div>
         {/* The other sections stay in the page, with what was typed in them. */}
-        <Section title="Débrideur" intro="Le service qui récupère les torrents avant leur envoi vers ton serveur." hidden={current?.id !== 'debrideur'}>
-          <Debrids settings={data} state={state} reload={reload} />
-        </Section>
-        <Section title="Applications" intro="Conveyarr s’enregistre dans chaque application comme client de téléchargement." hidden={current?.id !== 'applications'}>
-          <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
-        </Section>
-        <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
-        <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
-        <Section title="Compte" intro="Il protège l’accès à cette interface." hidden={current?.id !== 'compte'}>
-          <Credentials username={data.username} />
-        </Section>
+        {data ? (
+          <>
+            <Section id="debrideur" hidden={current?.id !== 'debrideur'}>
+              <Debrids settings={data} state={state} reload={reload} />
+            </Section>
+            <Section id="applications" hidden={current?.id !== 'applications'}>
+              <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
+            </Section>
+            <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
+            <Seeding settings={data} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
+            <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
+            <Section id="compte" hidden={current?.id !== 'compte'}>
+              <Credentials username={data.username} />
+            </Section>
+          </>
+        ) : current && (
+          <Section id={current.id} busy>
+            <span role="status" className="sr-only">Chargement…</span>
+            <SectionBones id={current.id} state={state} />
+          </Section>
+        )}
       </div>
     </Page>
   )
 }
 
-function Section({ title, intro, hidden, children }: { title: string; intro?: ReactNode; hidden: boolean; children: ReactNode }) {
-  return (
-    <div hidden={hidden} className="min-w-0 flex-1 overflow-y-auto">
-      <div className="@container max-w-3xl space-y-6 p-4 pb-10 md:p-6">
-        <SectionTitle title={title} intro={intro} />
-        {children}
-      </div>
-    </div>
-  )
+const amount = <LineBones control="h-10! w-26 sm:w-32" />, toggle = <LineBones control="h-6! w-10" />, text = <LineBones control="h-10! w-full" long />
+const small = <LineBones control="h-5! w-16" />
+
+/** The same groups as the section, before their values. */
+function SectionBones({ id, state }: { id: SectionId; state?: State }) {
+  switch (id) {
+    case 'debrideur':
+      return (
+        <>
+          <Group><ChoiceBones control="sm:w-78" /></Group>
+          {(state?.debrids.length ? state.debrids : [undefined]).map((d, i) => (
+            <Group key={i} title={d ? debrids[d.id].name : <Bone className="my-1 w-24" />}>{small}{d?.account?.limits && small}<LineBones control="h-10! w-26" /></Group>
+          ))}
+        </>
+      )
+    case 'applications':
+      return (
+        <>
+          <Group>{(state?.apps.length ? state.apps : [0, 0]).map((_, i) => <AppBones key={i} />)}<div className="flex items-center"><Bone className="w-40" /></div></Group>
+          <SearchOnly apps={state?.apps ?? []} />
+          <Group title="Adresse de Conveyarr">{text}</Group>
+        </>
+      )
+    case 'telechargement':
+      return (
+        <>
+          <Group title="Vitesse">{amount}{amount}{amount}{amount}</Group>
+          <Group title="Torrents">{toggle}{amount}{toggle}</Group>
+          <Group title="Fichiers">{toggle}{text}</Group>
+        </>
+      )
+    case 'partage':
+      return (
+        <>
+          <Group title="Fin du partage">{toggle}{amount}{amount}</Group>
+          <Group title="Cas particuliers">{amount}{toggle}</Group>
+        </>
+      )
+    case 'alertes':
+      return (
+        <>
+          <Group title="Envoi"><ChoiceBones control="sm:w-90" />{state?.alertTo && text}</Group>
+          <Group title="Partage et comptes">{toggle}{toggle}{toggle}</Group>
+          {state?.alertTo && <Group title="Transferts">{toggle}{toggle}{toggle}{toggle}{toggle}</Group>}
+        </>
+      )
+    case 'compte':
+      return <Group title="Connexion">{text}{text}{text}</Group>
+  }
 }
 
-type Choice = Provider | 'both'
+type Use = Provider | 'both'
 const providers = Object.keys(debrids) as Provider[]
 
 function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
-  const used: Choice = settings.together ? 'both' : settings.provider
+  const used: Use = settings.together ? 'both' : settings.provider
   // Another choice, until the server uses it.
-  const [choice, setChoice] = useState<Choice>()
+  const [choice, setChoice] = useState<Use>()
   const shown = choice ?? used
   const missing = providers.filter((id) => !settings.savedKeys.includes(id))
+  // The fields that are open, a saved key has none until it is replaced.
   const [keys, setKeys] = useState<Partial<Record<Provider, string>>>({})
   const [asking, setAsking] = useState<{ provider: Provider; key: string; moving: number }>()
   const [busy, setBusy] = useState<Provider>()
@@ -137,7 +196,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
     try {
       await api('PUT', '/settings', { provider, debridKey, together })
       toast(`Compte ${debrids[provider].name} connecté`)
-      setKeys((all) => ({ ...all, [provider]: '' }))
+      setKeys((all) => ({ ...all, [provider]: undefined }))
       await reload()
       // The choice of both stays until the second key.
       if (!together || missing.every((id) => id === provider)) setChoice(undefined)
@@ -156,7 +215,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
     setAsking(undefined)
     if (!asking?.key) setChoice(undefined)
   }
-  const choose = (next: Choice) => {
+  const choose = (next: Use) => {
     setChoice(next === used ? undefined : next)
     if (busy) return
     setKeys({})
@@ -168,10 +227,10 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   }
 
   const current = inUse(settings)
-  let status = ''
+  let status = 'Tu peux aussi utiliser les deux en même temps.'
   if (busy) status = 'Vérification…'
   else if (shown === 'both') {
-    status = !missing.length && used === 'both' ? 'Chaque torrent part sur le moins chargé. Si l’un atteint sa limite, l’autre prend le relais.'
+    status = !missing.length && used === 'both' ? 'Le moins chargé d’abord, l’autre prend le relais.'
       : !missing.length ? `${names(current)} reste utilisé seul tant que l’autre compte n’est pas connecté.`
       : missing.length > 1 ? 'Enregistre tes deux clés pour les utiliser ensemble.' : `Enregistre aussi ta clé ${names(missing)} pour utiliser les deux.`
   } else if (shown !== used) {
@@ -181,15 +240,9 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   return (
     <>
       <Group>
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          <div className="min-w-0 flex-1 basis-60">
-            <p className="text-sm font-medium">Service</p>
-            <p role="status" className="text-sm text-pretty text-muted">{status}</p>
-          </div>
-          <div className="max-sm:w-full">
-            <Segment label="Service" value={shown} onChange={choose} items={[...providers.map((id) => ({ value: id as Choice, label: debrids[id].name })), { value: 'both', label: 'Les deux' }]} />
-          </div>
-        </div>
+        <Choice label="Service" hint={status}>
+          <Segment label="Service" value={shown} onChange={choose} items={[...providers.map((id) => ({ value: id as Use, label: debrids[id].name })), { value: 'both', label: 'Les deux' }]} />
+        </Choice>
       </Group>
       {(shown === 'both' ? providers : [shown]).map((id) => {
         const saved = !missing.includes(id)
@@ -199,11 +252,15 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
           <Access
             key={id}
             id={id}
-            named={shown === 'both'}
             debrid={state?.debrids.find((d) => d.id === id)}
+            checking={saved && current.includes(id)}
             saved={saved}
-            value={keys[id] ?? ''}
-            onChange={(key) => setKeys({ ...keys, [id]: key })}
+            retry={retry}
+            value={keys[id]}
+            onChange={(key) => {
+              setKeys({ ...keys, [id]: key })
+              setError(undefined)
+            }}
             error={error?.provider === id ? error.text : undefined}
             busy={busy === id}
             disabled={!!busy || !keys[id]?.trim() && !retry}
@@ -227,14 +284,16 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   )
 }
 
-/** The subscription and the key of a service, in one group when both are shown. */
-function Access({ id, named, debrid, saved, value, onChange, error, busy, disabled, action, onSubmit }: {
+/** The subscription and the key of a service. */
+function Access({ id, debrid, checking, saved, retry, value, onChange, error, busy, disabled, action, onSubmit }: {
   id: Provider
-  named: boolean
   debrid?: Debrid
+  /** Its account is expected. */
+  checking: boolean
   saved: boolean
-  value: string
-  onChange: (key: string) => void
+  retry: boolean
+  value?: string
+  onChange: (key?: string) => void
   error?: string
   busy: boolean
   disabled: boolean
@@ -246,50 +305,66 @@ function Access({ id, named, debrid, saved, value, onChange, error, busy, disabl
   const account = debrid?.account
   const { dayCount, daySize } = account?.limits ?? {}
   const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : debrid?.error
-  const note = problem && <Note tone="bad">{problem}</Note>
-  const subscription = account?.ok && (
-    <>
-      <div className="flex flex-wrap justify-between gap-x-4 text-sm">
-        <span className="font-medium">{premium(account)}</span>
-        {account.limitsAt && <span className="text-muted tabular-nums">Quotas relevés à {clock(account.limitsAt)}</span>}
-      </div>
-      {(dayCount || daySize) && (
-        <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+  const open = value !== undefined || !saved || retry || !!problem || !!error
+  const replace = useRef<HTMLButtonElement>(null)
+  const wasOpen = useRef(open)
+  useEffect(() => {
+    // The button that closed the field is gone.
+    if (wasOpen.current && !open && document.activeElement === document.body) replace.current?.focus()
+    wasOpen.current = open
+  }, [open])
+  return (
+    <Group title={name}>
+      {problem && <div><Note tone="bad">{problem}</Note></div>}
+      {account?.ok ? (
+        <div className="flex items-center justify-between gap-6 text-sm">
+          <div className="min-w-0">
+            <p className="font-medium">{premium(account)}</p>
+            <p className="mt-0.5 text-muted tabular-nums">{account.limitsAt ? `Quotas relevés à ${clock(account.limitsAt)}` : 'Aucun quota indiqué.'}</p>
+          </div>
+          <StatusBadge status={debrid?.full ? { label: 'Plein', tone: 'warn' } : { label: 'Connecté', tone: 'good' }} />
+        </div>
+      ) : checking && !problem && small}
+      {account?.ok && (dayCount || daySize) && (
+        <div className="grid content-center gap-x-8 gap-y-4 sm:grid-cols-2">
           {dayCount && <Quota label="Torrents du jour" {...dayCount} />}
           {daySize && <Quota label="Volume du jour" {...daySize} format={bytes} />}
         </div>
       )}
-    </>
-  )
-  const form = (
-    <form
-      className="space-y-3"
-      onSubmit={(e) => {
-        e.preventDefault()
-        onSubmit()
-      }}
-    >
-      <KeyField label={`Clé API ${name}`} value={value} onChange={onChange} placeholder="Colle ta clé ici" aria-describedby={hint} />
-      {error && <Note tone="bad">{error}</Note>}
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <p id={hint} className="min-w-0 flex-1 basis-60 text-sm text-pretty text-muted">
-          {saved && 'Une clé est enregistrée, colle une autre clé pour la remplacer. '}
-          Tu trouveras ta clé sur{' '}
-          <a href={keys} target="_blank" rel="noreferrer" className="link text-base-content">{site}</a>.
-        </p>
-        <Button type="submit" tone="strong" busy={busy} disabled={disabled}>
-          {busy ? 'Vérification…' : action}
-        </Button>
-      </div>
-    </form>
-  )
-  if (named) return <Group title={name}>{note && <div>{note}</div>}{subscription}{form}</Group>
-  return (
-    <>
-      {note}
-      {subscription && <Group title="Abonnement">{subscription}</Group>}
-      <Group title="Accès">{form}</Group>
-    </>
+      {open ? (
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault()
+            onSubmit()
+          }}
+        >
+          <KeyField label={`Clé API ${name}`} value={value ?? ''} onChange={onChange} placeholder="Colle ta clé ici" autoFocus={saved && value !== undefined} aria-describedby={hint} />
+          {error && <Note tone="bad">{error}</Note>}
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <p id={hint} className="min-w-0 flex-1 basis-60 text-sm text-pretty text-muted">
+              {saved && 'Elle remplacera la clé enregistrée. '}
+              Tu trouveras ta clé sur{' '}
+              <a href={keys} target="_blank" rel="noreferrer" className="link text-base-content">{site}</a>.
+            </p>
+            <div className="flex gap-2">
+              {saved && value !== undefined && <Button disabled={busy} onClick={() => onChange(undefined)}>Annuler</Button>}
+              <Button type="submit" tone="strong" busy={busy} disabled={disabled}>
+                {busy ? 'Vérification…' : action}
+              </Button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <div className="flex items-center justify-between gap-6 text-sm">
+          <div className="min-w-0">
+            <p className="font-medium">Clé API</p>
+            <p className="mt-0.5 text-pretty text-muted">Enregistrée. Conveyarr ne l’affiche plus.</p>
+          </div>
+          <button ref={replace} type="button" aria-label={`Remplacer la clé ${name}`} className="btn border-base-300" onClick={() => onChange('')}>Remplacer</button>
+        </div>
+      )}
+    </Group>
   )
 }
 
@@ -342,7 +417,7 @@ function Credentials({ username }: { username: string }) {
       {error && <Note tone="bad">{error}</Note>}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <p className="text-sm text-muted">Tes autres appareils seront déconnectés.</p>
-        <Button type="submit" tone="strong" busy={busy}>
+        <Button type="submit" tone="strong" busy={busy} disabled={!current || !password}>
           Changer le mot de passe
         </Button>
       </div>

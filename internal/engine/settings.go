@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,12 @@ type Settings struct {
 	// is a secret: it lets anyone write there.
 	AlertTo  string `json:"alertTo,omitempty"`
 	AlertURL string `json:"alertURL,omitempty"`
+	// AlertSend is what this service receives, nil until the user has chosen.
+	AlertSend []string `json:"alertSend"`
+	// What these alerts contain. There is no poster without the names.
+	AlertNames   bool `json:"alertNames"`
+	AlertDetails bool `json:"alertDetails"`
+	AlertPoster  bool `json:"alertPoster"`
 
 	Arrs      []arr.Instance `json:"arrs"`
 	PublicURL string         `json:"publicURL"`
@@ -105,6 +112,9 @@ func defaults() Settings {
 		AlertShared:   true,
 		AlertExpiry:   true,
 		AlertFull:     true,
+		AlertNames:    true,
+		AlertDetails:  true,
+		AlertPoster:   true,
 		ClientUser:    "conveyarr",
 	}
 }
@@ -141,6 +151,19 @@ func (s *Settings) normalize() {
 		}
 	}
 	s.IgnoreExt = ext
+	send := []string{}
+	for _, k := range kinds {
+		chosen := slices.Contains(s.AlertSend, k.id)
+		if s.AlertSend == nil && s.AlertTo != "" {
+			chosen = s.wants(k.id) // nothing new for those who already had a service
+		} else if s.AlertSend == nil {
+			chosen = k.usual
+		}
+		if chosen {
+			send = append(send, k.id)
+		}
+	}
+	s.AlertSend = send
 	now := time.Now().Unix()
 	maps.DeleteFunc(s.RevokedSessions, func(_ string, exp int64) bool { return exp <= now })
 	if s.SessionSecret == "" {
@@ -192,6 +215,7 @@ func (c *Config) Get() Settings {
 	s.OtherDebrids = maps.Clone(s.OtherDebrids)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
 	s.IgnoreExt = append([]string(nil), s.IgnoreExt...)
+	s.AlertSend = slices.Clone(s.AlertSend)
 	return s
 }
 

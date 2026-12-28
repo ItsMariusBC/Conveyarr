@@ -99,18 +99,35 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		}
 	})
 	private("POST /api/alerts/test", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := decode[publicSettings](w, r)
+		raw, ok := decode[json.RawMessage](w, r)
 		if !ok {
 			return
 		}
-		address, err := in.alertAddress(s.Engine.Config.Get())
-		if err == nil && in.AlertTo == "" {
-			err = errors.New("choisis où envoyer les alertes")
+		set := s.Engine.Config.Get()
+		var in struct {
+			publicSettings
+			Kind string `json:"kind"`
 		}
+		in.publicSettings, in.Kind = s.publicSettings(set), engine.AlertImported
+		if json.Unmarshal(raw, &in) != nil {
+			fail(w, http.StatusBadRequest, "réglages illisibles")
+			return
+		}
+		address, err := in.alertAddress(set)
 		if err == nil {
-			err = s.Engine.TestAlert(r.Context(), in.AlertTo, address)
+			in.alertContent(&set)
+			err = s.Engine.TestAlert(r.Context(), in.AlertTo, address, in.Kind, set)
 		}
 		s.reply(w, err, map[string]bool{"ok": true})
+	})
+	private("GET /api/alerts/preview", func(w http.ResponseWriter, r *http.Request) {
+		on := func(name string) bool { return r.FormValue(name) == "true" }
+		m, ok := engine.Preview(r.FormValue("kind"), engine.Settings{AlertNames: on("names"), AlertDetails: on("details"), AlertPoster: on("poster"), AutoBlocklist: s.Engine.Config.Get().AutoBlocklist})
+		if !ok {
+			fail(w, http.StatusBadRequest, "alerte inconnue")
+			return
+		}
+		writeJSON(w, 200, m)
 	})
 	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
 	private("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
@@ -296,7 +313,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
-		"alerts": s.Engine.NewAlerts(),
+		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo,
 	})
 }
 
@@ -388,6 +405,11 @@ type publicSettings struct {
 	AlertTo       string   `json:"alertTo"`
 	AlertURL      string   `json:"alertURL,omitempty"`
 	HasAlertURL   bool     `json:"hasAlertURL"`
+	AlertSend     []string `json:"alertSend"`
+	AlertKinds    []string `json:"alertKinds"` // all those it can contain
+	AlertNames    bool     `json:"alertNames"`
+	AlertDetails  bool     `json:"alertDetails"`
+	AlertPoster   bool     `json:"alertPoster"`
 	StallMinutes  int      `json:"stallMinutes"`
 	MaxConcurrent int      `json:"maxConcurrent"`
 	Connections   int      `json:"connections"`
@@ -424,6 +446,10 @@ func (in publicSettings) alertAddress(set engine.Settings) (string, error) {
 	return address, engine.CheckAlertURL(in.AlertTo, address)
 }
 
+func (in publicSettings) alertContent(set *engine.Settings) {
+	set.AlertNames, set.AlertDetails, set.AlertPoster = in.AlertNames, in.AlertDetails, in.AlertPoster
+}
+
 func (s *Server) publicSettings(set engine.Settings) publicSettings {
 	saved := []string{}
 	for _, dl := range s.Engine.Services() {
@@ -437,6 +463,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
+		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
 }
@@ -474,7 +501,8 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		set.AlertTo, set.AlertURL = in.AlertTo, address
+		set.AlertTo, set.AlertURL, set.AlertSend = in.AlertTo, address, in.AlertSend
+		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
 		set.MakeRoom = in.MakeRoom
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist

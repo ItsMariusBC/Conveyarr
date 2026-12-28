@@ -786,18 +786,25 @@ func TestAlertSettings(t *testing.T) {
 			t.Errorf("%s shows the address: %s", what, body)
 		}
 	}
-	do("defaults", "GET", "/settings", nil, 200, `"makeRoom":false,"alertShared":true,"alertExpiry":true,"alertFull":true,"alertTo":"","hasAlertURL":false`)
+	do("defaults", "GET", "/settings", nil, 200, `"makeRoom":false,"alertShared":true,"alertExpiry":true,"alertFull":true,"alertTo":"","hasAlertURL":false,"alertSend":["imported","failed","shared","expiry","full","problem"],"alertKinds":["added","finished","imported","failed","shared","expiry","full","problem"],"alertNames":true,"alertDetails":true,"alertPoster":true`)
 	do("nowhere", "POST", "/alerts/test", map[string]any{}, 400, "choisis où")
 	do("no address", "PUT", "/settings", map[string]any{"alertTo": "discord"}, 400, "manque l’adresse")
 	do("test before saving", "POST", "/alerts/test", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret}, 200, "ok")
-	if sent := <-got; !strings.HasPrefix(sent, secret) || !strings.Contains(sent, "Essai réussi") {
+	if sent := <-got; !strings.HasPrefix(sent, secret) || !strings.Contains(sent, "Essai : Importé par Radarr") || !strings.Contains(sent, "Le.Grand.Convoyeur") {
 		t.Error("wrong test:", sent)
 	}
 	do("save", "PUT", "/settings", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret, "alertFull": false, "makeRoom": true}, 200, "ok")
 	do("saved", "GET", "/settings", nil, 200, `"makeRoom":true,"alertShared":true,"alertExpiry":true,"alertFull":false,"alertTo":"discord","hasAlertURL":true`)
 	do("other settings", "PUT", "/settings", map[string]any{"limitKB": 20}, 200, "ok")
-	do("test after saving", "POST", "/alerts/test", map[string]any{"alertTo": "discord"}, 200, "ok")
-	<-got
+	do("what to send", "PUT", "/settings", map[string]any{"alertSend": []string{}, "alertNames": false}, 200, "ok")
+	do("nothing chosen", "GET", "/settings", nil, 200, `"hasAlertURL":true,"alertSend":[],"alertKinds":["added","finished","imported","failed","shared","expiry","full","problem"],"alertNames":false,"alertDetails":true`)
+	do("test after saving", "POST", "/alerts/test", map[string]any{"kind": "shared"}, 200, "ok")
+	if sent := <-got; !strings.Contains(sent, "Partage terminé") || strings.Contains(sent, "Le.Grand.Convoyeur") {
+		t.Error("the test ignores the settings:", sent)
+	}
+	do("unknown test", "POST", "/alerts/test", map[string]any{"kind": "other"}, 400, "inconnue")
+	do("preview", "GET", "/alerts/preview?kind=failed&names=true&details=true", nil, 200, `"title":"Le Grand Convoyeur (2026)"`)
+	do("unknown preview", "GET", "/alerts/preview?kind=other", nil, 400, "inconnue")
 	do("another service needs its own", "PUT", "/settings", map[string]any{"alertTo": "ntfy"}, 400, "manque l’adresse")
 	hook.Close()
 	do("unreachable", "POST", "/alerts/test", map[string]any{"alertTo": "discord"}, 400, "injoignable")
@@ -810,7 +817,7 @@ func TestAlertSettings(t *testing.T) {
 	}
 	do("no alert", "GET", "/alerts", nil, 200, "[]")
 	do("seen", "POST", "/alerts/seen", map[string]any{"id": 4}, 200, "ok")
-	do("state", "GET", "/state", nil, 200, `"alerts":0`)
+	do("state", "GET", "/state", nil, 200, `"alertTo":"","alerts":0`)
 }
 
 func TestSetupOrigin(t *testing.T) {

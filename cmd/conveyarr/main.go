@@ -125,9 +125,11 @@ func run(port string, logs *server.Logs) error {
 	if err != nil {
 		return fmt.Errorf("ouverture de la base impossible : %w", err)
 	}
+	saveLogs := logs.Keep(db)
 	serving := false
 	defer func() {
 		if !serving {
+			saveLogs()
 			db.Close()
 		}
 	}()
@@ -197,6 +199,7 @@ func run(port string, logs *server.Logs) error {
 		cancel()
 		<-watcherDone
 		eng.Wait()
+		saveLogs()
 		return db.Close()
 	}))
 }
