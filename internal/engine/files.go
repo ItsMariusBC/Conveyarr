@@ -1,13 +1,19 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
@@ -110,56 +116,281 @@ func planFiles(remote []debridlink.File, ignoreExt []string, skipSamples bool) [
 	return out
 }
 
-// moveDir renames a folder, and copies it when the destination is on another
-// file system.
-func moveDir(src, dst string) error {
+// Treat paths read from an old or damaged database as untrusted.
+func (it *Item) validPaths() bool {
+	for _, name := range []string{it.Folder, it.Stage, it.SaveDir} {
+		if name != "" && (!filepath.IsLocal(name) || filepath.Base(name) != name || name == "..") {
+			return false
+		}
+	}
+	for _, f := range it.Files {
+		if f == nil || !fs.ValidPath(f.Path) || f.Path == "." || strings.Contains(f.Path, `\`) || !filepath.IsLocal(f.Path) {
+			return false
+		}
+	}
+	return it.Folder != "." && (it.Stage == "" || strings.HasPrefix(it.Stage, ".conveyarr-"))
+}
+
+func stamp(st os.FileInfo) string {
+	return fmt.Sprintf("%s:%d:%d", fileID(st), st.Size(), st.ModTime().UnixNano())
+}
+
+// Do not follow a link substituted for a file or one of its directories.
+func localStat(dir, rel string) (os.FileInfo, error) {
+	name := filepath.Join(dir, rel)
+	for p := filepath.Dir(name); ; p = filepath.Dir(p) {
+		st, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsDir() {
+			return nil, fmt.Errorf("dossier remplacé : %s", p)
+		}
+		if p == dir || filepath.Dir(p) == p {
+			break
+		}
+	}
+	return os.Lstat(name)
+}
+
+func matches(dir string, f *File, id string) bool {
+	st, err := localStat(dir, f.Path)
+	return err == nil && st.Mode().IsRegular() && st.Size() == f.Size && (id == "" || id == stamp(st))
+}
+
+func (it *Item) published() bool {
+	if it.Folder == "" {
+		return false
+	}
+	dir := filepath.Join(it.SavePath, it.Folder)
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || (it.FolderID != "" && fileID(st) != it.FolderID) {
+		return false
+	}
+	// A reservation alone never proves that a rename succeeded.
+	if it.Phase != Done && it.FolderID == "" {
+		return false
+	}
+	found := false
+	for _, f := range it.Files {
+		if !f.Skip {
+			if !f.Done || !matches(dir, f, f.FinalID) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func (e *Engine) restoreFiles(it *Item) {
+	if it.Folder != "" || it.Phase == Done {
+		if it.SaveDir == "" { // absolute paths from previous versions
+			it.SaveDir = "."
+			if it.SavePath != "" && (filepath.Dir(it.SavePath) == e.root || (it.SavePath != e.root && it.Category != "")) {
+				it.SaveDir = filepath.Base(it.SavePath)
+			}
+		}
+		it.SavePath = filepath.Join(e.root, it.SaveDir)
+		if it.Phase == Done && it.Imported {
+			return
+		}
+		if it.published() {
+			if it.Phase != Done {
+				it.Phase, it.DoneAt = Done, time.Now()
+			}
+			it.Stage = ""
+			return
+		}
+		if it.Phase == Done {
+			it.setFailed(FailLocal, "fichiers absents ou modifiés, vérifie le dossier de téléchargement avant de relancer")
+			it.DoneAt = time.Time{}
+		}
+		if err := it.cleanStage(); err != nil {
+			slog.Warn("copie interrompue conservée", "err", err)
+		}
+		it.Folder, it.SavePath, it.SaveDir, it.FolderID = "", "", "", ""
+	}
+	for _, f := range it.Files {
+		if f.Done && !matches(e.incompletePath(it.Hash), f, f.SourceID) {
+			f.Done, f.Completed = false, 0
+		} else if !f.Done {
+			if _, err := os.Lstat(e.partPath(it, f)); err != nil {
+				f.Completed = 0
+			}
+		}
+	}
+}
+
+// Remove only known files, then empty directories on their path.
+func removeFile(dir, rel, id string) error {
+	name := filepath.Join(dir, rel)
+	st, err := localStat(dir, rel)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || fileID(st) == "" || (id != stamp(st) && id != fileID(st)) {
+		slog.Warn("fichier non identifié ou modifié conservé", "fichier", name)
+		return nil
+	}
+	if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for p := filepath.Dir(name); p != dir; p = filepath.Dir(p) {
+		if err := os.Remove(p); err != nil {
+			break
+		}
+	}
+	return nil
+}
+
+func removeEmpty(dir string) error {
+	st, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("dossier remplacé : %s", dir)
+	}
+	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+		if !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+			return err
+		}
+		slog.Warn("dossier non vide conservé", "dossier", dir)
+	}
+	return nil
+}
+
+func (it *Item) cleanStage() error {
+	if it.Stage == "" {
+		return nil
+	}
+	dir := filepath.Join(it.SavePath, it.Stage)
+	st, err := os.Lstat(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		if !st.IsDir() || it.FolderID == "" || fileID(st) != it.FolderID {
+			slog.Warn("dossier temporaire non identifié conservé", "dossier", dir)
+		} else {
+			for _, f := range it.Files {
+				if err := removeFile(dir, f.Path, f.FinalID); err != nil {
+					return err
+				}
+			}
+			if err := removeEmpty(dir); err != nil {
+				return err
+			}
+		}
+	}
+	it.Stage = ""
+	return nil
+}
+
+// Only publish paths created for this plan, even if the directory changed
+// while a copy was in progress.
+func (it *Item) checkStage(dir string) error {
+	expected := make(map[string]bool)
+	for _, f := range it.Files {
+		if f.Skip {
+			continue
+		}
+		if !matches(dir, f, f.FinalID) {
+			return fmt.Errorf("copie incomplète : %s", f.Path)
+		}
+		for p := filepath.Join(dir, f.Path); p != dir; p = filepath.Dir(p) {
+			expected[p] = true
+		}
+	}
+	if len(expected) == 0 {
+		return errors.New("aucun fichier terminé")
+	}
+	return filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p != dir && !expected[p] {
+			return fmt.Errorf("fichier inattendu : %s", p)
+		}
+		return nil
+	})
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// Build the exact inventory on the destination volume. Keep the sources until
+// the rename and its database entry have both succeeded.
+func stageFile(src, dst string, f *File) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
 		return err
 	}
-	if os.Rename(src, dst) == nil {
+	err := os.Link(src, dst)
+	if err == nil {
+		f.FinalID = f.SourceID
 		return nil
 	}
-	tmp := dst + ".partial"
-	if err := os.RemoveAll(tmp); err != nil {
+	if !errors.Is(err, syscall.EXDEV) && !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EPERM) {
 		return err
 	}
-	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		to := filepath.Join(tmp, rel)
-		if d.IsDir() {
-			return os.MkdirAll(to, 0o777)
-		}
-		return copyFile(p, to)
-	})
-	if err == nil {
-		err = os.Rename(tmp, dst)
-	}
+	// Reserve the inode before copying so an interrupted copy can be removed.
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		os.RemoveAll(tmp)
 		return err
 	}
-	return os.RemoveAll(src)
+	st, err := out.Stat()
+	if err != nil {
+		out.Close()
+		return err
+	}
+	f.FinalID = fileID(st)
+	return out.Close()
 }
 
-func copyFile(src, dst string) error {
+func copyFile(src, dst string, f *File) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	from, err := in.Stat()
+	if err != nil || stamp(from) != f.SourceID {
+		return fmt.Errorf("source modifiée : %s", src)
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, out.Close()) }()
+	if st, err := out.Stat(); err != nil || fileID(st) != f.FinalID || st.Size() != 0 {
+		return fmt.Errorf("copie modifiée : %s", dst)
+	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Chmod(from.Mode().Perm()); err != nil {
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	st, err := out.Stat()
+	if err != nil {
+		return err
+	}
+	f.FinalID = stamp(st)
+	return nil
 }

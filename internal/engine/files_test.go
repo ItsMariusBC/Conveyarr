@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/store"
 )
 
 func TestCleanName(t *testing.T) {
@@ -52,4 +55,229 @@ func TestPlanFiles(t *testing.T) {
 	check("traversal", plan(debridlink.File{Path: "../../etc/cron.d/x.mkv", Size: big}), map[string]bool{"_/etc/cron.d/x.mkv": true})
 	check("same name twice", plan(debridlink.File{Path: "A.mkv", Size: big}, debridlink.File{Path: "a.mkv", Size: big}),
 		map[string]bool{"A.mkv": true, "a_.mkv": true})
+}
+
+func fileEngine(t *testing.T) *Engine {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	cfg := &Config{db: db, s: Settings{DebridKey: "test"}}
+	e, err := New(db, cfg, nil, nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ctx = t.Context()
+	return e
+}
+
+func writeFile(t *testing.T, name, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(data), 0o640); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkFile(t *testing.T, name, want string) {
+	t.Helper()
+	if data, err := os.ReadFile(name); err != nil || string(data) != want {
+		t.Errorf("%s: got %q, %v, want %q", name, data, err, want)
+	}
+}
+
+func readyItem(t *testing.T, e *Engine) *Item {
+	t.Helper()
+	f := &File{Path: "Subs/movie.srt", Size: 4, Percent: 100}
+	it := &Item{Hash: strings.Repeat("a", 40), Name: "Film.mkv", Phase: Local, Files: []*File{f}, busy: true}
+	e.items[it.Hash] = it
+	writeFile(t, e.partPath(it, f), "data")
+	e.fileComplete(it, f)
+	return it
+}
+
+func TestPublishInventory(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	extra := filepath.Join(e.incompletePath(it.Hash), "extra")
+	writeFile(t, extra, "mine")
+	writeFile(t, filepath.Join(e.root, "Film.partial", "other"), "mine")
+	e.finalize(it)
+	if it.Phase != Done {
+		t.Fatal(it.Error)
+	}
+	checkFile(t, filepath.Join(e.root, "Film", it.Files[0].Path), "data")
+	if _, err := os.Stat(filepath.Join(e.root, "Film", "extra")); !os.IsNotExist(err) {
+		t.Error("published an unlisted file")
+	}
+	checkFile(t, extra, "mine")
+	checkFile(t, filepath.Join(e.root, "Film.partial", "other"), "mine")
+}
+
+func TestOccupiedReservation(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	it.SavePath, it.Folder = e.root, "Film"
+	e.save(it)
+	other := filepath.Join(e.root, "Film", it.Files[0].Path)
+	writeFile(t, other, "mine")
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := restart.items[it.Hash]
+	restart.finalize(got)
+	checkFile(t, other, "mine")
+	if got.Phase != Done || got.Folder == "Film" {
+		t.Fatalf("reservation reused: %+v", got)
+	}
+	checkFile(t, filepath.Join(got.SavePath, got.Folder, got.Files[0].Path), "data")
+}
+
+func TestPublishRechecksFiles(t *testing.T) {
+	for _, change := range []string{"lost", "short", "replaced", "link"} {
+		t.Run(change, func(t *testing.T) {
+			e := fileEngine(t)
+			it := readyItem(t, e)
+			name := e.partPath(it, it.Files[0])
+			if err := os.Rename(name, name+".bak"); err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "short":
+				writeFile(t, name, "x")
+			case "replaced":
+				writeFile(t, name, "mine")
+			case "link":
+				if err := os.Symlink(name+".bak", name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.finalize(it)
+			if v, _ := e.Item(it.Hash); v.Progress == 1 || v.Completed != 0 || it.Files[0].Done {
+				t.Fatalf("stale file published: %+v", v)
+			}
+			checkFile(t, name+".bak", "data")
+		})
+	}
+}
+
+func TestRestoreDownloads(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.finalize(it)
+	root := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(e.root, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, t.TempDir()} {
+		restart, err := New(e.db, e.Config, nil, nil, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, _ := restart.Item(it.Hash)
+		if dir == root {
+			if v.Phase != Done || v.SavePath != root {
+				t.Fatalf("wrong location: %+v", v)
+			}
+		} else if v.Phase != Failed || v.Progress == 1 || v.Completed != 0 {
+			t.Fatalf("lost download still complete: %+v", v)
+		}
+	}
+}
+
+func TestUnknownPartialsAreKept(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.finalize(it)
+	bad := strings.Repeat("b", 40)
+	if err := e.db.PutItem(bad, "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hash := range []string{bad, it.Hash, strings.Repeat("c", 40)} {
+		file := filepath.Join(e.incompletePath(hash), "part.aria2")
+		writeFile(t, file, "keep")
+		restart.cleanOrphans()
+		checkFile(t, file, "keep")
+	}
+}
+
+func TestReservationMustBeSaved(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	e.db.Close()
+	e.finalize(it)
+	if it.Phase != Failed {
+		t.Fatal("published despite a failed reservation")
+	}
+	checkFile(t, e.partPath(it, it.Files[0]), "data")
+}
+
+func TestCopyAndRecoverStage(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	f := it.Files[0]
+	it.SavePath, it.SaveDir, it.Folder, it.Stage = e.root, ".", "Film", ".conveyarr-test"
+	dir := filepath.Join(e.root, it.Stage)
+	dst := filepath.Join(dir, f.Path)
+	writeFile(t, dst, "")
+	stage, _ := os.Stat(dir)
+	file, _ := os.Stat(dst)
+	it.FolderID, f.FinalID = fileID(stage), fileID(file)
+	if err := e.save(it); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(e.partPath(it, f), dst, f); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, dst, "data")
+	st, err := os.Stat(dst)
+	if err != nil || st.Mode().Perm() != 0o640 || f.FinalID != stamp(st) {
+		t.Fatal("copy lost file attributes")
+	}
+	writeFile(t, filepath.Join(dir, "extra"), "mine")
+	if _, err := New(e.db, e.Config, nil, nil, e.root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatal("interrupted copy left on disk")
+	}
+	checkFile(t, e.partPath(it, f), "data")
+	checkFile(t, filepath.Join(dir, "extra"), "mine")
+}
+
+func TestPublishRejectsSymlinkParent(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	name := filepath.Dir(e.partPath(it, it.Files[0]))
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.Rename(name, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, name); err != nil {
+		t.Fatal(err)
+	}
+	e.finalize(it)
+	if it.Phase == Done {
+		t.Error("followed a directory symlink")
+	}
+	checkFile(t, filepath.Join(other, "movie.srt"), "data")
+}
+
+func TestOnlyCompleteInventoryCanBePublished(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	it.Files[0].Skip = true
+	e.finalize(it)
+	if it.Phase == Done {
+		t.Fatal("published an empty transfer")
+	}
 }

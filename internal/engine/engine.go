@@ -112,18 +112,11 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			slog.Error("transfert illisible, ignoré", "empreinte", hash, "err", err)
 			return nil
 		}
-		if it.Phase == Local || it.Phase == Remote || it.Phase == Failed {
-			for _, f := range it.Files {
-				st, err := os.Stat(e.partPath(it, f))
-				// Once the folder has its final name, the move may be over.
-				if f.Done && it.Folder == "" && (err != nil || st.Size() != f.Size) {
-					f.Done = false
-				}
-				if !f.Done && err != nil {
-					f.Completed = 0
-				}
-			}
+		if h, err := torrent.NormalizeHash(hash); err != nil || h != hash || it.Hash != hash || !it.validPaths() {
+			slog.Error("transfert invalide, ignoré", "empreinte", hash)
+			return nil
 		}
+		e.restoreFiles(it)
 		e.items[hash] = it
 		return nil
 	})
@@ -216,24 +209,28 @@ func (e *Engine) Wait() {
 	e.Aria.Wait()
 }
 
-// cleanOrphans deletes partial downloads that belong to no item.
+// A restored database may be older than the downloads.
 func (e *Engine) cleanOrphans() {
-	dirs, _ := os.ReadDir(filepath.Join(e.root, incompleteDir))
+	dirs, err := os.ReadDir(filepath.Join(e.root, incompleteDir))
+	if err != nil && !os.IsNotExist(err) {
+		slog.Warn("lecture des téléchargements en cours impossible", "err", err)
+	}
 	for _, d := range dirs {
-		_, err := torrent.NormalizeHash(d.Name())
-		if it := e.items[d.Name()]; err == nil && (it == nil || it.Phase == Done) {
-			os.RemoveAll(e.incompletePath(d.Name()))
+		if it := e.items[d.Name()]; it == nil || it.Phase == Done {
+			slog.Warn("dossier sans transfert actif conservé", "dossier", e.incompletePath(d.Name()))
 		}
 	}
 }
 
-func (e *Engine) save(it *Item) {
+func (e *Engine) save(it *Item) error {
 	if e.items[it.Hash] != it {
-		return
+		return ErrNotFound
 	}
-	if err := e.db.PutItem(it.Hash, it); err != nil {
+	err := e.db.PutItem(it.Hash, it)
+	if err != nil {
 		slog.Error("sauvegarde impossible", "nom", it.Name, "err", err)
 	}
+	return err
 }
 
 // AddRequest describes a torrent to add. Set Magnet or File.

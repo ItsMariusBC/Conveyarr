@@ -2,6 +2,7 @@ package engine
 
 import (
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -43,6 +44,9 @@ type File struct {
 	// only fills the gap after a restart.
 	Completed int64 `json:"completed,omitempty"`
 
+	SourceID string `json:"sourceId,omitempty"`
+	FinalID  string `json:"finalId,omitempty"`
+
 	url     string
 	gid     string
 	speed   int64
@@ -78,13 +82,17 @@ type Item struct {
 	Files     []*File `json:"files,omitempty"`
 	SavePath  string  `json:"savePath,omitempty"` // set once moved to its final place
 	Folder    string  `json:"folder,omitempty"`
+	SaveDir   string  `json:"saveDir,omitempty"` // relative to the download root
+	Stage     string  `json:"stage,omitempty"`
+	FolderID  string  `json:"folderId,omitempty"`
 
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
 	Reported  bool   `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
 	Imported  bool   `json:"imported,omitempty"`
 
-	notice       string // why it waits
+	diskMu       sync.Mutex // publication and removal of this item
+	notice       string     // why it waits
 	remoteStatus int
 	remoteSpeed  int64
 	peers        int

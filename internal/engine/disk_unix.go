@@ -2,7 +2,16 @@
 
 package engine
 
-import "syscall"
+import (
+	"fmt"
+	"os"
+	"syscall"
+)
+
+func fileID(st os.FileInfo) string {
+	s := st.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%x:%x", s.Dev, s.Ino)
+}
 
 // diskSpace returns the free and total bytes of the file system of dir.
 func diskSpace(dir string) (free, total int64) {
