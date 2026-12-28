@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ type Client struct {
 	http   *http.Client
 	ready  atomic.Bool
 	alloc  string
-	done   chan struct{} // closed once our own process has ended
+	done   chan struct{} // closed once the process and its watcher have ended
 }
 
 func newHTTP() *http.Client {
@@ -49,8 +50,10 @@ func newHTTP() *http.Client {
 
 // Remote uses an aria2 that is already running, and watches it until ctx ends.
 func Remote(ctx context.Context, url, secret, downloadDir string) *Client {
-	c := &Client{url: url, secret: secret, http: newHTTP(), alloc: Allocation(downloadDir)}
+	c := &Client{url: url, secret: secret, http: newHTTP(), alloc: Allocation(downloadDir), done: make(chan struct{})}
 	go func() {
+		defer close(c.done)
+		defer c.ready.Store(false)
 		first := true
 		for ctx.Err() == nil {
 			_, err := c.Version(ctx)
@@ -94,15 +97,27 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 	// The secret goes through a private file, not the command line, which any
 	// local user can read.
 	conf := filepath.Join(configDir, "aria2.conf")
-	stopPrevious(ctx, conf)
-
 	go func() {
 		defer close(c.done)
-		wait := time.Second
+		var wait time.Duration
+		stopped := false
 		for ctx.Err() == nil {
-			if err := os.WriteFile(conf, []byte(c.config(port, downloadDir, tuning())), 0o600); err != nil {
-				slog.Error("écriture de aria2.conf impossible", "err", err)
+			select {
+			case <-ctx.Done():
 				return
+			case <-time.After(wait):
+			}
+			wait = min(max(wait*2, time.Second), 30*time.Second)
+			if !stopped {
+				if err := stopPrevious(ctx, conf); err != nil {
+					slog.Error("arrêt de l’ancien aria2 à vérifier", "err", err)
+					continue
+				}
+				stopped = true
+			}
+			if err := writeConfig(conf, c.config(port, downloadDir, tuning())); err != nil {
+				slog.Error("écriture de aria2.conf impossible", "err", err)
+				continue
 			}
 			cmd := exec.CommandContext(ctx, path, "--conf-path="+conf, "--stop-with-process="+strconv.Itoa(os.Getpid()))
 			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
@@ -113,8 +128,12 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 			if err := cmd.Start(); err != nil {
 				slog.Error("démarrage d'aria2 impossible", "err", err)
 			} else {
-				go c.waitReady(ctx)
+				run, cancel := context.WithCancel(ctx)
+				var watcher sync.WaitGroup
+				watcher.Go(func() { c.waitReady(run) })
 				err = cmd.Wait()
+				cancel()
+				watcher.Wait()
 				c.ready.Store(false)
 				if ctx.Err() != nil {
 					return
@@ -124,23 +143,31 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 			if time.Since(start) > time.Minute {
 				wait = time.Second
 			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(wait):
-			}
-			wait = min(wait*2, 30*time.Second)
 		}
 	}()
 	return c, nil
 }
 
+func writeConfig(conf, content string) error {
+	f, err := os.CreateTemp(filepath.Dir(conf), ".aria2-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(content)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), conf)
+}
+
 // stopPrevious stops the aria2 of a Conveyarr that was killed. aria2 takes a
 // few seconds to notice it by itself, and two processes must not write to the
 // same files.
-func stopPrevious(ctx context.Context, conf string) {
+func stopPrevious(ctx context.Context, conf string) error {
 	raw, err := os.ReadFile(conf)
 	if err != nil {
-		return
+		return nil // first start, or a file left by another user
 	}
 	old := &Client{http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}}
 	for line := range strings.Lines(string(raw)) {
@@ -152,15 +179,25 @@ func stopPrevious(ctx context.Context, conf string) {
 			old.secret = v
 		}
 	}
-	if old.url == "" || old.secret == "" || old.call(ctx, nil, "aria2.forceShutdown") != nil {
-		return
+	if old.url == "" || old.secret == "" {
+		return nil
+	}
+	if err := old.call(ctx, nil, "aria2.forceShutdown"); Rejected(err) {
+		return err
+	} else if err != nil {
+		return nil // it is gone, and another program may have its port
 	}
 	for range 50 {
 		if _, err := old.Version(ctx); err != nil {
-			return
+			return ctx.Err()
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
+	return errors.New("aria2 répond encore après la demande d’arrêt")
 }
 
 // tail keeps the end of aria2's output, to explain an unexpected stop. aria2
@@ -214,7 +251,7 @@ func (c *Client) config(port int, dir string, t Tuning) string {
 }
 
 func (c *Client) waitReady(ctx context.Context) {
-	for range 100 {
+	for ctx.Err() == nil {
 		if _, err := c.Version(ctx); err == nil {
 			c.ready.Store(true)
 			return
@@ -255,10 +292,10 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return "aria2 : " + e.Message }
 
-// IsNotFound reports whether err says that aria2 does not know a GID.
-func IsNotFound(err error) bool {
+// Rejected distinguishes a refused request from a lost reply.
+func Rejected(err error) bool {
 	var e *rpcError
-	return errors.As(err, &e) && strings.Contains(e.Message, "not found")
+	return errors.As(err, &e) && e.Code == 1 && e.Message != "Unauthorized"
 }
 
 func (c *Client) call(ctx context.Context, out any, method string, params ...any) error {
@@ -304,6 +341,18 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	return v.Version, err
 }
 
+// Session identifies a restart even if both probes succeeded.
+func (c *Client) Session(ctx context.Context) (string, error) {
+	var info struct{ SessionID string }
+	if err := c.call(ctx, &info, "aria2.getSessionInfo"); err != nil {
+		return "", err
+	}
+	if info.SessionID == "" {
+		return "", errors.New("identifiant de session aria2 absent")
+	}
+	return info.SessionID, nil
+}
+
 // ApplyTuning changes the global limits of a running aria2.
 func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
 	return c.call(ctx, nil, "aria2.changeGlobalOption", map[string]string{
@@ -312,17 +361,18 @@ func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
 	})
 }
 
-// Add queues url as dir/out and returns its GID. An unfinished file with its
-// .aria2 control file resumes.
-func (c *Client) Add(ctx context.Context, url, dir, out string, t Tuning) (string, error) {
+// Add uses a caller-supplied GID so a lost response can be reconciled.
+func (c *Client) Add(ctx context.Context, gid, url, dir, out string, t Tuning) error {
 	opt := map[string]string{
+		"gid":                       gid,
+		"pause":                     "true", // the user may pause the item during addUri
 		"dir":                       dir,
 		"out":                       out,
 		"split":                     strconv.Itoa(t.Connections),
 		"max-connection-per-server": strconv.Itoa(t.Connections),
 		"min-split-size":            strconv.Itoa(t.MinSplitMB) + "M",
 		"file-allocation":           c.alloc,
-		"continue":                  "true",
+		"continue":                  "false", // only resume from the control file
 		"allow-overwrite":           "true",
 		"auto-file-renaming":        "false",
 		"always-resume":             "false",
@@ -332,9 +382,14 @@ func (c *Client) Add(ctx context.Context, url, dir, out string, t Tuning) (strin
 		"timeout":                   "30",
 		"user-agent":                "Conveyarr",
 	}
-	var gid string
-	err := c.call(ctx, &gid, "aria2.addUri", []string{url}, opt)
-	return gid, err
+	var got string
+	if err := c.call(ctx, &got, "aria2.addUri", []string{url}, opt); err != nil {
+		return err
+	}
+	if got != gid {
+		return errors.New("identifiant aria2 inattendu")
+	}
+	return nil
 }
 
 // Status is the state of one download.
@@ -354,7 +409,7 @@ func (c *Client) Statuses(ctx context.Context, gids []string) (map[string]Status
 	if len(gids) == 0 {
 		return nil, nil
 	}
-	keys := []string{"status", "totalLength", "completedLength", "downloadSpeed", "connections", "errorCode", "errorMessage"}
+	keys := []string{"gid", "status", "totalLength", "completedLength", "downloadSpeed", "connections", "errorCode", "errorMessage"}
 	calls := make([]any, len(gids))
 	for i, g := range gids {
 		calls[i] = map[string]any{"methodName": "aria2.tellStatus", "params": []any{"token:" + c.secret, g, keys}}
@@ -363,24 +418,41 @@ func (c *Client) Statuses(ctx context.Context, gids []string) (map[string]Status
 	if err := c.call(ctx, &raw, "system.multicall", calls); err != nil {
 		return nil, err
 	}
-	if len(raw) != len(gids) {
-		return nil, errors.New("réponse aria2 incomplète")
-	}
 	out := make(map[string]Status, len(gids))
 	for i, r := range raw {
 		var ok []struct {
-			Status, TotalLength, CompletedLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage string
+			GID, Status, TotalLength, CompletedLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage string
 		}
 		if err := json.Unmarshal(r, &ok); err != nil || len(ok) != 1 {
-			out[gids[i]] = Status{Missing: true}
+			var fault rpcError
+			if len(raw) == len(gids) && json.Unmarshal(r, &fault) == nil && strings.Contains(fault.Message, gids[i]) {
+				out[gids[i]] = Status{Missing: true}
+			}
 			continue
 		}
 		s := ok[0]
+		gid := s.GID
+		if len(raw) == len(gids) {
+			if gid != "" && gid != gids[i] {
+				continue
+			}
+			gid = gids[i]
+		} else if !slices.Contains(gids, gid) {
+			continue
+		}
+		switch s.Status {
+		case "active", "waiting", "paused", "error", "complete", "removed":
+		default:
+			continue
+		}
 		n := func(v string) int64 { x, _ := strconv.ParseInt(v, 10, 64); return x }
-		out[gids[i]] = Status{
+		out[gid] = Status{
 			State: s.Status, Total: n(s.TotalLength), Completed: n(s.CompletedLength), Speed: n(s.DownloadSpeed),
 			Conns: int(n(s.Connections)), ErrorCode: s.ErrorCode, ErrorText: s.ErrorMessage,
 		}
+	}
+	if len(out) != len(gids) || len(raw) != len(gids) {
+		return out, errors.New("réponse aria2 incomplète ou invalide")
 	}
 	return out, nil
 }
@@ -396,17 +468,31 @@ func (c *Client) Resume(ctx context.Context, gid string) error {
 }
 
 // Remove stops a download and waits until aria2 no longer writes to its file.
-func (c *Client) Remove(ctx context.Context, gid string) {
-	if c.call(ctx, nil, "aria2.forceRemove", gid) == nil {
-		for range 30 {
-			st, err := c.Statuses(ctx, []string{gid})
-			if err != nil || (st[gid].State != "active" && st[gid].State != "waiting" && st[gid].State != "paused") {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
+func (c *Client) Remove(ctx context.Context, gid string) error {
+	refused := c.call(ctx, nil, "aria2.forceRemove", gid)
+	for range 30 {
+		st, err := c.Statuses(ctx, []string{gid})
+		if err != nil {
+			return err
+		}
+		s := st[gid]
+		if s.Missing {
+			return nil
+		}
+		if s.State == "removed" || s.State == "complete" || s.State == "error" {
+			c.Forget(ctx, gid)
+			return nil
+		}
+		if refused != nil {
+			return refused
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	c.Forget(ctx, gid)
+	return errors.New("aria2 n’a pas confirmé l’arrêt du téléchargement")
 }
 
 // Forget drops the result of a finished download from aria2's memory.
@@ -416,18 +502,44 @@ func (c *Client) Forget(ctx context.Context, gid string) {
 
 // PurgeUnder removes every download that writes below dir. An aria2 that
 // outlived Conveyarr may still hold downloads from the previous run.
-func (c *Client) PurgeUnder(ctx context.Context, dir string) {
+func (c *Client) PurgeUnder(ctx context.Context, dir string) error {
 	type entry struct {
 		GID string `json:"gid"`
 		Dir string `json:"dir"`
 	}
-	var active, waiting []entry
 	keys := []string{"gid", "dir"}
-	_ = c.call(ctx, &active, "aria2.tellActive", keys)
-	_ = c.call(ctx, &waiting, "aria2.tellWaiting", 0, 10000, keys)
-	for _, e := range append(active, waiting...) {
-		if e.Dir == dir || strings.HasPrefix(e.Dir, dir+string(filepath.Separator)) {
-			c.Remove(ctx, e.GID)
+	// Count from the tail: aria2 may start jobs at the head between pages.
+	const page = 1000
+	var jobs []entry
+	for offset := -1; ; offset -= page {
+		var waiting []entry
+		if err := c.call(ctx, &waiting, "aria2.tellWaiting", offset, page, keys); err != nil {
+			return err
+		}
+		if waiting == nil {
+			return errors.New("file d’attente aria2 illisible")
+		}
+		jobs = append(jobs, waiting...)
+		if len(waiting) < page {
+			break
 		}
 	}
+	var active []entry
+	if err := c.call(ctx, &active, "aria2.tellActive", keys); err != nil {
+		return err
+	}
+	if active == nil {
+		return errors.New("liste des téléchargements aria2 illisible")
+	}
+	for _, e := range append(jobs, active...) {
+		if e.GID == "" || e.Dir == "" {
+			return errors.New("téléchargement aria2 sans identifiant ou dossier")
+		}
+		if e.Dir == dir || strings.HasPrefix(e.Dir, dir+string(filepath.Separator)) {
+			if err := c.Remove(ctx, e.GID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

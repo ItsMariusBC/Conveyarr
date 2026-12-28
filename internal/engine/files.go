@@ -139,8 +139,8 @@ func planFiles(remote []debridlink.File, ignoreExt []string, skipSamples bool) [
 		rel := path.Join(p...)
 		for n := 1; ; n++ {
 			key := strings.ToLower(rel)
-			if !used[key] && !used[key+".aria2"] {
-				used[key], used[key+".aria2"] = true, true
+			if !used[key] && !used[key+".aria2"] && !used[key+".aria2__temp"] {
+				used[key], used[key+".aria2"], used[key+".aria2__temp"] = true, true, true
 				break
 			}
 			suffix := "_"
@@ -280,6 +280,13 @@ func prepareFile(dir, rel string, ours bool) error {
 		return err
 	}
 	st, err := localStat(dir, rel)
+	tmp, tmpErr := root.Lstat(rel + ".aria2__temp")
+	if tmpErr != nil && !os.IsNotExist(tmpErr) {
+		return tmpErr
+	}
+	if tmp != nil && (!ours || !tmp.Mode().IsRegular()) {
+		return fmt.Errorf("fichier temporaire conservé : %s.aria2__temp", rel)
+	}
 	control, controlErr := root.Lstat(rel + ".aria2")
 	if controlErr != nil && !os.IsNotExist(controlErr) {
 		return controlErr
@@ -359,16 +366,23 @@ func (e *Engine) filesLost(it *Item) {
 func (e *Engine) checkPartial(it *Item) {
 	dir := e.partDir(it)
 	for _, f := range it.Files {
+		// An old aria2 result cannot vouch for a restored file.
+		it.stopFile(f)
 		st, err := localStat(dir, f.Path)
 		switch {
 		case f.Done && matches(dir, f, ""):
 			f.SourceID = ownStamp(dir, f)
 		case f.Done || err != nil:
 			f.Done, f.Completed = false, 0
-		case f.SourceID != partial && st.Mode().IsRegular():
+		case st.Mode().IsRegular():
 			// Older versions, or a crash, did not record who created the file.
 			if control, err := localStat(dir, f.Path+".aria2"); err == nil && control.Mode().IsRegular() {
 				f.SourceID = partial
+				if st.Size() < f.Completed {
+					f.Completed = 0
+				}
+			} else if f.SourceID == partial {
+				f.Completed = 0
 			}
 		}
 	}

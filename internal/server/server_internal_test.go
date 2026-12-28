@@ -282,3 +282,20 @@ func TestAppURL(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalProgress(t *testing.T) {
+	v := engine.View{Phase: engine.Local, Progress: .625, RemotePercent: 100, RemoteSpeed: 123, Size: 100, Completed: 25, Peers: 4, ETA: 30}
+	data := qbitTorrent(v)
+	if data["progress"] != .25 || data["completed"] != int64(25) || data["downloaded"] != int64(25) || data["amount_left"] != int64(75) {
+		t.Errorf("inconsistent byte counts: %v", data)
+	}
+	if data["dlspeed"] != int64(0) || data["eta"] != int64(noETA) || data["num_seeds"] == v.Peers || data["downloaded_session"] != nil {
+		t.Errorf("unexpected statistics: %v", data)
+	}
+	if !matchFilter("active", "metaDL") || matchFilter("inactive", "metaDL") {
+		t.Error("metadata download is not active")
+	}
+	if compareAny(false, true) >= 0 || compareAny(true, false) <= 0 {
+		t.Error("wrong boolean order")
+	}
+}

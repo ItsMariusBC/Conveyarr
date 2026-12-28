@@ -48,13 +48,18 @@ type File struct {
 	// file may be someone else's.
 	SourceID string `json:"sourceId,omitempty"` // in the incomplete folder
 	FinalID  string `json:"finalId,omitempty"`  // in the final one
+	GID      string `json:"gid,omitempty"`
 
-	url     string
-	gid     string
-	speed   int64
-	conns   int
-	retries int
-	next    time.Time
+	received    string // stamp pending a fresh size from Debrid-Link
+	sizeRetried bool
+	ariaState   string
+	pauseTries  int
+	url         string
+	empty       bool // confirmed by the total size of the torrent
+	speed       int64
+	conns       int
+	retries     int
+	next        time.Time
 }
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
@@ -62,8 +67,10 @@ func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
 // Item is a torrent handled by Conveyarr.
 type Item struct {
 	Hash     string    `json:"hash"`
+	HashV2   string    `json:"hashV2,omitempty"`
 	Name     string    `json:"name"`
 	Category string    `json:"category"`
+	Manual   bool      `json:"manual,omitempty"` // added outside the qBittorrent API
 	Tags     []string  `json:"tags,omitempty"`
 	Magnet   string    `json:"magnet,omitempty"`
 	Private  bool      `json:"private,omitempty"`
@@ -92,7 +99,9 @@ type Item struct {
 	FolderID  string  `json:"folderId,omitempty"`
 	PartDir   string  `json:"partDir,omitempty"`
 	PartID    string  `json:"partId,omitempty"`
-	Removing  *bool   `json:"removing,omitempty"` // pending deletion, value is deleteFiles
+
+	Stopping []string `json:"stopping,omitempty"` // wait for aria2 before reusing paths
+	Removing *bool    `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
@@ -112,6 +121,8 @@ type Item struct {
 	attempts     int       // failed submissions
 	noURLSince   time.Time // finished on Debrid-Link, but without a link
 	nextTry      time.Time
+	adding       chan struct{} // closed when the first Add has its answer
+	addErr       error
 	busy         bool // a goroutine is submitting or finalizing it
 	arrState     string
 	arrReasons   []string
@@ -127,7 +138,17 @@ func (it *Item) attemptStart() time.Time {
 	return it.AddedAt
 }
 
+func (it *Item) stopFile(f *File) {
+	if f.GID != "" {
+		it.Stopping = append(it.Stopping, f.GID)
+		f.GID, f.speed, f.conns = "", 0, 0
+	}
+}
+
 func (it *Item) setFailed(kind, msg string) {
+	for _, f := range it.Files {
+		it.stopFile(f)
+	}
 	it.Phase, it.ErrorKind, it.Error = Failed, kind, msg
 	it.notice, it.attempts, it.Reported = "", 0, false
 }
@@ -162,7 +183,7 @@ func (it *Item) remoteReady() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.Size > 0 {
+		if f.ready() && f.url == "" && f.GID == "" && !f.empty {
 			return true
 		}
 	}
@@ -172,6 +193,7 @@ func (it *Item) needsURL() bool {
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
 	Hash          string     `json:"hash"`
+	HashV2        string     `json:"-"`
 	Name          string     `json:"name"`
 	Category      string     `json:"category"`
 	Tags          []string   `json:"tags"`
@@ -218,7 +240,7 @@ type FileView struct {
 func (e *Engine) view(it *Item) View {
 	total, have := it.size()
 	v := View{
-		Hash: it.Hash, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
+		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
@@ -235,7 +257,16 @@ func (e *Engine) view(it *Item) View {
 	if !it.DoneAt.IsZero() {
 		v.DoneAt = it.DoneAt.Unix()
 	}
+	if it.Paused {
+		v.RemoteSpeed, v.Peers = 0, 0
+	}
 	for _, f := range it.Files {
+		if f.GID != "" && f.pauseTries > 1 { // the first try gets a second to work
+			v.Paused, v.Notice = !it.Paused, "aria2 n’a pas encore confirmé la reprise"
+			if it.Paused {
+				v.Notice = "aria2 n’a pas encore confirmé la pause"
+			}
+		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {
 			fv.Completed = f.Size
@@ -268,7 +299,7 @@ func (e *Engine) view(it *Item) View {
 		v.ETA = 0
 	case v.Speed > 0:
 		v.ETA = int64(left / float64(v.Speed))
-	case it.Phase == Remote && it.remoteSpeed > 0:
+	case it.Phase == Remote && v.RemoteSpeed > 0:
 		v.ETA = int64(float64(it.TotalSize) * (1 - it.RemotePercent/100) / float64(it.remoteSpeed))
 	}
 	v.Stalled = it.Phase == Remote && !it.advancedAt.IsZero() && time.Since(it.advancedAt) > 2*time.Minute
