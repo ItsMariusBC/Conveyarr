@@ -1,0 +1,263 @@
+import { Delete02Icon, Film01Icon, PencilEdit02Icon, PlusSignIcon, Search01Icon, Tv01Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useState } from 'react'
+import { api, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
+import { StatusBadge, type Status } from '../Belt'
+import { KeyField } from '../KeyField'
+import { Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
+import { Group, TextSetting } from './SettingsParts'
+
+const kinds: Record<AppKind, { name: string; port: number; icon: typeof Film01Icon }> = {
+  radarr: { name: 'Radarr', port: 7878, icon: Film01Icon },
+  sonarr: { name: 'Sonarr', port: 8989, icon: Tv01Icon },
+  prowlarr: { name: 'Prowlarr', port: 9696, icon: Search01Icon },
+}
+
+function checkAddress(address: string) {
+  if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
+}
+
+/** A container name only works between containers, localhost only without them. */
+function guessPublicURL({ publicURL, arrs }: Settings) {
+  if (publicURL) return publicURL
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+  const containers = arrs.some((a) => /^https?:\/\/(?!localhost\b)[^.:/[]+([:/]|$)/i.test(a.url))
+  return local && containers ? 'http://conveyarr:8585' : new URL('.', location.href).href.replace(/\/$/, '')
+}
+
+export function Apps({ settings, reload, hidden }: { settings: Settings; reload: () => Promise<void>; hidden: boolean }) {
+  const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
+  const [removing, setRemoving] = useState<AppConfig>()
+  const [revision, setRevision] = useState<Record<string, number>>({})
+  const [typedURL, setTypedURL] = useState<string>()
+  // A dialog in a hidden section would block the page without being visible.
+  useEffect(() => {
+    if (!hidden) return
+    setEditing(undefined)
+    setRemoving(undefined)
+  }, [hidden])
+  const publicURL = typedURL ?? guessPublicURL(settings)
+  const pending = publicURL !== guessPublicURL(settings)
+  const connected = async (id: string) => {
+    await reload()
+    setTypedURL((value) => value === publicURL ? undefined : value)
+    if (publicURL !== settings.publicURL) {
+      // The shared address changed. Recheck the other clients too.
+      setRevision((r) => {
+        const next = { ...r }
+        for (const a of settings.arrs) if (a.id !== id) next[a.id] = (r[a.id] ?? 0) + 1
+        return next
+      })
+    }
+  }
+  const saved = async () => {
+    const id = editing?.id
+    // A changed API key isn't included in the settings response.
+    if (id) setRevision((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }))
+    await reload()
+  }
+  return (
+    <>
+      <Group>
+        {settings.arrs.map((a) => (
+          <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
+        ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="mr-auto text-sm text-muted @max-xl:w-full">{settings.arrs.length ? 'Ajouter une application' : 'Commence par ajouter Radarr ou Sonarr.'}</p>
+          {(Object.keys(kinds) as AppKind[]).map((k) => (
+            <Button key={k} aria-label={`Ajouter ${kinds[k].name}`} onClick={() => setEditing({ kind: k })} className="px-3 md:btn-sm">
+              <Icon icon={PlusSignIcon} size={16} />
+              {kinds[k].name}
+            </Button>
+          ))}
+        </div>
+      </Group>
+      <Group title="Adresse de Conveyarr">
+        <TextSetting
+          label="Vue par tes applications"
+          hint="Sur un même réseau Docker, par exemple http://conveyarr:8585."
+          type="url"
+          value={publicURL}
+          onChange={(e) => setTypedURL(e.target.value)}
+        />
+        {pending && <p role="status" className="text-sm text-warning">Adresse non enregistrée. Reconfigure chaque application pour l’enregistrer.</p>}
+      </Group>
+      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={saved} />}
+      {removing && <RemoveDialog app={removing} onClose={() => setRemoving(undefined)} reload={reload} />}
+    </>
+  )
+}
+
+interface ConnectResult {
+  others: string[] | null
+  warning?: string
+  folder?: string
+  sharedFolder?: boolean
+  folderError?: string
+}
+
+function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
+  app: AppConfig
+  publicURL: string
+  pending: boolean
+  onEdit: () => void
+  onRemove: () => void
+  onConnected: () => Promise<void>
+}) {
+  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; configured?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const connected = status?.connected && !pending
+  const problem = statusError ?? (status?.error && message(status.error))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [result, setResult] = useState<ConnectResult>()
+  const toast = useToast()
+
+  const badge: Status = problem ? { label: status?.version ? 'À vérifier' : 'Injoignable', tone: 'bad' }
+    : !status ? { label: 'Vérification…', tone: 'idle' }
+    : connected ? { label: 'Connecté', tone: 'good' }
+    : { label: status.configured ? 'À reconfigurer' : 'À connecter', tone: 'warn' }
+
+  const connect = async () => {
+    setBusy(true)
+    setError(undefined)
+    setResult(undefined)
+    try {
+      checkAddress(publicURL)
+      setResult(await api<ConnectResult>('POST', `/arrs/${app.id}/connect`, { publicURL }))
+      toast(`Client enregistré dans ${app.name}`)
+      await Promise.all([onConnected(), refresh()])
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <Icon icon={kinds[app.kind].icon} size={20} className="text-muted @max-xl:hidden" />
+        <div className="min-w-0 flex-1 basis-64 text-sm">
+          <p role="status" className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="font-medium wrap-anywhere">{app.name}</span>
+            <StatusBadge status={badge} />
+          </p>
+          <p className="mt-0.5 text-muted wrap-anywhere">
+            {[app.url, `catégorie ${app.category}`, status?.version && `version ${status.version}`].filter(Boolean).join(' · ')}
+          </p>
+          {problem && <p className="mt-0.5 text-error wrap-anywhere">{problem}</p>}
+          {app.kind === 'prowlarr' && <p className="mt-0.5 text-pretty text-muted">Ses envois directs ne sont pas importés par Radarr ou Sonarr.</p>}
+        </div>
+        <div className="flex items-center gap-1">
+          {problem && <Button onClick={refresh} disabled={busy} className="md:btn-sm">Réessayer</Button>}
+          {(!problem || status?.version) && (
+            <Button tone={connected || problem ? 'plain' : 'strong'} busy={busy} disabled={!status} onClick={connect} className="md:btn-sm">
+              {busy ? 'Connexion…' : status?.configured ? 'Reconfigurer' : 'Connecter'}
+            </Button>
+          )}
+          <IconButton label={`Modifier ${app.name}`} icon={PencilEdit02Icon} onClick={onEdit} className="md:btn-sm" />
+          <IconButton label={`Retirer ${app.name}`} icon={Delete02Icon} onClick={onRemove} className="md:btn-sm" />
+        </div>
+      </div>
+      {error && <Note tone="bad">{error}</Note>}
+      {result?.warning && <Note>{result.warning}</Note>}
+      {result?.folderError && <Note>Impossible de vérifier le dossier. {result.folderError}</Note>}
+      {result?.sharedFolder === true && <Note tone="good">{app.name} voit le fichier de test dans {result.folder}. Les droits de déplacement restent à vérifier.</Note>}
+      {result?.sharedFolder === false && (
+        <Note tone="bad">
+          {app.name} ne voit pas le fichier de test dans {result.folder}. Vérifie que le dossier est accessible au même chemin des deux côtés.
+        </Note>
+      )}
+      {!!result?.others?.length && (
+        <Note>
+          {app.name} utilise encore {result.others.join(', ')}. Désactive ce client si tu veux que tout passe par Conveyarr.
+        </Note>
+      )}
+    </div>
+  )
+}
+
+function RemoveDialog({ app, onClose, reload }: { app: AppConfig; onClose: () => void; reload: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const remove = async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await api('DELETE', `/arrs/${app.id}`)
+      await reload()
+      onClose()
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog title={`Retirer ${app.name} ?`} onClose={onClose} busy={busy}>
+      <p className="text-sm text-pretty text-muted">
+        La catégorie « {app.category} » reste disponible, sans suivi des imports. Désactive aussi le client dans {app.name} pour arrêter ses envois.
+      </p>
+      {error && <div className="mt-4"><Note tone="bad">{error}</Note></div>}
+      <div className="modal-action">
+        <Button onClick={onClose} disabled={busy}>Annuler</Button>
+        <Button tone="danger" busy={busy} onClick={remove}>Retirer</Button>
+      </div>
+    </Dialog>
+  )
+}
+
+function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind: AppKind }; onClose: () => void; reload: () => Promise<void> }) {
+  const label = kinds[app.kind].name
+  const [name, setName] = useState(app.name ?? label)
+  const [url, setURL] = useState(app.url ?? '')
+  const [apiKey, setKey] = useState('')
+  const [category, setCategory] = useState(app.category ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const save = async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      checkAddress(url)
+      await api('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category })
+      await reload()
+      onClose()
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog title={app.id ? `Modifier ${app.name}` : `Ajouter ${label}`} onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          save()
+        }}
+      >
+        <TextField label="Adresse" required autoFocus value={url} onChange={(e) => setURL(e.target.value)} placeholder={`http://${app.kind}:${kinds[app.kind].port}`} />
+        <KeyField
+          label="Clé API"
+          required={!app.id}
+          value={apiKey}
+          onChange={setKey}
+          placeholder={app.id ? 'Laisse vide pour la garder' : 'Colle la clé ici'}
+          hint={`Dans ${label} : Settings, General, API Key.`}
+        />
+        <TextField label="Nom" required value={name} onChange={(e) => setName(e.target.value)} />
+        {app.kind !== 'prowlarr' && (
+          <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint={app.id ? "Si tu la changes, reconfigure le client. Les fichiers restent dans leur dossier." : "Sous-dossier où cette application vient chercher ses fichiers."} />
+        )}
+        {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
+        {error && <Note tone="bad">{error}</Note>}
+        <div className="modal-action">
+          <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
+          <Button type="submit" tone="strong" busy={busy}>
+            {busy ? 'Vérification…' : 'Enregistrer'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}

@@ -1,8 +1,8 @@
-import { FileUp, X } from 'lucide-react'
+import { Cancel01Icon, FileAddIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import { api, message, type AddResult, type AppKind, type State } from './api'
 import { count } from './format'
-import { Button, control, Dialog, Field, IconButton, Note, useToast } from './ui'
+import { Button, Dialog, Field, Icon, IconButton, Note, useToast } from './ui'
 
 export interface Prefill {
   links?: string
@@ -63,7 +63,7 @@ export function useDestination(state: State, kind?: AppKind) {
 
 export function CategorySelect({ options, value, onChange, id }: { options: Destination[]; value?: Destination; onChange: (v: Destination) => void; id?: string }) {
   return (
-    <select id={id} aria-label={id ? undefined : 'Destination'} value={value ? options.indexOf(value) : -1} onChange={(e) => onChange(options[Number(e.target.value)])} className={control}>
+    <select id={id} aria-label={id ? undefined : 'Destination'} value={value ? options.indexOf(value) : -1} onChange={(e) => onChange(options[Number(e.target.value)])} className="select w-full">
       {!value && <option disabled value={-1}>Destination indisponible</option>}
       {options.map((d, i) => (
         <option key={d.category} value={i}>
@@ -147,12 +147,12 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <Field label="Magnets ou liens" hint="Un par ligne. Tu peux aussi coller un magnet ou déposer un .torrent n'importe où dans Conveyarr.">
             {(id, hint) => (
-              <textarea id={id} aria-describedby={hint} rows={4} autoFocus value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=urn:btih:…" className={control + ' py-2 [overflow-wrap:anywhere]'} />
+              <textarea id={id} aria-describedby={hint} rows={4} autoFocus value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=urn:btih:…" className="textarea w-full wrap-anywhere" />
             )}
           </Field>
           <div>
-            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-md border border-field px-4 font-medium transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-move hover:bg-raised">
-              <FileUp size={18} aria-hidden="true" />
+            <label className="btn focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
+              <Icon icon={FileAddIcon} />
               Choisir des fichiers .torrent
               <input type="file" multiple accept=".torrent,application/x-bittorrent" className="sr-only" onChange={(e) => {
                 append([...(e.target.files ?? [])])
@@ -162,11 +162,9 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
             {files.length > 0 && (
               <ul className="mt-2 space-y-0.5 text-sm text-muted">
                 {files.map((f, i) => (
-                  <li key={i} className="flex items-center justify-between gap-2 [overflow-wrap:anywhere]">
+                  <li key={i} className="flex items-center justify-between gap-2 wrap-anywhere">
                     {f.name}
-                    <IconButton label={`Retirer ${f.name}`} onClick={() => { setFiles(files.filter((_, n) => n !== i)); setReport(undefined) }}>
-                      <X size={16} />
-                    </IconButton>
+                    <IconButton label={`Retirer ${f.name}`} icon={Cancel01Icon} className="btn-sm" onClick={() => { setFiles(files.filter((_, n) => n !== i)); setReport(undefined) }} />
                   </li>
                 ))}
               </ul>
@@ -184,7 +182,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
           </Note>
         )}
         {error && <Note tone="bad">{error}</Note>}
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="modal-action">
           <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
           <Button type="submit" tone="strong" busy={busy} disabled={!destination.value || (!links.trim() && !files.length)}>
             {busy ? 'Ajout…' : 'Ajouter'}

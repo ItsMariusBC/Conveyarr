@@ -1,0 +1,100 @@
+.key-field {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 1px;
+  border: 1px solid color-mix(in oklab, var(--color-base-content) 52%, var(--color-base-100));
+  border-radius: var(--radius-field);
+  background: var(--color-base-100);
+}
+.key-field:has(.key-field__input:focus-visible) {
+  outline: 2px solid var(--color-base-content);
+  outline-offset: 2px;
+}
+.key-field__key {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  color: var(--color-muted);
+  pointer-events: none;
+  transition: color 0.18s;
+}
+.key-field[data-visible='true'] .key-field__key {
+  color: var(--color-success);
+}
+.key-field__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  font: 14px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-variant-ligatures: none;
+}
+.key-field__input,
+.key-field__cells {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.key-field__input {
+  width: 100%;
+  padding: 8px 4px 8px 36px;
+  outline: none;
+}
+.key-field__input:not(:focus) {
+  color: transparent;
+}
+.key-field__cells {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 8px 4px 8px 36px;
+  pointer-events: none;
+}
+.key-field__input:focus + .key-field__cells {
+  visibility: hidden;
+}
+.key-field__cell {
+  display: grid;
+  place-items: center;
+  width: 1.04ch;
+  height: 20px;
+  white-space: pre;
+}
+.key-field__dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-muted);
+}
+.key-field__button {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: calc(var(--radius-field) - 2px);
+  color: var(--color-muted);
+  transition: background-color 0.15s, color 0.15s;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.key-field__button:hover,
+.key-field__button[aria-pressed='true'] {
+  color: var(--color-base-content);
+  background: var(--color-base-200);
+}
+.key-field__timer {
+  position: absolute;
+  inset: 0;
+  fill: none;
+  stroke: var(--color-success);
+  stroke-width: 1.5;
+}
+/* System colors would show the text of the input under the drawn characters. */
+@media (forced-colors: active) {
+  .key-field__cells {
+    display: none;
+  }
+}

@@ -65,18 +65,19 @@ export function stages(t: Transfer, app?: AppRef): Stage[] {
 
 const toneText: Record<Tone, string> = {
   idle: 'text-muted',
-  moving: 'text-move-ink',
+  moving: 'text-primary',
   waiting: 'text-muted',
-  done: 'text-done-ink',
-  bad: 'text-bad-ink',
+  done: 'text-success',
+  bad: 'text-error',
 }
 const toneFill: Record<Tone, string> = {
-  idle: 'bg-muted/40',
-  moving: 'belt-moving',
-  waiting: 'bg-muted/60',
-  done: 'bg-done',
-  bad: 'bg-bad',
+  idle: 'bg-base-content/25',
+  moving: 'bg-primary',
+  waiting: 'bg-base-content/40',
+  done: 'bg-success',
+  bad: 'bg-error',
 }
+const width = (s: Stage) => ({ width: `${Math.min(1, Math.max(0, s.fill)) * 100}%` })
 
 /** The path of a transfer: Debrid-Link, then aria2, then the application. */
 export function Belt({ transfer, app }: { transfer: Transfer; app?: AppRef }) {
@@ -84,10 +85,10 @@ export function Belt({ transfer, app }: { transfer: Transfer; app?: AppRef }) {
     <ol className="grid grid-cols-3 gap-1 sm:grid-cols-[1fr_1.4fr_0.8fr]">
       {stages(transfer, app).map((s, i) => (
         <li key={i} className="min-w-0">
-          <div className={cx('h-2.5 overflow-hidden bg-belt', i === 0 && 'rounded-l-full', i === 2 && 'rounded-r-full')}>
-            <div className={cx('h-full transition-[width] duration-700 ease-linear', toneFill[s.tone])} style={{ width: `${Math.min(1, Math.max(0, s.fill)) * 100}%` }} />
+          <div className={cx('h-2.5 overflow-hidden bg-base-content/15', i === 0 && 'rounded-l-full', i === 2 && 'rounded-r-full')}>
+            <div className={cx('h-full transition-[width] duration-700 ease-linear', s.tone === 'moving' ? 'belt-moving' : toneFill[s.tone])} style={width(s)} />
           </div>
-          <p className="mt-1.5 text-[13px] leading-snug [overflow-wrap:anywhere]">
+          <p className="mt-1.5 text-[13px] leading-snug wrap-anywhere">
             <span className="block font-medium">{s.name}</span>
             <span className={cx('block tabular-nums', toneText[s.tone])}>{s.text}</span>
           </p>
@@ -95,6 +96,52 @@ export function Belt({ transfer, app }: { transfer: Transfer; app?: AppRef }) {
       ))}
     </ol>
   )
+}
+
+/** Both downloads in one line, with the percentage of the current one. */
+export function MiniBelt({ transfer: t, app }: { transfer: Transfer; app?: AppRef }) {
+  const [remote, local] = stages(t, app)
+  const current = t.phase === 'pending' || t.phase === 'remote' || (t.phase === 'failed' && t.errorKind !== 'local') ? remote : local
+  return (
+    <div className="flex items-center gap-2.5">
+      <div aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5">
+        {[remote, local].map((s, i) => (
+          <div key={i} className={cx('overflow-hidden bg-base-content/15', i ? 'flex-1 rounded-r-full' : 'w-1/3 rounded-l-full')}>
+            <div className={cx('h-full transition-[width] duration-700 ease-linear', toneFill[s.tone])} style={width(s)} />
+          </div>
+        ))}
+      </div>
+      <span className="w-10 text-right text-xs text-muted tabular-nums">{percent(current.fill)}</span>
+    </div>
+  )
+}
+
+export interface Status {
+  label: string
+  tone: 'idle' | 'active' | 'good' | 'warn' | 'bad'
+}
+
+export function statusOf(t: Transfer, app?: AppRef): Status {
+  if (t.phase === 'failed') return { label: 'En échec', tone: 'bad' }
+  if (t.phase === 'done') {
+    if (!app || t.imported) return { label: t.imported ? 'Importé' : 'Terminé', tone: 'good' }
+    const [, , arr] = stages(t, app)
+    const text = importText[t.arrState] ?? 'à importer'
+    return { label: text.charAt(0).toUpperCase() + text.slice(1), tone: arr.tone === 'bad' ? 'bad' : arr.tone === 'moving' ? 'active' : 'idle' }
+  }
+  if (t.paused) return { label: 'En pause', tone: 'idle' }
+  if (t.phase === 'remote') {
+    if (t.stalled && !t.remoteWait) return { label: 'Sans progrès', tone: 'warn' }
+    return { label: 'Sur Debrid-Link', tone: t.remoteSpeed > 0 && !t.remoteWait ? 'active' : 'idle' }
+  }
+  if (t.phase === 'local' && t.speed > 0) return { label: 'Téléchargement', tone: 'active' }
+  return { label: 'En attente', tone: 'idle' }
+}
+
+const badges = { idle: 'badge-soft', active: 'badge-soft badge-primary', good: 'badge-soft badge-success', warn: 'badge-soft badge-warning', bad: 'badge-soft badge-error' }
+
+export function StatusBadge({ status }: { status: Status }) {
+  return <span className={cx('badge badge-sm font-medium whitespace-nowrap', badges[status.tone])}>{status.label}</span>
 }
 
 export function eta(t: Transfer): string | undefined {
