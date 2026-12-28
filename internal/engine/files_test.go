@@ -468,3 +468,72 @@ func TestDeleteLeavesUnrelatedControlFile(t *testing.T) {
 	}
 	checkFile(t, control, "mine")
 }
+
+func TestAddNeedsDatabase(t *testing.T) {
+	e := fileEngine(t)
+	e.db.Close()
+	req := AddRequest{Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), Paused: true}
+	if hash, err := e.Add(req); err == nil || hash != "" || len(e.List()) != 0 {
+		t.Fatalf("add not saved: %q, %v, %v", hash, err, e.List())
+	}
+}
+
+func TestMagnetReplacesOrphanSource(t *testing.T) {
+	e := fileEngine(t)
+	hash := strings.Repeat("a", 40)
+	if err := e.db.PutTorrent(hash, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + hash, Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if old := e.db.GetTorrent(hash); old != nil {
+		t.Fatalf("magnet retained a stale .torrent: %q", old)
+	}
+}
+
+func TestAddRetriesFailureInPlace(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	it.RemoteID, it.busy = "seedbox", false
+	it.setFailed(FailLocal, "move failed")
+	it.Magnet = "magnet:?xt=urn:btih:" + it.Hash
+	if _, err := e.Add(AddRequest{Magnet: it.Magnet, Category: "new", Paused: true, Automatic: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := e.Item(it.Hash); v.Phase != Local || v.Category != "new" || !v.Paused || v.Completed != 4 || len(e.db.History()) != 0 {
+		t.Fatalf("did not resume: %+v", v)
+	}
+	checkFile(t, e.partPath(it, it.Files[0]), "data")
+}
+
+func TestUnreadableItemIsNotReplaced(t *testing.T) {
+	e := fileEngine(t)
+	hash := strings.Repeat("a", 40)
+	if err := e.db.PutItem(hash, "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Add(AddRequest{Magnet: "magnet:?xt=urn:btih:" + hash, Paused: true}); err == nil {
+		t.Fatal("overwrote a saved entry")
+	}
+}
+
+func TestRetryRefusalKeepsFiles(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	it.setFailed(FailGone, "gone")
+	it.Magnet, it.busy = "magnet:?xt=urn:btih:"+it.Hash, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"success":false,"error":"badTorrentFile"}`))
+	}))
+	defer srv.Close()
+	e.Debrid = debridlink.New(srv.URL, func() string { return "test" })
+	if _, err := e.Add(AddRequest{Magnet: it.Magnet, Automatic: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.submitTick()
+	if got := e.item(it.Hash); got == nil || got.Phase != Failed || got.ErrorKind != FailRejected || len(got.Files) != 1 {
+		t.Fatalf("refusal lost the download: %+v", got)
+	}
+	checkFile(t, e.partPath(it, it.Files[0]), "data")
+}

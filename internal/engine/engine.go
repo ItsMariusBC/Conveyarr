@@ -292,19 +292,32 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		delete(e.rejected, meta.Hash)
 	}
 	if old := e.items[meta.Hash]; old != nil {
-		if old.Phase != Failed {
-			if r.Category != "" && old.Category != r.Category {
-				old.Category = r.Category
-				e.save(old)
+		again := old.Phase == Failed
+		category, paused, reported := old.Category, old.Paused, old.Reported
+		kind, msg, files := old.ErrorKind, old.Error, old.Files
+		if r.Category != "" && old.Category != r.Category {
+			old.Category = r.Category
+			e.addCategory(r.Category)
+		}
+		if again {
+			retry(old)
+			old.Paused = r.Paused
+		}
+		if again || category != old.Category {
+			if err := e.save(old); err != nil {
+				if again {
+					old.setFailed(kind, msg)
+				}
+				old.Category, old.Paused, old.Reported, old.Files = category, paused, reported, files
+				e.mu.Unlock()
+				return "", err
 			}
-			e.mu.Unlock()
-			return meta.Hash, nil
 		}
 		e.mu.Unlock()
-		if err := e.Delete(meta.Hash, true); err != nil && !errors.Is(err, ErrNotFound) {
-			return "", err
+		if again {
+			e.wakeRetry()
 		}
-		e.mu.Lock()
+		return meta.Hash, nil
 	}
 	now := time.Now()
 	it := &Item{
@@ -316,19 +329,15 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		e.mu.Unlock()
 		return "", err
 	}
+	if err := e.db.CreateItem(it.Hash, it, r.File); err != nil {
+		removeEmpty(e.partDir(it))
+		e.mu.Unlock()
+		return "", err
+	}
 	e.items[it.Hash] = it
 	if r.Category != "" {
 		e.addCategory(r.Category)
 	}
-	if len(r.File) > 0 {
-		if err := e.db.PutTorrent(it.Hash, r.File); err != nil {
-			delete(e.items, it.Hash)
-			removeEmpty(e.partDir(it))
-			e.mu.Unlock()
-			return "", err
-		}
-	}
-	e.save(it)
 	e.mu.Unlock()
 
 	if r.Paused {
@@ -338,8 +347,12 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		slog.Warn("torrent refusé", "nom", it.Name, "raison", err)
 		e.mu.Lock()
 		if e.items[it.Hash] == it {
+			if dbErr := e.db.DeleteItem(it.Hash); dbErr != nil {
+				it.setFailed(FailRejected, err.Error())
+				e.mu.Unlock()
+				return "", dbErr
+			}
 			delete(e.items, it.Hash)
-			e.db.DeleteItem(it.Hash)
 			removeEmpty(e.partDir(it))
 		}
 		var reject *RejectError

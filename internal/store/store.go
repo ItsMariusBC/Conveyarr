@@ -4,6 +4,7 @@ package store
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -69,6 +70,29 @@ func (s *Store) GetMeta(key string, v any) (bool, error) {
 
 // PutMeta writes a named document.
 func (s *Store) PutMeta(key string, v any) error { return s.put(bMeta, key, v) }
+
+// CreateItem commits the source and item together. An old orphaned .torrent
+// must never take precedence over a fresh magnet.
+func (s *Store) CreateItem(hash string, item any, torrent []byte) error {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		key := []byte(hash)
+		b := tx.Bucket(bItems)
+		if b.Get(key) != nil {
+			return errors.New("un transfert existe déjà pour cette empreinte dans la base")
+		}
+		if err := b.Put(key, raw); err != nil {
+			return err
+		}
+		if len(torrent) == 0 {
+			return tx.Bucket(bFiles).Delete(key)
+		}
+		return tx.Bucket(bFiles).Put(key, torrent)
+	})
+}
 
 // PutItem saves an item.
 func (s *Store) PutItem(hash string, v any) error { return s.put(bItems, hash, v) }

@@ -93,33 +93,42 @@ func (e *Engine) SetPaused(hash string, paused bool) error {
 
 // Retry starts a failed or waiting item again, keeping what was downloaded.
 func (e *Engine) Retry(hash string) error {
-	err := e.change(hash, func(it *Item) {
-		it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
-		for _, f := range it.Files {
-			f.retries, f.next = 0, time.Time{}
+	err := e.change(hash, retry)
+	e.wakeRetry()
+	return err
+}
+
+func retry(it *Item) {
+	it.nextTry, it.attempts, it.resubmits, it.missing = time.Time{}, 0, 0, 0
+	for _, f := range it.Files {
+		f.retries, f.next = 0, time.Time{}
+	}
+	if it.Phase != Failed {
+		return
+	}
+	replan := it.ErrorKind == FailNoFiles
+	local := it.ErrorKind == FailLocal && it.RemoteID != ""
+	it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
+	it.advancedAt = time.Now()
+	switch {
+	case local && it.remoteReady():
+		it.Phase = Local
+	case local:
+		it.Phase = Remote
+	default:
+		it.Phase = Pending
+		if replan {
+			it.Files = nil // apply the current filters
 		}
-		if it.Phase != Failed {
-			return
-		}
-		local := it.ErrorKind == FailLocal && it.RemoteID != ""
-		it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
-		it.advancedAt = time.Now()
-		switch {
-		case local && it.remoteReady():
-			it.Phase = Local
-		case local:
-			it.Phase = Remote
-		default:
-			// A new submission plans the files again, with the current rules.
-			it.Phase, it.Files = Pending, nil
-		}
-	})
+	}
+}
+
+func (e *Engine) wakeRetry() {
 	e.mu.Lock()
 	e.nextPoll = time.Time{}
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
-	return err
 }
 
 // RetryAll wakes up everything that waits, for example after a new API key.
