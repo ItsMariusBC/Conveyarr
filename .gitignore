@@ -1,0 +1,14 @@
+# Binaires
+/conveyarr
+/dist/
+
+# Données locales
+/config/
+/downloads/
+*.db
+.env
+
+# Éditeurs et systèmes
+.DS_Store
+.idea/
+.vscode/
