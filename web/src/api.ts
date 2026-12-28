@@ -165,7 +165,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout
   let res: Response
   try {
-    res = await fetch('/api' + path, {
+    res = await fetch('./api' + path, {
       method,
       signal,
       headers: { 'X-Conveyarr': '1', ...(body !== undefined && !form && { 'Content-Type': 'application/json' }) },

@@ -104,16 +104,14 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
 const kindNames: Record<AppKind, string> = { radarr: 'Radarr', sonarr: 'Sonarr', prowlarr: 'Prowlarr' }
 const kindPorts: Record<AppKind, number> = { radarr: 7878, sonarr: 8989, prowlarr: 9696 }
 
-function guessPublicURL(saved: string) {
-  if (saved) return saved
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
-  return local ? 'http://conveyarr:8585' : location.origin
+function checkAddress(address: string) {
+  if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
 }
 
 function AppsSection({ settings, reload }: { settings: Settings; reload: () => Promise<void> }) {
   const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
   const [revision, setRevision] = useState<Record<string, number>>({})
-  const [publicURL, setPublicURL] = useState(() => guessPublicURL(settings.publicURL))
+  const [publicURL, setPublicURL] = useState(() => settings.publicURL || new URL('.', location.href).href.replace(/\/$/, ''))
   const saved = async () => {
     const id = editing?.id
     // A changed API key isn't included in the settings response.
@@ -128,7 +126,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
           type="url"
           value={publicURL}
           onChange={(e) => setPublicURL(e.target.value)}
-          hint="Avec Docker sur un même réseau, garde http://conveyarr:8585. Sinon, l'adresse IP de ton serveur."
+          hint="Indique une adresse accessible depuis tes applications, par exemple http://conveyarr:8585 sur un même réseau Docker."
         />
         {settings.arrs.length > 0 && (
           <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
@@ -169,6 +167,7 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
     setError(undefined)
     setResult(undefined)
     try {
+      checkAddress(publicURL)
       setResult(await api<ConnectResult>('POST', `/arrs/${app.id}/connect`, { publicURL }))
       toast(`${app.name} utilise maintenant Conveyarr`)
       await refresh()
@@ -248,6 +247,7 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
     setBusy(true)
     setError(undefined)
     try {
+      checkAddress(url)
       await api('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category })
       await reload()
       onClose()
