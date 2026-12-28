@@ -45,26 +45,24 @@ service `conveyarr` à ton projet, sur le même réseau que tes applications.
 
 Place-toi à côté du fichier Compose avec le compte qui gère tes médias.
 Dans `.env`, donne à `PUID` la valeur de `id -u` et à `PGID` celle de `id -g`
-(par défaut, `1000` pour les deux). Prépare les dossiers avant le premier lancement.
+(par défaut, `1000` pour les deux). Crée les dossiers avec ce compte, sinon
+Docker les crée au nom de root :
 
 ```bash
-mkdir -p ./data/downloads ./data/movies ./data/tv
-for d in ./data/downloads ./data/movies ./data/tv; do
-  test -w "$d" && test -x "$d" || echo "Droits à corriger sur $d"
-done
+mkdir -p data/downloads data/movies data/tv
 ```
-
-Une fois les droits vérifiés, lance les services avec une version récente de
-Compose.
 
 ```bash
 docker compose up -d --wait --wait-timeout 90
 ```
 
-Pour mettre à jour Conveyarr seul, utilise ces deux commandes.
+Pour mettre à jour Conveyarr seul :
 
 ```bash
 docker compose pull conveyarr
+```
+
+```bash
 docker compose up -d --no-deps --wait --wait-timeout 90 conveyarr
 ```
 
@@ -158,15 +156,12 @@ Les tests lancent un vrai `aria2c` et un faux Debrid-Link
 npm run dev
 ```
 
-Pour publier, pousse un tag à la fois, par exemple `v1.2.3` ou `v1.2.3-rc.1`
-(SemVer sans métadonnées `+…`, 128 caractères au plus après le `v`). GitHub
-lance les tests, publie l'image puis crée la version. Les préversions gardent
-leur tag complet. `latest`, `1` et `1.2` suivent chacun la version stable la
-plus haute de leur série.
-
-Créer une version GitHub sur un tag existant ne relance rien. En cas d'échec,
-relance les tâches en échec dans **Actions → Publication**. Les images de base,
-paquets système et actions peuvent évoluer entre deux constructions du même tag.
+Pour publier une version, crée-la dans la page Releases de GitHub avec un nouveau
+tag comme `v1.2.3` ou `v1.2.3-rc.1`, ou pousse ce tag : GitHub lance les tests,
+puis publie l'image. `latest`, `1` et `1.2` suivent la version stable la plus haute
+de leur série, les préversions ne gardent que leur tag complet. En cas d'échec,
+relance les tâches dans **Actions → Publication** : créer une version sur un tag
+qui existe déjà ne relance rien.
 
 | Dossier | Contenu |
 | --- | --- |
