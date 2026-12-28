@@ -77,8 +77,8 @@ func (e *Engine) SetPaused(hash string, paused bool) error {
 		it.advancedAt = time.Now()
 		for _, f := range it.Files {
 			f.speed = 0
-			if f.gid != "" {
-				gids = append(gids, f.gid)
+			if f.GID != "" {
+				gids = append(gids, f.GID)
 			}
 		}
 	})
@@ -322,20 +322,22 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	}
 	e.deleting[hash] = true
 	delete(e.items, hash)
-	var active []string
+	active := slices.Clone(it.Stopping)
 	for _, f := range it.Files {
-		if f.gid != "" {
-			active = append(active, f.gid)
-			f.gid = ""
+		if f.GID != "" {
+			active = append(active, f.GID)
 		}
 	}
 	done, rec := it.Phase == Done, record(it)
 	e.mu.Unlock()
 
+	var err error
 	for _, g := range active {
-		e.Aria.Remove(e.ctx, g)
+		err = errors.Join(err, e.Aria.Remove(e.ctx, g))
 	}
-	err := e.deleteFiles(it, *it.Removing)
+	if err == nil {
+		err = e.deleteFiles(it, *it.Removing)
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()

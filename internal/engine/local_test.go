@@ -122,3 +122,113 @@ func TestRejectedLinkIsRenewed(t *testing.T) {
 		t.Fatal("refusal did not exhaust retries")
 	}
 }
+
+func TestLostAddReply(t *testing.T) {
+	e := fileEngine(t)
+	_, f := localItem(t, e)
+	var adds int
+	fakeAria(t, e, func(m string, args []json.RawMessage) string {
+		switch m {
+		case "aria2.addUri":
+			adds++
+			var options map[string]string
+			json.Unmarshal(args[2], &options)
+			var stored Item
+			e.db.EachItem(func(_ string, data []byte) error { return json.Unmarshal(data, &stored) })
+			if len(options["gid"]) != 16 || len(stored.Files) != 1 || stored.Files[0].SourceID != partial || stored.Files[0].GID != options["gid"] {
+				t.Error("download was not saved before addUri")
+			}
+			return ""
+		case "system.multicall":
+			return `{"result":[[{"status":"active","completedLength":"0"}]]}`
+		}
+		return `{"result":"OK"}`
+	})
+	e.localTick()
+	if f.GID == "" || f.retries != 0 || f.url == "" {
+		t.Fatalf("lost an ambiguous add: %+v", f)
+	}
+	f.next, f.Completed = time.Time{}, 90
+	e.localTick()
+	if adds != 1 || f.Completed != 0 {
+		t.Fatalf("%d adds, %d bytes", adds, f.Completed)
+	}
+}
+
+func TestDeleteNeedsConfirmedStop(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID, f.SourceID = "a", partial
+	writeFile(t, e.partPath(it, f), "keep")
+	fakeAria(t, e, func(method string, args []json.RawMessage) string {
+		if method == "system.multicall" {
+			return `{"result":[[{"status":"active"}]]}`
+		}
+		return `{"error":{"code":1,"message":"busy"}}`
+	})
+	if err := e.Delete(it.Hash, true); err == nil || e.item(it.Hash) == nil {
+		t.Fatal("deleted while aria2 may still write")
+	}
+	checkFile(t, e.partPath(it, f), "keep")
+}
+
+func TestFailureStopsOtherFiles(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID, f.retries = "a", maxRetries
+	it.Files = append(it.Files, &File{Path: "other", GID: "b"})
+	var stops int
+	fakeAria(t, e, func(m string, args []json.RawMessage) string {
+		switch m {
+		case "aria2.forceRemove":
+			stops++
+			if stops == 1 {
+				return `{"error":{"code":1,"message":"busy"}}`
+			}
+		case "system.multicall":
+			if stops == 1 {
+				return `{"result":[[{"status":"active"}]]}`
+			}
+			if stops == 2 {
+				return `{"result":[[{"status":"removed"}]]}`
+			}
+			return `{"result":[[{"status":"complete"}],[{"status":"active"}]]}`
+		}
+		return `{"result":"OK"}`
+	})
+	e.localTick()
+	if it.ErrorKind != FailLocal || stops != 1 {
+		t.Fatalf("failure did not stop the other file: %s %d", it.Error, stops)
+	}
+	e.Retry(it.Hash)
+	e.localTick()
+	if stops != 2 {
+		t.Fatal("lost the refused stop on retry")
+	}
+}
+
+func TestUnknownStatusDoesNotBlockPublication(t *testing.T) {
+	e := fileEngine(t)
+	it := readyItem(t, e)
+	it.busy = false
+	f := &File{Path: "other", GID: "a"}
+	e.items["b"] = &Item{Hash: "b", Phase: Local, Files: []*File{f}}
+	fakeAria(t, e, func(string, []json.RawMessage) string { return `{"result":[]}` })
+	e.localTick()
+	e.wg.Wait()
+	if f.GID != "a" || it.Phase != Done {
+		t.Fatal("unrelated publication blocked or download lost")
+	}
+}
+
+func TestPlanChangeKeepsPendingStop(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.GID = "old"
+	var tor debridlink.Torrent
+	json.Unmarshal([]byte(`{"id":"torrent","files":[{"id":"g","name":"new.mkv","size":100,"downloadPercent":100,"downloadUrl":"url"}]}`), &tor)
+	e.applyTorrent(it, tor, Settings{})
+	if len(it.Stopping) != 1 || it.Stopping[0] != "old" || len(e.nextFiles(1, 0)) != 0 {
+		t.Fatal("replaced a plan without stopping its downloads")
+	}
+}

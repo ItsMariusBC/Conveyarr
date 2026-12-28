@@ -48,11 +48,11 @@ type File struct {
 	// file may be someone else's.
 	SourceID string `json:"sourceId,omitempty"` // in the incomplete folder
 	FinalID  string `json:"finalId,omitempty"`  // in the final one
+	GID      string `json:"gid,omitempty"`
 
 	received    string // stamp pending a fresh size from Debrid-Link
 	sizeRetried bool
 	url         string
-	gid         string
 	speed       int64
 	conns       int
 	retries     int
@@ -91,7 +91,9 @@ type Item struct {
 	FolderID  string  `json:"folderId,omitempty"`
 	PartDir   string  `json:"partDir,omitempty"`
 	PartID    string  `json:"partId,omitempty"`
-	Removing  *bool   `json:"removing,omitempty"` // pending deletion, value is deleteFiles
+
+	Stopping []string `json:"stopping,omitempty"` // wait for aria2 before reusing paths
+	Removing *bool    `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
@@ -117,7 +119,17 @@ type Item struct {
 	arrCheckedAt time.Time
 }
 
+func (it *Item) stopFile(f *File) {
+	if f.GID != "" {
+		it.Stopping = append(it.Stopping, f.GID)
+		f.GID, f.speed, f.conns = "", 0, 0
+	}
+}
+
 func (it *Item) setFailed(kind, msg string) {
+	for _, f := range it.Files {
+		it.stopFile(f)
+	}
 	it.Phase, it.ErrorKind, it.Error = Failed, kind, msg
 	it.notice, it.attempts, it.Reported = "", 0, false
 }
@@ -152,7 +164,7 @@ func (it *Item) remoteReady() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.gid == "" {
+		if f.ready() && f.url == "" && f.GID == "" {
 			return true
 		}
 	}

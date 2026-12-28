@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -261,12 +262,6 @@ func Rejected(err error) bool {
 	return errors.As(err, &e) && e.Code == 1 && e.Message != "Unauthorized"
 }
 
-// IsNotFound reports whether err says that aria2 does not know a GID.
-func IsNotFound(err error) bool {
-	var e *rpcError
-	return errors.As(err, &e) && strings.Contains(e.Message, "not found")
-}
-
 func (c *Client) call(ctx context.Context, out any, method string, params ...any) error {
 	if method != "system.multicall" {
 		params = append([]any{"token:" + c.secret}, params...)
@@ -318,10 +313,10 @@ func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
 	})
 }
 
-// Add queues url as dir/out and returns its GID. An unfinished file with its
-// .aria2 control file resumes.
-func (c *Client) Add(ctx context.Context, url, dir, out string, t Tuning) (string, error) {
+// Add uses a caller-supplied GID so a lost response can be reconciled.
+func (c *Client) Add(ctx context.Context, gid, url, dir, out string, t Tuning) error {
 	opt := map[string]string{
+		"gid":                       gid,
 		"dir":                       dir,
 		"out":                       out,
 		"split":                     strconv.Itoa(t.Connections),
@@ -338,9 +333,14 @@ func (c *Client) Add(ctx context.Context, url, dir, out string, t Tuning) (strin
 		"timeout":                   "30",
 		"user-agent":                "Conveyarr",
 	}
-	var gid string
-	err := c.call(ctx, &gid, "aria2.addUri", []string{url}, opt)
-	return gid, err
+	var got string
+	if err := c.call(ctx, &got, "aria2.addUri", []string{url}, opt); err != nil {
+		return err
+	}
+	if got != gid {
+		return errors.New("identifiant aria2 inattendu")
+	}
+	return nil
 }
 
 // Status is the state of one download.
@@ -360,7 +360,7 @@ func (c *Client) Statuses(ctx context.Context, gids []string) (map[string]Status
 	if len(gids) == 0 {
 		return nil, nil
 	}
-	keys := []string{"status", "totalLength", "completedLength", "downloadSpeed", "connections", "errorCode", "errorMessage"}
+	keys := []string{"gid", "status", "totalLength", "completedLength", "downloadSpeed", "connections", "errorCode", "errorMessage"}
 	calls := make([]any, len(gids))
 	for i, g := range gids {
 		calls[i] = map[string]any{"methodName": "aria2.tellStatus", "params": []any{"token:" + c.secret, g, keys}}
@@ -369,24 +369,41 @@ func (c *Client) Statuses(ctx context.Context, gids []string) (map[string]Status
 	if err := c.call(ctx, &raw, "system.multicall", calls); err != nil {
 		return nil, err
 	}
-	if len(raw) != len(gids) {
-		return nil, errors.New("réponse aria2 incomplète")
-	}
 	out := make(map[string]Status, len(gids))
 	for i, r := range raw {
 		var ok []struct {
-			Status, TotalLength, CompletedLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage string
+			GID, Status, TotalLength, CompletedLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage string
 		}
 		if err := json.Unmarshal(r, &ok); err != nil || len(ok) != 1 {
-			out[gids[i]] = Status{Missing: true}
+			var fault rpcError
+			if len(raw) == len(gids) && json.Unmarshal(r, &fault) == nil && fault.Code == 1 && fault.Message == "GID "+gids[i]+" is not found" {
+				out[gids[i]] = Status{Missing: true}
+			}
 			continue
 		}
 		s := ok[0]
+		gid := s.GID
+		if len(raw) == len(gids) {
+			if gid != "" && gid != gids[i] {
+				continue
+			}
+			gid = gids[i]
+		} else if !slices.Contains(gids, gid) {
+			continue
+		}
+		switch s.Status {
+		case "active", "waiting", "paused", "error", "complete", "removed":
+		default:
+			continue
+		}
 		n := func(v string) int64 { x, _ := strconv.ParseInt(v, 10, 64); return x }
-		out[gids[i]] = Status{
+		out[gid] = Status{
 			State: s.Status, Total: n(s.TotalLength), Completed: n(s.CompletedLength), Speed: n(s.DownloadSpeed),
 			Conns: int(n(s.Connections)), ErrorCode: s.ErrorCode, ErrorText: s.ErrorMessage,
 		}
+	}
+	if len(out) != len(gids) || len(raw) != len(gids) {
+		return out, errors.New("réponse aria2 incomplète ou invalide")
 	}
 	return out, nil
 }
@@ -402,17 +419,31 @@ func (c *Client) Resume(ctx context.Context, gid string) error {
 }
 
 // Remove stops a download and waits until aria2 no longer writes to its file.
-func (c *Client) Remove(ctx context.Context, gid string) {
-	if c.call(ctx, nil, "aria2.forceRemove", gid) == nil {
-		for range 30 {
-			st, err := c.Statuses(ctx, []string{gid})
-			if err != nil || (st[gid].State != "active" && st[gid].State != "waiting" && st[gid].State != "paused") {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
+func (c *Client) Remove(ctx context.Context, gid string) error {
+	refused := c.call(ctx, nil, "aria2.forceRemove", gid)
+	for range 30 {
+		st, err := c.Statuses(ctx, []string{gid})
+		if err != nil {
+			return err
+		}
+		s := st[gid]
+		if s.Missing {
+			return nil
+		}
+		if s.State == "removed" || s.State == "complete" || s.State == "error" {
+			c.Forget(ctx, gid)
+			return nil
+		}
+		if refused != nil {
+			return refused
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	c.Forget(ctx, gid)
+	return errors.New("aria2 n’a pas confirmé l’arrêt du téléchargement")
 }
 
 // Forget drops the result of a finished download from aria2's memory.
@@ -422,18 +453,44 @@ func (c *Client) Forget(ctx context.Context, gid string) {
 
 // PurgeUnder removes every download that writes below dir. An aria2 that
 // outlived Conveyarr may still hold downloads from the previous run.
-func (c *Client) PurgeUnder(ctx context.Context, dir string) {
+func (c *Client) PurgeUnder(ctx context.Context, dir string) error {
 	type entry struct {
 		GID string `json:"gid"`
 		Dir string `json:"dir"`
 	}
-	var active, waiting []entry
 	keys := []string{"gid", "dir"}
-	_ = c.call(ctx, &active, "aria2.tellActive", keys)
-	_ = c.call(ctx, &waiting, "aria2.tellWaiting", 0, 10000, keys)
-	for _, e := range append(active, waiting...) {
-		if e.Dir == dir || strings.HasPrefix(e.Dir, dir+string(filepath.Separator)) {
-			c.Remove(ctx, e.GID)
+	// Collect first: removing entries shifts offsets in the waiting queue.
+	const page = 1000
+	var jobs []entry
+	for offset := 0; ; offset += page {
+		var waiting []entry
+		if err := c.call(ctx, &waiting, "aria2.tellWaiting", offset, page, keys); err != nil {
+			return err
+		}
+		if waiting == nil {
+			return errors.New("file d’attente aria2 illisible")
+		}
+		jobs = append(jobs, waiting...)
+		if len(waiting) < page {
+			break
 		}
 	}
+	var active []entry
+	if err := c.call(ctx, &active, "aria2.tellActive", keys); err != nil {
+		return err
+	}
+	if active == nil {
+		return errors.New("liste des téléchargements aria2 illisible")
+	}
+	for _, e := range append(jobs, active...) {
+		if e.GID == "" || e.Dir == "" {
+			return errors.New("téléchargement aria2 sans identifiant ou dossier")
+		}
+		if e.Dir == dir || strings.HasPrefix(e.Dir, dir+string(filepath.Separator)) {
+			if err := c.Remove(ctx, e.GID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

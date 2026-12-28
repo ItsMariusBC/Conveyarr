@@ -536,7 +536,11 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 				if f := old[n.Path]; f != nil {
 					e.refreshFile(it, f, fs[i])
 					it.Files[i] = f
+					delete(old, n.Path)
 				}
+			}
+			for _, f := range old {
+				it.stopFile(f)
 			}
 			if !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
 				it.setFailed(FailNoFiles, "aucun fichier utile dans ce torrent")

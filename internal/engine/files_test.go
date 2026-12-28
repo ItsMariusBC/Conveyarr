@@ -387,6 +387,10 @@ func TestDeleteReservesHashUntilCleanup(t *testing.T) {
 			close(wait)
 			<-resume
 		}
+		if req.Method == "system.multicall" {
+			w.Write([]byte(`{"result":[[{"status":"removed"}]]}`))
+			return
+		}
 		w.Write([]byte(`{"result":{}}`))
 	}))
 	defer server.Close()
@@ -397,7 +401,7 @@ func TestDeleteReservesHashUntilCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := e.item(hash)
-	it.Files = []*File{{gid: "busy", Path: "part"}}
+	it.Files = []*File{{GID: "busy", Path: "part"}}
 	writeFile(t, e.partPath(it, it.Files[0]), "data")
 	result := make(chan error)
 	go func() { result <- e.Delete(hash, true) }()
