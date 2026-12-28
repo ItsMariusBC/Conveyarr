@@ -15,3 +15,5 @@
 node_modules/
 /internal/server/dist/*
 !/internal/server/dist/.gitkeep
+/bin/
+/demo/
