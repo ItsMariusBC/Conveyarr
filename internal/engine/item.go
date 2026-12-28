@@ -20,11 +20,12 @@ const (
 
 // Kinds of failure.
 const (
-	FailRejected = "rejected" // Debrid-Link refuses this torrent for good
-	FailStalled  = "stalled"  // nobody shares it
-	FailNoFiles  = "nofiles"  // only junk inside
-	FailGone     = "gone"     // deleted from the seedbox
-	FailLocal    = "local"    // download or disk problem on this side
+	FailSubmission = "submission" // no evidence against this release
+	FailRejected   = "rejected"   // Debrid-Link refuses this torrent for good
+	FailStalled    = "stalled"    // nobody shares it
+	FailNoFiles    = "nofiles"    // only junk inside
+	FailGone       = "gone"       // deleted from the seedbox
+	FailLocal      = "local"      // download or disk problem on this side
 )
 
 // badRelease reports whether another release could succeed.

@@ -23,6 +23,9 @@ func seedboxEngine(t *testing.T, h http.HandlerFunc) *Engine {
 	e.Config.s.RemoveRemote = true
 	e.account = srv.URL + "/test"
 	e.Config.s.DebridScope = "test"
+	if err := e.restoreLimits(); err != nil {
+		t.Fatal(err)
+	}
 	return e
 }
 
@@ -527,5 +530,109 @@ func TestObserveEndAfterLocalCompletion(t *testing.T) {
 	e.remoteTick()
 	if it.Phase != Done || it.RemoteDoneAt.IsZero() {
 		t.Fatal(it)
+	}
+}
+
+func TestRefusalSurvivesRestart(t *testing.T) {
+	for _, tc := range []struct {
+		code                  string
+		deferred, cached, bad bool
+	}{
+		{"infringingFile", false, false, true},
+		{"badTorrentFile", true, false, true},
+		{"notAddTorrent", true, true, false},
+		{"notAddTorrent", false, false, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			posts := 0
+			e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				posts++
+				fmt.Fprintf(w, `{"success":false,"error":%q}`, tc.code)
+			})
+			e.Config.s.CachedOnly = tc.cached
+			req := AddRequest{Magnet: seedMagnet("a"), Automatic: true, Paused: tc.deferred}
+			h, err := e.Add(req)
+			if tc.deferred {
+				e.SetPaused(h, false)
+				e.submitTick()
+				if it := e.item(h); it.Phase != Failed || badRelease(it.ErrorKind) != tc.bad || !strings.Contains(it.Error, tc.code) {
+					t.Error(it)
+				}
+			} else if err == nil {
+				t.Error("expected refusal")
+			}
+			dl := debridlink.New(e.Debrid.Base, e.Debrid.Key)
+			restart, err := New(e.db, e.Config, dl, nil, e.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restart.ctx = t.Context()
+			req.Paused = false
+			if _, err := restart.Add(req); err == nil || posts != 1 {
+				t.Error("repeated refusal", err, posts)
+			}
+			req.Automatic = false
+			restart.Add(req)
+			restart.submitTick()
+			if posts != 2 {
+				t.Error("manual attempt", posts)
+			}
+		})
+	}
+}
+
+func TestRateLimitSurvivesRestart(t *testing.T) {
+	calls := 0
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(w, "limited", 429)
+	})
+	e.Add(AddRequest{Magnet: seedMagnet("a")})
+	dl := debridlink.New(e.Debrid.Base, e.Debrid.Key)
+	restart, err := New(e.db, e.Config, dl, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart.ctx = t.Context()
+	restart.Add(AddRequest{Magnet: seedMagnet("b")})
+	if calls != 1 {
+		t.Fatal("ignored limit", calls)
+	}
+}
+
+func TestAccountQuota(t *testing.T) {
+	for _, code := range []string{"maxTransfer", "maxTorrent"} {
+		calls := 0
+		e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			fmt.Fprintf(w, `{"success":false,"error":%q}`, code)
+		})
+		e.Add(AddRequest{Magnet: seedMagnet("a")})
+		h, _ := e.Add(AddRequest{Magnet: seedMagnet("b")})
+		e.noteDebrid(nil)
+		if calls != 1 || !strings.Contains(e.item(h).notice, code) || !strings.Contains(e.debridErr, code) {
+			t.Error("missed quota", calls, e.item(h).notice, e.debridErr)
+		}
+		e.Config.s.CachedOnly = true
+		e.Add(AddRequest{Magnet: seedMagnet("c")})
+		if calls != 2 {
+			t.Error("bare hash blocked", calls)
+		}
+	}
+}
+
+func TestClientErrorIsNotARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{400, "badArguments"}, {503, "badTorrentFile"}} {
+		e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			fmt.Fprintf(w, `{"success":false,"error":%q}`, tc.code)
+		})
+		h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
+		if err != nil || e.item(h).Phase != Pending || len(e.rejected) > 0 {
+			t.Error("blamed torrent", err)
+		}
 	}
 }

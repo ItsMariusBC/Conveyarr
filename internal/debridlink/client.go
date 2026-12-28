@@ -60,7 +60,7 @@ func Code(err error) string {
 var french = map[string]string{
 	"badToken":           "clé API invalide ou expirée",
 	"access_denied":      "la clé API n'a pas les droits nécessaires",
-	"floodDetected":      "trop de requêtes, l'API demande d'attendre environ une heure",
+	"floodDetected":      "trop de requêtes, l'API demande de patienter",
 	"unverifiedEmail":    "adresse e-mail du compte non vérifiée",
 	"infringingFile":     "fichier indisponible pour raisons légales",
 	"notAddTorrent":      "le torrent n'a pas pu être ajouté",
@@ -87,6 +87,7 @@ type Client struct {
 type throttle struct {
 	mu      sync.Mutex
 	blocked map[string]time.Time
+	save    func(map[string]time.Time)
 }
 
 // New returns a client that reads its key on every call, so a key changed in
@@ -110,11 +111,21 @@ func (c *Client) WithKey(key string) *Client {
 	return &copy
 }
 
-// ResetBlocks forgets flood blocks, for example after the key changed.
+// TrackBlocks restores the account's endpoint limits before the first call.
+func (c *Client) TrackBlocks(blocks map[string]time.Time, save func(map[string]time.Time)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.blocked, c.save = blocks, save
+}
+
+// ResetBlocks forgets flood blocks.
 func (c *Client) ResetBlocks() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.blocked)
+	if c.save != nil {
+		c.save(c.blocked)
+	}
 }
 
 func (c *Client) blockedUntil(endpoint string) time.Time {
@@ -167,7 +178,9 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		return fmt.Errorf("réponse Debrid-Link interrompue : %w", stripURL(err))
 	}
 	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil || env.Success && (res.StatusCode/100 != 2 || env.Error != "" || len(env.Value) == 0 || string(env.Value) == "null") {
+	if res.StatusCode == http.StatusTooManyRequests {
+		env.Error = "floodDetected"
+	} else if err := json.Unmarshal(raw, &env); err != nil || env.Success && (res.StatusCode/100 != 2 || env.Error != "" || len(env.Value) == 0 || string(env.Value) == "null") {
 		return &Error{Code: "internalError", Message: fmt.Sprintf("réponse inattendue (HTTP %d)", res.StatusCode), Status: res.StatusCode}
 	}
 	if !env.Success {
@@ -179,9 +192,16 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 			e.Code = "internalError"
 		}
 		if e.Code == "floodDetected" {
-			e.RetryAt = time.Now().Add(time.Hour)
+			e.RetryAt = retryAfter(res.Header.Get("Retry-After"))
 			c.mu.Lock()
-			c.blocked[endpoint] = e.RetryAt
+			if until := c.blocked[endpoint]; until.After(e.RetryAt) {
+				e.RetryAt = until
+			} else {
+				c.blocked[endpoint] = e.RetryAt
+				if c.save != nil {
+					c.save(c.blocked)
+				}
+			}
 			c.mu.Unlock()
 		}
 		return e
@@ -200,6 +220,16 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		t.New = res.StatusCode == http.StatusCreated
 	}
 	return nil
+}
+
+func retryAfter(value string) time.Time {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return at
+	}
+	return time.Now().Add(time.Hour)
 }
 
 // stripURL drops the request URL from transport errors.

@@ -42,6 +42,7 @@ type Engine struct {
 	categories map[string]string
 	removals   []removal // remote torrents left to delete
 	rejected   map[string]rejection
+	quota      rejection
 	arrDown    map[string]bool // only used by arrTick
 	debridErr  string
 	nextPoll   time.Time
@@ -56,17 +57,14 @@ type Engine struct {
 	kickSubmit, kickRemote, kickArr chan struct{}
 }
 
-// RejectError means that the torrent will never work, so the caller should
-// try another release.
+// RejectError lets the caller try another release.
 type RejectError struct {
 	Msg string
-	// keep is how long the refusal stays valid without asking again.
-	keep time.Duration
 }
 
 type rejection struct {
-	err   *RejectError
-	until time.Time
+	Message string
+	Until   time.Time
 }
 
 // removal is a torrent to delete from the seedbox, not before After.
@@ -96,6 +94,9 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 		set := cfg.Get()
 		e.account = dl.Base + "/" + set.DebridScope
 		e.Debrid = dl.WithKey(set.DebridKey)
+		if err := e.restoreLimits(); err != nil {
+			return nil, err
+		}
 	}
 	var cats []string
 	if found, err := db.GetMeta("categoryDirs", &e.categories); err != nil {
@@ -143,6 +144,10 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			return nil
 		}
 		e.restoreFiles(it)
+		if r, ok := e.rejected[hash]; ok && it.Phase == Pending && it.Submitting && time.Now().Before(r.Until) {
+			it.Submitting = false
+			it.setFailed(FailSubmission, r.Message)
+		}
 		if it.Account == "" {
 			it.Owned = false // older versions inferred ownership from an inventory
 		} else if it.Account != e.account && dl != nil {
@@ -363,11 +368,15 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		}
 	}
 	if old, ok := e.rejected[meta.Hash]; ok {
-		if r.Automatic && time.Now().Before(old.until) {
+		if r.Automatic && time.Now().Before(old.Until) {
 			e.mu.Unlock()
-			return "", old.err
+			return "", &RejectError{Msg: old.Message}
 		}
 		delete(e.rejected, meta.Hash)
+		if err := e.db.PutMeta("rejected:"+e.account, e.rejected); err != nil {
+			e.mu.Unlock()
+			return "", err
+		}
 	}
 	if err := e.addCategory(r.Category); err != nil {
 		e.mu.Unlock()
@@ -466,6 +475,10 @@ func (e *Engine) submit(it *Item, initial bool) error {
 	var err error
 	if check {
 		t, err = e.reconcile(dl, hash)
+		if err != nil {
+			// A failed inventory says nothing about the previous POST.
+			err = fmt.Errorf("ajout à vérifier sur Debrid-Link, %v", err)
+		}
 	}
 	if err == nil && t.ID == "" {
 		file := e.db.GetTorrent(hash)
@@ -474,6 +487,12 @@ func (e *Engine) submit(it *Item, initial bool) error {
 			if e.account == account {
 				it.busy, e.mutating = false, false
 			}
+			e.mu.Unlock()
+			return nil
+		}
+		if !set.CachedOnly && time.Now().Before(e.quota.Until) {
+			it.busy, e.mutating = false, false
+			it.notice, it.nextTry = e.quota.Message, e.quota.Until
 			e.mu.Unlock()
 			return nil
 		}
@@ -558,27 +577,39 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		slog.Warn("ajout à vérifier sur Debrid-Link", "nom", name, "err", err)
 		return nil
 	}
-	if !check && debridlink.Code(err) != "" && debridlink.Code(err) != "internalError" {
-		it.Submitting = false
-	}
 	return e.submissionError(it, err, set, initial)
 }
 
 func (e *Engine) submissionError(it *Item, err error, set Settings, initial bool) error {
 	var wait time.Duration
 	var de *debridlink.Error
-	switch code := debridlink.Code(err); code {
+	code := debridlink.Code(err)
+	if errors.As(err, &de) && de.Status >= 500 {
+		code = "internalError"
+	}
+	if code != "" && code != "internalError" {
+		it.Submitting = false
+	}
+	switch code {
 	case "notAddTorrent":
+		msg := err.Error()
 		if set.CachedOnly {
-			return e.refuse(it, &RejectError{Msg: "absent du cache Debrid-Link (mode « cache uniquement »)"}, initial)
+			msg += " en mode « cache uniquement »"
 		}
-		return e.refuse(it, &RejectError{Msg: err.Error(), keep: time.Hour}, initial)
-	case "infringingFile", "torrentTooBig", "badTorrentFile", "badArguments":
-		return e.refuse(it, &RejectError{Msg: err.Error(), keep: 24 * time.Hour}, initial)
-	case "maxTorrent", "maxData":
+		return e.refuse(it, msg+". Réessaie plus tard.", FailSubmission, time.Hour, initial)
+	case "infringingFile", "torrentTooBig", "badTorrentFile":
+		return e.refuse(it, err.Error(), FailRejected, 24*time.Hour, initial)
+	case "maxTorrent", "maxData", "maxTransfer":
 		wait = 30 * time.Minute
-	case "maxTransfer":
-		wait = 2 * time.Minute
+		if code == "maxTransfer" {
+			wait = 2 * time.Minute
+		}
+		if until := time.Now().Add(wait); until.After(e.quota.Until) {
+			e.quota = rejection{err.Error(), until}
+			if err := e.db.PutMeta("quota:"+e.account, e.quota); err != nil {
+				slog.Error("sauvegarde du quota impossible", "err", err)
+			}
+		}
 	case "badToken", "access_denied", "unverifiedEmail":
 		wait = 5 * time.Minute
 	case "floodDetected":
@@ -597,22 +628,26 @@ func (e *Engine) submissionError(it *Item, err error, set Settings, initial bool
 	return nil
 }
 
-func (e *Engine) refuse(it *Item, reject *RejectError, initial bool) error {
-	slog.Warn("torrent refusé", "nom", it.Name, "raison", reject)
-	if reject.keep > 0 {
-		maps.DeleteFunc(e.rejected, func(_ string, r rejection) bool { return time.Now().After(r.until) })
-		e.rejected[it.Hash] = rejection{reject, time.Now().Add(reject.keep)}
+func (e *Engine) refuse(it *Item, msg, kind string, keep time.Duration, initial bool) error {
+	slog.Warn("torrent refusé", "nom", it.Name, "raison", msg)
+	maps.DeleteFunc(e.rejected, func(_ string, r rejection) bool { return time.Now().After(r.Until) })
+	e.rejected[it.Hash] = rejection{msg, time.Now().Add(keep)}
+	if err := e.db.PutMeta("rejected:"+e.account, e.rejected); err != nil {
+		slog.Error("sauvegarde du refus impossible", "err", err)
+		it.setFailed(kind, msg)
+		e.save(it)
+		return err
 	}
 	if initial {
 		if err := e.db.DeleteItem(it.Hash); err != nil {
-			it.setFailed(FailRejected, reject.Error())
+			it.setFailed(kind, msg)
 			return err
 		}
 		delete(e.items, it.Hash)
 		removeEmpty(e.partDir(it))
-		return reject
+		return &RejectError{Msg: msg}
 	}
-	it.setFailed(FailRejected, reject.Error())
+	it.setFailed(kind, msg)
 	e.save(it)
 	kick(e.kickArr)
 	return nil
@@ -623,8 +658,11 @@ func (e *Engine) noteDebrid(err error) {
 	switch code := debridlink.Code(err); {
 	case err == nil:
 		e.debridErr = ""
+		if time.Now().Before(e.quota.Until) {
+			e.debridErr = e.quota.Message
+		}
 	case code == "" || code == "badToken" || code == "access_denied" || code == "floodDetected" ||
-		code == "unverifiedEmail" || code == "internalError" || code == "maxTorrent" || code == "maxData":
+		code == "unverifiedEmail" || code == "internalError" || code == "maxTorrent" || code == "maxData" || code == "maxTransfer":
 		e.debridErr = err.Error()
 	}
 }
@@ -720,6 +758,12 @@ func (e *Engine) submitTick() {
 		}
 	}
 	slices.SortFunc(todo, byPriority)
+	// Probe a lifted quota with one waiting transfer per tick.
+	if len(todo) > 1 && !e.quota.Until.IsZero() && time.Now().After(e.quota.Until) {
+		todo = todo[:1]
+	} else if len(todo) == 1 && time.Now().After(e.quota.Until) {
+		e.quota = rejection{}
+	}
 	e.mu.Unlock()
 	for _, it := range todo {
 		e.mu.Lock()

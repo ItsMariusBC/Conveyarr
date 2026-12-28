@@ -274,3 +274,24 @@ func TestPartialRemoval(t *testing.T) {
 		t.Fatal("an unconfirmed deletion was acknowledged")
 	}
 }
+
+func TestRetryAfterWithoutEnvelope(t *testing.T) {
+	for _, header := range []string{"120", time.Now().UTC().Add(2 * time.Minute).Format(http.TimeFormat)} {
+		calls := 0
+		c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Retry-After", header)
+			http.Error(w, "too many requests", 429)
+		})
+		for range 2 {
+			_, err := c.AddURL(t.Context(), "test")
+			var de *Error
+			if !errors.As(err, &de) || de.Code != "floodDetected" || time.Until(de.RetryAt) < 115*time.Second || time.Until(de.RetryAt) > 121*time.Second {
+				t.Errorf("%v", err)
+			}
+		}
+		if calls != 1 {
+			t.Error("ignored Retry-After", calls)
+		}
+	}
+}

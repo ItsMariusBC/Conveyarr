@@ -54,6 +54,10 @@ func (e *Engine) SetDebridKey(ctx context.Context, key, identity string) error {
 	e.mutating = true
 	e.nextRemoval, e.debridErr = time.Time{}, ""
 	clear(e.rejected)
+	e.quota = rejection{}
+	if err := e.restoreLimits(); err != nil {
+		slog.Error("lecture des délais Debrid-Link impossible", "err", err)
+	}
 	var stop []*Item
 	for _, it := range e.items {
 		if it.Removing != nil {
@@ -108,4 +112,27 @@ func (it *Item) resetAccount() {
 		f.url, f.ID, f.Percent, f.speed, f.conns = "", "", 0, 0, 0
 		f.next, f.retries = time.Time{}, 0
 	}
+}
+
+func (e *Engine) restoreLimits() error {
+	account, db := e.account, e.db
+	if _, err := db.GetMeta("rejected:"+account, &e.rejected); err != nil {
+		return err
+	}
+	if _, err := db.GetMeta("quota:"+account, &e.quota); err != nil {
+		return err
+	}
+	if time.Now().Before(e.quota.Until) {
+		e.debridErr = e.quota.Message
+	}
+	blocks := map[string]time.Time{}
+	if _, err := db.GetMeta("blocks:"+account, &blocks); err != nil {
+		return err
+	}
+	e.Debrid.TrackBlocks(blocks, func(m map[string]time.Time) {
+		if err := db.PutMeta("blocks:"+account, m); err != nil {
+			slog.Error("sauvegarde des délais Debrid-Link impossible", "err", err)
+		}
+	})
+	return nil
 }
