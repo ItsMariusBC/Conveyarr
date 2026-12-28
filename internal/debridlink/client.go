@@ -329,6 +329,23 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]Torrent, er
 	return out, nil
 }
 
+// Seedbox returns the info hash of every torrent of the account, by torrent ID.
+func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	for page := 0; ; page++ {
+		var ts []Torrent
+		if err := c.do(ctx, "GET", "list", fmt.Sprintf("/seedbox/list?perPage=%d&page=%d", MaxIDs, page), nil, "", &ts); err != nil {
+			return nil, err
+		}
+		for _, t := range ts {
+			out[t.ID] = strings.ToLower(t.Hash)
+		}
+		if len(ts) < MaxIDs {
+			return out, nil
+		}
+	}
+}
+
 // Activity is the light state returned by /seedbox/activity.
 type Activity struct {
 	Status  int       `json:"status"`

@@ -1,0 +1,542 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+)
+
+func (s *Server) apiRoutes(mux *http.ServeMux) {
+	// open routes only need the anti-CSRF header, the others also a session.
+	open := func(route string, h http.HandlerFunc) {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			// Other sites cannot send this header without a CORS preflight.
+			if r.Method != http.MethodGet && r.Header.Get("X-Conveyarr") == "" {
+				fail(w, http.StatusForbidden, "requête refusée")
+				return
+			}
+			h(w, r)
+		})
+	}
+	private := func(route string, h http.HandlerFunc) {
+		open(route, func(w http.ResponseWriter, r *http.Request) {
+			if !hasSession(r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui") {
+				fail(w, http.StatusUnauthorized, "connexion requise")
+				return
+			}
+			h(w, r)
+		})
+	}
+	hash := func(fn func(r *http.Request, h string) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if err := fn(r, r.PathValue("hash")); err != nil {
+				fail(w, http.StatusNotFound, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"ok": true})
+		}
+	}
+
+	open("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
+		set := s.Engine.Config.Get()
+		writeJSON(w, 200, map[string]any{
+			"setup": set.PasswordHash == "", "auth": hasSession(r, set.SessionSecret, sessionCookie, "ui"), "version": s.Version,
+		})
+	})
+	open("POST /api/setup", s.apiSetup)
+	open("POST /api/login", s.apiLogin)
+	open("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	private("GET /api/state", s.apiState)
+	private("POST /api/add", s.apiAdd)
+	private("POST /api/items/{hash}/pause", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) }))
+	private("POST /api/items/{hash}/resume", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) }))
+	private("POST /api/items/{hash}/retry", hash(func(_ *http.Request, h string) error { return s.Engine.Retry(h) }))
+	private("POST /api/items/{hash}/top", hash(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, true) }))
+	private("DELETE /api/items/{hash}", hash(func(r *http.Request, h string) error {
+		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
+	}))
+	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
+	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
+
+	private("GET /api/settings", s.apiSettings)
+	private("PUT /api/settings", s.apiSaveSettings)
+	private("POST /api/password", s.apiPassword)
+	private("POST /api/arrs", s.apiSaveArr)
+	private("DELETE /api/arrs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		err := s.Engine.Config.Update(func(set *engine.Settings) error {
+			set.Arrs = slices.DeleteFunc(set.Arrs, func(i arr.Instance) bool { return i.ID == r.PathValue("id") })
+			return nil
+		})
+		s.reply(w, err, map[string]bool{"ok": true})
+	})
+	private("GET /api/arrs/{id}/status", s.apiArrStatus)
+	private("POST /api/arrs/{id}/connect", s.apiArrConnect)
+
+	private("GET /api/search", s.apiSearch)
+	private("POST /api/grab", s.apiGrab)
+}
+
+func (s *Server) reply(w http.ResponseWriter, err error, v any) {
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+func decode[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
+	var v T
+	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+		fail(w, http.StatusBadRequest, "requête illisible")
+		return v, false
+	}
+	return v, true
+}
+
+type credentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Current  string `json:"current"`
+}
+
+func (c credentials) apply(set *engine.Settings) error {
+	c.Username = strings.TrimSpace(c.Username)
+	if c.Username == "" || len(c.Password) < 8 {
+		return errors.New("il faut un identifiant et un mot de passe d'au moins 8 caractères")
+	}
+	if len(c.Password) > 72 {
+		return errors.New("mot de passe trop long (72 caractères au maximum)")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(c.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	set.Username, set.PasswordHash = c.Username, string(h)
+	set.SessionSecret = engine.RandomToken(32) // logs out every other session
+	return nil
+}
+
+func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
+	c, ok := decode[credentials](w, r)
+	if !ok {
+		return
+	}
+	err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		if set.PasswordHash != "" {
+			return errors.New("le compte existe déjà")
+		}
+		return c.apply(set)
+	})
+	if err == nil {
+		s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+		slog.Info("compte créé", "utilisateur", c.Username)
+	}
+	s.reply(w, err, map[string]bool{"ok": true})
+}
+
+func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
+	c, ok := decode[credentials](w, r)
+	if !ok {
+		return
+	}
+	ip := clientIP(r)
+	if s.banned(ip) {
+		fail(w, http.StatusTooManyRequests, "trop d'essais, réessaie dans 5 minutes")
+		return
+	}
+	good := checkUser(s.Engine.Config.Get(), c.Username, c.Password)
+	s.noteLogin(ip, good)
+	if !good {
+		fail(w, http.StatusUnauthorized, "identifiant ou mot de passe incorrect")
+		return
+	}
+	s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
+	c, ok := decode[credentials](w, r)
+	if !ok {
+		return
+	}
+	err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		if !checkUser(*set, set.Username, c.Current) {
+			return errors.New("mot de passe actuel incorrect")
+		}
+		return c.apply(set)
+	})
+	if err == nil {
+		s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+	}
+	s.reply(w, err, map[string]bool{"ok": true})
+}
+
+func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
+	set := s.Engine.Config.Get()
+	type app struct {
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Name     string `json:"name"`
+		Category string `json:"category"`
+	}
+	apps := []app{}
+	for _, i := range set.Arrs {
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category})
+	}
+	out := map[string]any{
+		"items": s.Engine.List(), "status": s.Engine.Status(), "apps": apps,
+		"categories": s.Engine.Categories(), "hasKey": set.DebridKey != "",
+	}
+	if set.DebridKey != "" {
+		out["account"] = s.accountStatus(r.Context(), false)
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(maxTorrent); err != nil {
+		fail(w, http.StatusBadRequest, "formulaire illisible")
+		return
+	}
+	added, err := s.addAll(r, "torrents", engine.AddRequest{Category: r.FormValue("category"), Paused: r.FormValue("paused") == "1"})
+	out := map[string]any{"added": added}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	code := 200
+	if added == 0 {
+		code = http.StatusUnprocessableEntity
+	}
+	writeJSON(w, code, out)
+}
+
+// publicSettings is what the interface may see and change. Secrets are write
+// only.
+type publicSettings struct {
+	DebridKey     string   `json:"debridKey,omitempty"`
+	HasKey        bool     `json:"hasKey"`
+	CachedOnly    bool     `json:"cachedOnly"`
+	RemoveRemote  bool     `json:"removeRemote"`
+	AutoBlocklist bool     `json:"autoBlocklist"`
+	StallMinutes  int      `json:"stallMinutes"`
+	MaxConcurrent int      `json:"maxConcurrent"`
+	Connections   int      `json:"connections"`
+	MinSplitMB    int      `json:"minSplitMB"`
+	LimitKB       int      `json:"limitKB"`
+	IgnoreExt     []string `json:"ignoreExt"`
+	SkipSamples   bool     `json:"skipSamples"`
+	PublicURL     string   `json:"publicURL"`
+	Username      string   `json:"username"`
+	DownloadDir   string   `json:"downloadDir"`
+
+	Arrs []publicArr `json:"arrs"`
+}
+
+type publicArr struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	APIKey   string `json:"apiKey,omitempty"`
+	Category string `json:"category"`
+}
+
+func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
+	set := s.Engine.Config.Get()
+	out := publicSettings{
+		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, AutoBlocklist: set.AutoBlocklist,
+		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
+		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
+		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
+	}
+	for _, i := range set.Arrs {
+		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category})
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
+	in, ok := decode[publicSettings](w, r)
+	if !ok {
+		return
+	}
+	newKey := false
+	err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		if k := strings.TrimSpace(in.DebridKey); k != "" && k != set.DebridKey {
+			set.DebridKey, newKey = k, true
+		}
+		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
+		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
+		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
+		return nil
+	})
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.Engine.Aria.ApplyTuning(r.Context(), s.Engine.Config.Get().Tuning()); err != nil {
+		slog.Warn("réglages aria2 non appliqués", "err", err)
+	}
+	out := map[string]any{"ok": true}
+	if newKey {
+		s.Engine.Debrid.ResetBlocks()
+		out["account"] = s.accountStatus(r.Context(), true)
+		s.Engine.RetryAll()
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) instance(id string) (arr.Instance, bool) {
+	for _, i := range s.Engine.Config.Get().Arrs {
+		if i.ID == id {
+			return i, true
+		}
+	}
+	return arr.Instance{}, false
+}
+
+func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
+	in, ok := decode[publicArr](w, r)
+	if !ok {
+		return
+	}
+	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
+	if in.URL != "" && !strings.Contains(in.URL, "://") {
+		in.URL = "http://" + in.URL
+	}
+	inst := arr.Instance{
+		ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: in.URL,
+		APIKey: strings.TrimSpace(in.APIKey), Category: strings.TrimSpace(in.Category),
+	}
+	if old, found := s.instance(in.ID); found && inst.APIKey == "" {
+		// Never send a saved key to another host.
+		if oldURL, err := url.Parse(old.URL); err == nil {
+			if newURL, err := url.Parse(inst.URL); err == nil && oldURL.Host == newURL.Host {
+				inst.APIKey = old.APIKey
+			}
+		}
+	}
+	u, err := url.Parse(inst.URL)
+	switch {
+	case inst.Kind != arr.Radarr && inst.Kind != arr.Sonarr && inst.Kind != arr.Prowlarr:
+		err = errors.New("application inconnue")
+	case err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https"):
+		err = errors.New("adresse invalide, exemple : http://radarr:7878")
+	case inst.APIKey == "":
+		err = errors.New("clé API manquante")
+	case inst.Name == "":
+		err = errors.New("nom manquant")
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if inst.Category == "" {
+		inst.Category = strings.ToLower(engine.CleanName(strings.ReplaceAll(inst.Name, " ", "-")))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	version, err := inst.Test(ctx)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	err = s.Engine.Config.Update(func(set *engine.Settings) error {
+		for _, o := range set.Arrs {
+			if o.ID != inst.ID && o.Category == inst.Category {
+				return errors.New("la catégorie « " + o.Category + " » est déjà celle de " + o.Name)
+			}
+		}
+		for i, o := range set.Arrs {
+			if o.ID == inst.ID && inst.ID != "" {
+				set.Arrs[i] = inst
+				return nil
+			}
+		}
+		inst.ID = engine.RandomToken(6)
+		set.Arrs = append(set.Arrs, inst)
+		return nil
+	})
+	if err == nil {
+		s.Engine.AddCategory(inst.Category)
+	}
+	s.reply(w, err, map[string]string{"id": inst.ID, "version": version})
+}
+
+func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
+	inst, ok := s.instance(r.PathValue("id"))
+	if !ok {
+		fail(w, http.StatusNotFound, "application inconnue")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	version, err := inst.Test(ctx)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"error": err.Error()})
+		return
+	}
+	connected, err := inst.Connected(ctx)
+	out := map[string]any{"version": version, "connected": connected}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	writeJSON(w, 200, out)
+}
+
+// apiArrConnect declares Conveyarr as a download client in the application and
+// checks that both see the same download folder.
+func (s *Server) apiArrConnect(w http.ResponseWriter, r *http.Request) {
+	inst, ok := s.instance(r.PathValue("id"))
+	if !ok {
+		fail(w, http.StatusNotFound, "application inconnue")
+		return
+	}
+	in, ok := decode[struct {
+		PublicURL string `json:"publicURL"`
+	}](w, r)
+	if !ok {
+		return
+	}
+	pub := strings.TrimRight(strings.TrimSpace(in.PublicURL), "/")
+	if pub != "" && !strings.Contains(pub, "://") {
+		pub = "http://" + pub
+	}
+	set := s.Engine.Config.Get()
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	others, err := inst.Connect(ctx, arr.Endpoint{URL: pub, Username: set.ClientUser, Password: set.ClientPass})
+	if err != nil {
+		fail(w, http.StatusBadRequest, inst.Name+" a refusé la connexion : "+err.Error())
+		return
+	}
+	if err := s.Engine.Config.Update(func(set *engine.Settings) error { set.PublicURL = pub; return nil }); err != nil {
+		slog.Warn("adresse non enregistrée", "err", err)
+	}
+	out := map[string]any{"ok": true, "others": others}
+	if inst.Imports() {
+		sees, err := s.sharedFolder(ctx, inst)
+		out["sharedFolder"] = sees
+		if err != nil {
+			out["folderError"] = err.Error()
+		}
+	}
+	slog.Info("client de téléchargement configuré", "app", inst.Name)
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) sharedFolder(ctx context.Context, inst arr.Instance) (bool, error) {
+	f, err := os.CreateTemp(s.Engine.Root(), "conveyarr-test-*.txt")
+	if err != nil {
+		return false, err
+	}
+	f.Close()
+	defer os.Remove(f.Name())
+	return inst.SeesFile(ctx, s.Engine.Root(), filepath.Base(f.Name()))
+}
+
+type searchResult struct {
+	Token    string `json:"token"`
+	Title    string `json:"title"`
+	Size     int64  `json:"size"`
+	Indexer  string `json:"indexer"`
+	Seeders  int    `json:"seeders"`
+	Leechers int    `json:"leechers"`
+	Date     int64  `json:"date"`
+	InfoURL  string `json:"infoUrl"`
+	Category string `json:"category"`
+}
+
+func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
+	var prowlarr *arr.Instance
+	for _, i := range s.Engine.Config.Get().Arrs {
+		if i.Kind == arr.Prowlarr {
+			prowlarr = &i
+			break
+		}
+	}
+	if prowlarr == nil {
+		fail(w, http.StatusBadRequest, "ajoute Prowlarr dans les réglages pour chercher")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		fail(w, http.StatusBadRequest, "recherche vide")
+		return
+	}
+	var cats []string
+	if c := r.URL.Query().Get("cat"); c != "" {
+		cats = strings.Split(c, ",")
+	}
+	found, err := prowlarr.Search(r.Context(), q, cats)
+	if err != nil {
+		fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	// Download links contain Prowlarr's API key: the browser only gets a token.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for t, c := range s.releases {
+		if time.Since(c.at) > time.Hour {
+			delete(s.releases, t)
+		}
+	}
+	out := make([]searchResult, 0, len(found))
+	for _, f := range found {
+		t := engine.RandomToken(8)
+		s.releases[t] = cachedRelease{f, time.Now()}
+		cat := ""
+		if len(f.Categories) > 0 {
+			cat = f.Categories[0].Name
+		}
+		if !strings.HasPrefix(f.InfoURL, "http://") && !strings.HasPrefix(f.InfoURL, "https://") {
+			f.InfoURL = ""
+		}
+		out = append(out, searchResult{t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, f.PublishDate.Unix(), f.InfoURL, cat})
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
+	in, ok := decode[struct {
+		Token    string `json:"token"`
+		Category string `json:"category"`
+	}](w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	c, found := s.releases[in.Token]
+	s.mu.Unlock()
+	if !found {
+		fail(w, http.StatusGone, "résultat expiré, relance la recherche")
+		return
+	}
+	link := c.r.MagnetURL
+	if link == "" {
+		link = c.r.DownloadURL
+	}
+	req := engine.AddRequest{Category: in.Category}
+	var err error
+	if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
+		_, err = s.Engine.Add(req)
+	}
+	s.reply(w, err, map[string]bool{"ok": true})
+}

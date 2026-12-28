@@ -1,0 +1,329 @@
+// Package server exposes the web interface, its JSON API and an emulation of
+// qBittorrent's WebUI API.
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/store"
+	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
+)
+
+//go:embed web
+var webFS embed.FS
+
+const (
+	sessionCookie = "conveyarr_session"
+	qbitCookie    = "SID"
+	sessionLife   = 30 * 24 * time.Hour
+	maxUpload     = 64 << 20
+	maxTorrent    = 20 << 20
+)
+
+// Server is the HTTP side of Conveyarr.
+type Server struct {
+	Engine  *engine.Engine
+	DB      *store.Store
+	Logs    *Logs
+	Version string
+
+	mu       sync.Mutex
+	fails    map[string]*loginFails
+	releases map[string]cachedRelease
+	account  accountInfo
+	accAt    time.Time
+}
+
+type loginFails struct {
+	n     int
+	until time.Time
+}
+
+type cachedRelease struct {
+	r  arr.Release
+	at time.Time
+}
+
+// Handler returns the routes.
+func (s *Server) Handler() http.Handler {
+	s.fails = map[string]*loginFails{}
+	s.releases = map[string]cachedRelease{}
+	mux := http.NewServeMux()
+	s.qbitRoutes(mux)
+	s.apiRoutes(mux)
+	web, _ := fs.Sub(webFS, "web")
+	files := http.FileServerFS(web)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
+		r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// Sessions are signed tokens "expiry.scope.signature". Changing the secret
+// revokes all of them.
+
+func sign(secret, scope string, exp int64) string {
+	payload := strconv.FormatInt(exp, 10) + "." + scope
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(payload))
+	return payload + "." + hex.EncodeToString(m.Sum(nil))
+}
+
+func valid(secret, scope, token string) bool {
+	expS, _, ok := strings.Cut(token, ".")
+	exp, err := strconv.ParseInt(expS, 10, 64)
+	return ok && err == nil && time.Now().Unix() < exp &&
+		subtle.ConstantTimeCompare([]byte(token), []byte(sign(secret, scope, exp))) == 1
+}
+
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, name, scope string, site http.SameSite) {
+	exp := time.Now().Add(sessionLife)
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: sign(s.Engine.Config.Get().SessionSecret, scope, exp.Unix()), Path: "/",
+		HttpOnly: true, SameSite: site, Expires: exp,
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+	})
+}
+
+func hasSession(r *http.Request, secret, name, scope string) bool {
+	c, err := r.Cookie(name)
+	return err == nil && valid(secret, scope, c.Value)
+}
+
+func clientIP(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+const (
+	maxFails   = 10
+	banTime    = 5 * time.Minute
+	maxTracked = 1000
+)
+
+func (s *Server) banned(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.fails[ip]
+	return f != nil && f.n >= maxFails && time.Now().Before(f.until)
+}
+
+func (s *Server) noteLogin(ip string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ok {
+		delete(s.fails, ip)
+		return
+	}
+	f := s.fails[ip]
+	if f == nil || time.Now().After(f.until) {
+		if len(s.fails) > maxTracked {
+			clear(s.fails)
+		}
+		f = &loginFails{}
+		s.fails[ip] = f
+	}
+	f.n++
+	f.until = time.Now().Add(banTime)
+}
+
+func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+
+func checkUser(set engine.Settings, user, pass string) bool {
+	if set.PasswordHash == "" {
+		return false
+	}
+	okPass := bcrypt.CompareHashAndPassword([]byte(set.PasswordHash), []byte(pass)) == nil
+	return same(user, set.Username) && okPass
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+var fetcher = &http.Client{
+	Timeout: 60 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme == "magnet" || len(via) > 5 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
+
+// fetchTorrent resolves a link to a magnet or to a .torrent file. Debrid-Link
+// only accepts public URLs, and those of Prowlarr are private.
+func fetchTorrent(ctx context.Context, link string) (magnet string, file []byte, err error) {
+	link = strings.TrimSpace(link)
+	low := strings.ToLower(link)
+	switch {
+	case strings.HasPrefix(low, "magnet:"):
+		return link, nil, nil
+	case strings.HasPrefix(low, "http://"), strings.HasPrefix(low, "https://"):
+	default:
+		if h, err := torrent.NormalizeHash(link); err == nil {
+			return "magnet:?xt=urn:btih:" + h, nil, nil
+		}
+		return "", nil, &engine.RejectError{Msg: "lien non reconnu : il faut un magnet, une empreinte ou l'adresse d'un .torrent"}
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", link, nil)
+	if err != nil {
+		return "", nil, &engine.RejectError{Msg: "adresse invalide"}
+	}
+	res, err := fetcher.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // the URL may hold an API key
+		}
+		return "", nil, fmt.Errorf("téléchargement du .torrent impossible : %w", err)
+	}
+	defer res.Body.Close()
+	if loc := res.Header.Get("Location"); strings.HasPrefix(strings.ToLower(loc), "magnet:") {
+		return loc, nil, nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("téléchargement du .torrent impossible : HTTP %d", res.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxTorrent+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(data) > maxTorrent {
+		return "", nil, &engine.RejectError{Msg: "fichier .torrent trop gros"}
+	}
+	if strings.HasPrefix(string(data), "magnet:") {
+		return strings.TrimSpace(string(data)), nil, nil
+	}
+	return "", data, nil
+}
+
+// addAll adds links (one per line) and uploaded .torrent files from a form. It
+// returns the number of torrents accepted and the first error.
+func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest) (added int, first error) {
+	note := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		} else if err == nil {
+			added++
+		}
+	}
+	for _, link := range strings.FieldsFunc(r.FormValue("urls"), func(c rune) bool { return c == '\n' || c == '\r' }) {
+		if link = strings.TrimSpace(link); link == "" {
+			continue
+		}
+		req := base
+		var err error
+		if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
+			_, err = s.Engine.Add(req)
+		}
+		note(err)
+	}
+	if r.MultipartForm != nil {
+		for _, fh := range r.MultipartForm.File[filesKey] {
+			f, err := fh.Open()
+			if err != nil {
+				note(err)
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(f, maxTorrent+1))
+			f.Close()
+			if err == nil && len(data) > maxTorrent {
+				err = &engine.RejectError{Msg: "fichier .torrent trop gros"}
+			}
+			if err == nil {
+				req := base
+				req.File = data
+				_, err = s.Engine.Add(req)
+			}
+			note(err)
+		}
+	}
+	if added == 0 && first == nil {
+		first = &engine.RejectError{Msg: "aucun torrent fourni"}
+	}
+	return added, first
+}
+
+type accountInfo struct {
+	OK       bool                        `json:"ok"`
+	Error    string                      `json:"error,omitempty"`
+	Type     int                         `json:"type"`
+	Premium  int64                       `json:"premiumDays"`
+	Limits   map[string]debridlink.Limit `json:"limits,omitempty"`
+	Username string                      `json:"username,omitempty"`
+}
+
+// accountStatus returns the Debrid-Link account, refreshed every ten minutes.
+func (s *Server) accountStatus(ctx context.Context, force bool) accountInfo {
+	s.mu.Lock()
+	if !force && time.Since(s.accAt) < 10*time.Minute {
+		defer s.mu.Unlock()
+		return s.account
+	}
+	s.accAt = time.Now() // one refresh at a time
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var info accountInfo
+	a, err := s.Engine.Debrid.Account(ctx)
+	if err != nil {
+		info.Error = err.Error()
+	} else {
+		info = accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+		if info.Limits, err = s.Engine.Debrid.Limits(ctx); err != nil {
+			slog.Debug("limites Debrid-Link indisponibles", "err", err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.account = info
+	if err != nil {
+		s.accAt = time.Now().Add(-9 * time.Minute) // try again in a minute
+	}
+	return info
+}

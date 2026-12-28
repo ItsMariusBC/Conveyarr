@@ -1,0 +1,427 @@
+package server
+
+import (
+	"cmp"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+)
+
+// Conveyarr presents itself as qBittorrent 4.6. Every Radarr, Sonarr and
+// Prowlarr version understands its "pausedUP" state, while older ones do not
+// know the "stoppedUP" of qBittorrent 5.
+const (
+	qbitVersion = "v4.6.7"
+	qbitAPI     = "2.9.3"
+	noETA       = 8640000 // qBittorrent's "infinite"
+)
+
+func (s *Server) qbitRoutes(mux *http.ServeMux) {
+	text := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			io.WriteString(w, body)
+		}
+	}
+	handle := func(path string, h http.HandlerFunc) {
+		mux.HandleFunc("/api/v2/"+path, func(w http.ResponseWriter, r *http.Request) {
+			if !s.qbitAllowed(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			h(w, r)
+		})
+	}
+	ok := text("")
+
+	mux.HandleFunc("POST /api/v2/auth/login", s.qbitLogin)
+	mux.HandleFunc("/api/v2/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: qbitCookie, Path: "/", MaxAge: -1})
+	})
+	handle("app/version", text(qbitVersion))
+	handle("app/webapiVersion", text(qbitAPI))
+	handle("app/buildInfo", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"qt": "6.5.3", "libtorrent": "2.0.10.0", "boost": "1.85.0", "openssl": "3.3.1", "zlib": "1.3.1", "bitness": 64})
+	})
+	handle("app/defaultSavePath", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, s.Engine.Root()) })
+	handle("app/preferences", s.qbitPreferences)
+	handle("app/setPreferences", ok)
+
+	handle("transfer/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.qbitTransfer(s.Engine.List())) })
+	handle("transfer/speedLimitsMode", text("0"))
+	handle("transfer/downloadLimit", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strconv.Itoa(s.Engine.Config.Get().LimitKB*1024))
+	})
+	handle("transfer/uploadLimit", text("0"))
+
+	handle("sync/maindata", func(w http.ResponseWriter, r *http.Request) {
+		list := s.Engine.List()
+		torrents := map[string]any{}
+		for _, v := range list {
+			torrents[v.Hash] = qbitTorrent(v)
+		}
+		state := s.qbitTransfer(list)
+		state["free_space_on_disk"] = s.Engine.Status().DiskFree
+		state["queueing"] = true
+		writeJSON(w, 200, map[string]any{
+			"rid": 0, "full_update": true, "torrents": torrents, "categories": s.qbitCategories(), "tags": qbitTags(list), "server_state": state,
+		})
+	})
+
+	handle("torrents/info", s.qbitInfo)
+	handle("torrents/count", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, strconv.Itoa(len(s.Engine.List()))) })
+	handle("torrents/properties", s.qbitProperties)
+	handle("torrents/files", s.qbitFiles)
+	handle("torrents/trackers", s.qbitEmptyFor)
+	handle("torrents/webseeds", s.qbitEmptyFor)
+	handle("torrents/add", s.qbitAdd)
+	handle("torrents/categories", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.qbitCategories()) })
+	handle("torrents/createCategory", func(w http.ResponseWriter, r *http.Request) {
+		name := r.FormValue("category")
+		if name == "" {
+			http.Error(w, "Category name is empty", http.StatusBadRequest)
+			return
+		}
+		s.Engine.AddCategory(name)
+	})
+	handle("torrents/editCategory", ok)
+	handle("torrents/removeCategories", func(w http.ResponseWriter, r *http.Request) {
+		s.Engine.RemoveCategories(strings.Split(r.FormValue("categories"), "\n"))
+	})
+	handle("torrents/tags", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, qbitTags(s.Engine.List())) })
+
+	each := func(fn func(r *http.Request, hash string) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			for _, h := range s.hashes(r.FormValue("hashes")) {
+				_ = fn(r, h) // like qBittorrent, ignore unknown hashes
+			}
+		}
+	}
+	pause := each(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) })
+	resume := each(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) })
+	handle("torrents/pause", pause)
+	handle("torrents/stop", pause)
+	handle("torrents/resume", resume)
+	handle("torrents/start", resume)
+	handle("torrents/setForceStart", resume)
+	handle("torrents/delete", each(func(r *http.Request, h string) error {
+		return s.Engine.Delete(h, r.FormValue("deleteFiles") == "true")
+	}))
+	handle("torrents/recheck", each(func(_ *http.Request, h string) error { return s.Engine.Retry(h) }))
+	handle("torrents/setCategory", each(func(r *http.Request, h string) error {
+		return s.Engine.SetCategory(h, r.FormValue("category"))
+	}))
+	handle("torrents/addTags", each(func(r *http.Request, h string) error {
+		return s.Engine.SetTags(h, splitList(r.FormValue("tags")), true)
+	}))
+	handle("torrents/removeTags", each(func(r *http.Request, h string) error {
+		return s.Engine.SetTags(h, splitList(r.FormValue("tags")), false)
+	}))
+	top := each(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, true) })
+	bottom := each(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, false) })
+	handle("torrents/topPrio", top)
+	handle("torrents/increasePrio", top)
+	handle("torrents/bottomPrio", bottom)
+	handle("torrents/decreasePrio", bottom)
+	// Settings that make no sense without BitTorrent.
+	for _, p := range []string{"setShareLimits", "setLocation", "setAutoManagement", "setSuperSeeding", "reannounce", "createTags",
+		"deleteTags", "toggleSequentialDownload", "toggleFirstLastPiecePrio", "filePrio", "setDownloadLimit", "setUploadLimit"} {
+		handle("torrents/"+p, ok)
+	}
+}
+
+func splitList(v string) []string {
+	var out []string
+	for _, t := range strings.Split(v, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *Server) qbitAllowed(r *http.Request) bool {
+	set := s.Engine.Config.Get()
+	if key, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found {
+		return same(key, set.ClientPass)
+	}
+	return hasSession(r, set.SessionSecret, qbitCookie, "qbit")
+}
+
+func (s *Server) qbitLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if s.banned(ip) {
+		http.Error(w, "User's IP is banned for too many failed login attempts", http.StatusForbidden)
+		return
+	}
+	set := s.Engine.Config.Get()
+	user, pass := r.FormValue("username"), r.FormValue("password")
+	good := same(user, set.ClientUser) && same(pass, set.ClientPass) || checkUser(set, user, pass)
+	s.noteLogin(ip, good)
+	if !good {
+		io.WriteString(w, "Fails.")
+		return
+	}
+	s.setSession(w, r, qbitCookie, "qbit", http.SameSiteStrictMode)
+	io.WriteString(w, "Ok.")
+}
+
+func (s *Server) qbitPreferences(w http.ResponseWriter, r *http.Request) {
+	set := s.Engine.Config.Get()
+	writeJSON(w, 200, map[string]any{
+		"save_path": s.Engine.Root(), "temp_path": s.Engine.Root(), "temp_path_enabled": false, "locale": "fr",
+		"dht": true, "pex": true, "lsd": true, "listen_port": 6881,
+		"queueing_enabled": true, "max_active_downloads": set.MaxConcurrent, "max_active_torrents": -1, "max_active_uploads": -1,
+		"max_ratio_enabled": false, "max_ratio": -1, "max_ratio_act": 0,
+		"max_seeding_time_enabled": false, "max_seeding_time": -1,
+		"max_inactive_seeding_time_enabled": false, "max_inactive_seeding_time": -1,
+		"dl_limit": set.LimitKB * 1024, "up_limit": 0, "auto_tmm_enabled": false, "create_subfolder_enabled": true, "start_paused_enabled": false,
+	})
+}
+
+func (s *Server) qbitTransfer(list []engine.View) map[string]any {
+	var speed, done int64
+	for _, v := range list {
+		speed += v.Speed
+		done += v.Completed
+	}
+	return map[string]any{
+		"connection_status": "connected", "dht_nodes": 0, "dl_info_speed": speed, "dl_info_data": done,
+		"dl_rate_limit": s.Engine.Config.Get().LimitKB * 1024, "up_info_speed": 0, "up_info_data": 0, "up_rate_limit": 0,
+	}
+}
+
+func (s *Server) qbitCategories() map[string]any {
+	out := map[string]any{}
+	for _, c := range s.Engine.Categories() {
+		out[c] = map[string]string{"name": c, "savePath": s.Engine.CategoryPath(c)}
+	}
+	return out
+}
+
+func qbitTags(list []engine.View) []string {
+	out := []string{}
+	for _, v := range list {
+		for _, t := range v.Tags {
+			if !slices.Contains(out, t) {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) hashes(v string) []string {
+	if v == "all" {
+		var out []string
+		for _, it := range s.Engine.List() {
+			out = append(out, it.Hash)
+		}
+		return out
+	}
+	return strings.FieldsFunc(v, func(c rune) bool { return c == '|' })
+}
+
+// qbitState maps an item to the qBittorrent state with the same meaning for
+// Radarr and Sonarr.
+func qbitState(v engine.View) string {
+	switch {
+	case v.Phase == engine.Done:
+		return "pausedUP"
+	case v.Phase == engine.Failed:
+		return "error"
+	case v.Paused:
+		return "pausedDL"
+	case v.Phase == engine.Pending:
+		return "queuedDL"
+	case v.Stalled:
+		return "stalledDL"
+	case v.Phase == engine.Remote && len(v.Files) == 0:
+		return "metaDL"
+	default:
+		return "downloading"
+	}
+}
+
+func qbitTorrent(v engine.View) map[string]any {
+	speed := v.Speed
+	if speed == 0 {
+		speed = v.RemoteSpeed
+	}
+	eta := v.ETA
+	if eta < 0 || eta > noETA || v.Phase == engine.Done {
+		eta = noETA
+	}
+	doneAt := v.DoneAt
+	if doneAt == 0 {
+		doneAt = -1
+	}
+	state := qbitState(v)
+	return map[string]any{
+		"hash": v.Hash, "infohash_v1": v.Hash, "infohash_v2": "", "name": v.Name, "size": v.Size, "total_size": v.Size,
+		"progress": v.Progress, "dlspeed": speed, "upspeed": 0, "eta": eta, "state": state,
+		"category": v.Category, "tags": strings.Join(v.Tags, ", "),
+		"save_path": v.SavePath, "content_path": v.ContentPath, "root_path": v.ContentPath, "download_path": "",
+		"added_on": v.AddedAt, "completion_on": doneAt, "last_activity": max(v.AddedAt, v.DoneAt),
+		"amount_left": max(0, v.Size-v.Completed), "completed": v.Completed, "downloaded": v.Completed, "downloaded_session": v.Completed,
+		"uploaded": 0, "uploaded_session": 0, "priority": 1, "num_seeds": v.Peers, "num_complete": v.Peers, "num_leechs": 0, "num_incomplete": 0,
+		// The seeding goal is always reached: Radarr/Sonarr may move the files
+		// and delete the download as soon as they have imported it.
+		"ratio": 1, "ratio_limit": 0, "max_ratio": 0, "seeding_time": 0, "seeding_time_limit": -2, "max_seeding_time": -1,
+		"inactive_seeding_time_limit": -2, "max_inactive_seeding_time": -1,
+		"availability": 1, "auto_tmm": false, "force_start": false, "seq_dl": false, "f_l_piece_prio": false, "super_seeding": false,
+		"dl_limit": 0, "up_limit": 0, "magnet_uri": "magnet:?xt=urn:btih:" + v.Hash, "tracker": "", "trackers_count": 0, "time_active": 0,
+	}
+}
+
+func matchFilter(filter, state string) bool {
+	up := state == "pausedUP"
+	switch filter {
+	case "", "all":
+		return true
+	case "completed":
+		return up
+	case "downloading":
+		return !up && state != "error"
+	case "paused", "stopped":
+		return up || state == "pausedDL"
+	case "resumed", "running":
+		return !up && state != "pausedDL"
+	case "active":
+		return state == "downloading"
+	case "inactive":
+		return state != "downloading"
+	case "stalled", "stalled_downloading":
+		return state == "stalledDL"
+	case "errored":
+		return state == "error"
+	}
+	return false
+}
+
+func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	want := s.hashes(r.FormValue("hashes"))
+	out := []map[string]any{}
+	for _, v := range s.Engine.List() {
+		t := qbitTorrent(v)
+		if r.Form.Has("category") && v.Category != r.FormValue("category") ||
+			r.Form.Has("tag") && !slices.Contains(v.Tags, r.FormValue("tag")) && (r.FormValue("tag") != "" || len(v.Tags) > 0) ||
+			len(want) > 0 && !slices.ContainsFunc(want, func(h string) bool { return strings.EqualFold(h, v.Hash) }) ||
+			!matchFilter(r.FormValue("filter"), t["state"].(string)) {
+			continue
+		}
+		out = append(out, t)
+	}
+	if key := r.FormValue("sort"); key != "" {
+		slices.SortStableFunc(out, func(a, b map[string]any) int { return compareAny(a[key], b[key]) })
+	}
+	if r.FormValue("reverse") == "true" {
+		slices.Reverse(out)
+	}
+	if off, _ := strconv.Atoi(r.FormValue("offset")); off > 0 {
+		out = out[min(off, len(out)):]
+	}
+	if n, _ := strconv.Atoi(r.FormValue("limit")); n > 0 {
+		out = out[:min(n, len(out))]
+	}
+	writeJSON(w, 200, out)
+}
+
+func compareAny(a, b any) int {
+	switch x := a.(type) {
+	case int64:
+		if y, ok := b.(int64); ok {
+			return cmp.Compare(x, y)
+		}
+	case float64:
+		if y, ok := b.(float64); ok {
+			return cmp.Compare(x, y)
+		}
+	case string:
+		if y, ok := b.(string); ok {
+			return strings.Compare(strings.ToLower(x), strings.ToLower(y))
+		}
+	}
+	return 0
+}
+
+func (s *Server) qbitItem(w http.ResponseWriter, r *http.Request) (engine.View, bool) {
+	v, ok := s.Engine.Item(r.FormValue("hash"))
+	if !ok {
+		http.Error(w, "Not Found", http.StatusNotFound)
+	}
+	return v, ok
+}
+
+func (s *Server) qbitEmptyFor(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.qbitItem(w, r); ok {
+		writeJSON(w, 200, []any{})
+	}
+}
+
+func (s *Server) qbitProperties(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.qbitItem(w, r)
+	if !ok {
+		return
+	}
+	t := qbitTorrent(v)
+	writeJSON(w, 200, map[string]any{
+		"hash": v.Hash, "infohash_v1": v.Hash, "infohash_v2": "", "name": v.Name, "save_path": v.SavePath, "download_path": "",
+		"creation_date": v.AddedAt, "addition_date": v.AddedAt, "completion_date": t["completion_on"], "piece_size": 4 << 20,
+		"comment": "", "created_by": "Conveyarr", "is_private": v.Private, "total_size": v.Size, "total_downloaded": v.Completed, "total_uploaded": 0,
+		"dl_speed": t["dlspeed"], "dl_speed_avg": t["dlspeed"], "up_speed": 0, "up_speed_avg": 0, "eta": t["eta"],
+		"seeding_time": 0, "time_elapsed": 0, "share_ratio": 1, "seeds": v.Peers, "seeds_total": v.Peers, "peers": 0, "peers_total": 0,
+		"nb_connections": v.Conns, "nb_connections_limit": 0, "dl_limit": -1, "up_limit": -1, "total_wasted": 0, "last_seen": -1, "reannounce": 0,
+		"pieces_have": 0, "pieces_num": 0,
+	})
+}
+
+func (s *Server) qbitFiles(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.qbitItem(w, r)
+	if !ok {
+		return
+	}
+	root := v.ContentPath[strings.LastIndexAny(v.ContentPath, `/\`)+1:]
+	out := []map[string]any{}
+	for i, f := range v.Files {
+		if f.Skip {
+			continue
+		}
+		p := 0.0
+		if f.Done {
+			p = 1
+		} else if f.Size > 0 {
+			p = float64(f.Completed) / float64(f.Size)
+		}
+		out = append(out, map[string]any{"index": i, "name": root + "/" + f.Path, "size": f.Size, "progress": p, "priority": 1,
+			"is_seed": f.Done, "piece_range": []int{0, 0}, "availability": 1})
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) qbitAdd(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(maxTorrent); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+	added, err := s.addAll(r, "torrents", engine.AddRequest{
+		Category: r.FormValue("category"), Tags: splitList(r.FormValue("tags")),
+		Paused: r.FormValue("paused") == "true" || r.FormValue("stopped") == "true",
+	})
+	var reject *engine.RejectError
+	switch {
+	case added > 0:
+		io.WriteString(w, "Ok.")
+	case errors.As(err, &reject):
+		// 409 makes Radarr and Sonarr skip this release and try the next one.
+		http.Error(w, reject.Msg, http.StatusConflict)
+	default:
+		io.WriteString(w, "Fails.")
+	}
+}

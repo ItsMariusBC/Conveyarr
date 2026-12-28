@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,12 @@ type Engine struct {
 	debridErr  string
 	nextPoll   time.Time
 	pollFails  int
+
+	// seedbox is what the account held shortly before the last additions. It
+	// tells the torrents that Conveyarr added from those of the user.
+	seedboxMu sync.Mutex
+	seedbox   map[string]string
+	seedboxAt time.Time
 
 	kickSubmit, kickRemote, kickArr chan struct{}
 }
@@ -265,6 +272,7 @@ func (e *Engine) submit(it *Item) error {
 
 	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	defer cancel()
+	before, listErr := e.seedboxBefore(ctx)
 	var t debridlink.Torrent
 	var err error
 	if set.CachedOnly {
@@ -281,7 +289,15 @@ func (e *Engine) submit(it *Item) error {
 	it.busy = false
 	e.noteDebrid(err)
 	if err == nil {
-		owned := t.Created >= it.AddedAt.Add(-10*time.Minute).Unix()
+		// The creation date is no proof: adding a torrent that is already there
+		// resets it. When in doubt, the torrent belongs to the user.
+		owned := listErr == nil && !holds(before, t.ID, t.Hash)
+		if i := slices.Index(e.removals, t.ID); i >= 0 {
+			// Ours, waiting to be deleted, and now needed again.
+			e.removals = slices.Delete(e.removals, i, i+1)
+			e.db.PutMeta("removals", e.removals)
+			owned = true
+		}
 		if e.items[hash] != it { // deleted meanwhile
 			if owned {
 				e.queueRemoval(t.ID)
@@ -328,6 +344,34 @@ func (e *Engine) submit(it *Item) error {
 	it.notice = err.Error()
 	slog.Warn("ajout différé", "nom", it.Name, "raison", err, "nouvel essai dans", wait.Round(time.Second))
 	return nil
+}
+
+// seedboxBefore returns the content of the seedbox. The answer is reused for a
+// minute, so that a burst of additions costs one request.
+func (e *Engine) seedboxBefore(ctx context.Context) (map[string]string, error) {
+	e.seedboxMu.Lock()
+	defer e.seedboxMu.Unlock()
+	if e.seedbox != nil && time.Since(e.seedboxAt) < time.Minute {
+		return maps.Clone(e.seedbox), nil
+	}
+	m, err := e.Debrid.Seedbox(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.seedbox, e.seedboxAt = m, time.Now()
+	return maps.Clone(m), nil
+}
+
+func holds(seedbox map[string]string, id, hash string) bool {
+	if _, ok := seedbox[id]; ok {
+		return true
+	}
+	for _, h := range seedbox {
+		if strings.EqualFold(h, hash) {
+			return true
+		}
+	}
+	return false
 }
 
 // noteDebrid remembers the last API error for the interface.
@@ -612,6 +656,11 @@ func (e *Engine) runRemovals() {
 		e.mu.Unlock()
 		return
 	}
+	e.seedboxMu.Lock()
+	for _, id := range ids {
+		delete(e.seedbox, id)
+	}
+	e.seedboxMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.removals = slices.DeleteFunc(e.removals, func(id string) bool { return slices.Contains(ids, id) })

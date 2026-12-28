@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -73,6 +74,7 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 	// The secret goes through a private file, not the command line, which any
 	// local user can read.
 	conf := filepath.Join(configDir, "aria2.conf")
+	stopPrevious(ctx, conf)
 
 	go func() {
 		wait := time.Second
@@ -84,7 +86,8 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 			cmd := exec.CommandContext(ctx, path, "--conf-path="+conf, "--stop-with-process="+strconv.Itoa(os.Getpid()))
 			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 			cmd.WaitDelay = 8 * time.Second
-			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+			out := &tail{}
+			cmd.Stdout, cmd.Stderr = out, out
 			start := time.Now()
 			if err := cmd.Start(); err != nil {
 				slog.Error("démarrage d'aria2 impossible", "err", err)
@@ -95,7 +98,7 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 				if ctx.Err() != nil {
 					return
 				}
-				slog.Warn("aria2 s'est arrêté, redémarrage", "err", err)
+				slog.Warn("aria2 s'est arrêté, redémarrage", "err", err, "sortie", out.String())
 			}
 			if time.Since(start) > time.Minute {
 				wait = time.Second
@@ -108,6 +111,58 @@ func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func(
 		}
 	}()
 	return c, nil
+}
+
+// stopPrevious stops the aria2 of a Conveyarr that was killed. aria2 takes a
+// few seconds to notice it by itself, and two processes must not write to the
+// same files.
+func stopPrevious(ctx context.Context, conf string) {
+	raw, err := os.ReadFile(conf)
+	if err != nil {
+		return
+	}
+	old := &Client{http: &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}}
+	for line := range strings.Lines(string(raw)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch k {
+		case "rpc-listen-port":
+			old.url = "http://127.0.0.1:" + v + "/jsonrpc"
+		case "rpc-secret":
+			old.secret = v
+		}
+	}
+	if old.url == "" || old.secret == "" || old.call(ctx, nil, "aria2.forceShutdown") != nil {
+		return
+	}
+	for range 50 {
+		if _, err := old.Version(ctx); err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// tail keeps the end of aria2's output, to explain an unexpected stop. aria2
+// also reports download errors there, but those already come through RPC.
+type tail struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if n := len(t.b); n > 1000 {
+		t.b = append([]byte(nil), t.b[n-1000:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.b))
 }
 
 func (c *Client) config(port int, dir string, t Tuning) string {

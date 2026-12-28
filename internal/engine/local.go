@@ -53,6 +53,9 @@ func (e *Engine) localTick() {
 			continue // deleted meanwhile
 		}
 		f.speed, f.conns = st.Speed, st.Conns
+		if it.Paused {
+			f.speed, f.conns = 0, 0 // aria2's average takes a while to drop
+		}
 		if st.Completed > 0 {
 			f.completed = st.Completed
 		}
