@@ -1,20 +1,22 @@
-# Exemple complet. Si tu as déjà Radarr, Sonarr et Prowlarr, ne garde que le
-# service conveyarr et vérifie que les quatre partagent le même dossier /data.
+# Si tu as déjà ces applications, ajoute x-commun et le service conveyarr à ton
+# projet. Partage le réseau et monte le même /data que dans Radarr et Sonarr.
 x-commun: &commun
   restart: unless-stopped
   environment: &env
-    PUID: 1000
-    PGID: 1000
-    UMASK: "002"
-    TZ: Europe/Paris
+    PUID: ${PUID:-1000}
+    PGID: ${PGID:-1000}
+    UMASK: ${UMASK:-002}
+    TZ: ${TZ:-Europe/Paris}
 
 services:
   conveyarr:
     <<: *commun
     image: ghcr.io/itsmariusbc/conveyarr:latest
-    container_name: conveyarr
+    environment:
+      <<: *env
+      CONVEYARR_PORT: ${CONVEYARR_PORT:-8585}
     ports:
-      - 8585:8585
+      - "${CONVEYARR_PORT:-8585}:${CONVEYARR_PORT:-8585}"
     volumes:
       - ./config/conveyarr:/config
       - ./data:/data
@@ -22,7 +24,6 @@ services:
   radarr:
     <<: *commun
     image: lscr.io/linuxserver/radarr:latest
-    container_name: radarr
     ports:
       - 7878:7878
     volumes:
@@ -32,7 +33,6 @@ services:
   sonarr:
     <<: *commun
     image: lscr.io/linuxserver/sonarr:latest
-    container_name: sonarr
     ports:
       - 8989:8989
     volumes:
@@ -42,7 +42,6 @@ services:
   prowlarr:
     <<: *commun
     image: lscr.io/linuxserver/prowlarr:latest
-    container_name: prowlarr
     ports:
       - 9696:9696
     volumes:
