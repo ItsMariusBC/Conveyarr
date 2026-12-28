@@ -72,6 +72,14 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 
 	private("GET /api/state", s.apiState)
+	private("GET /api/items/{hash}/files", func(w http.ResponseWriter, r *http.Request) {
+		v, ok := s.Engine.Item(r.PathValue("hash"))
+		if !ok {
+			fail(w, http.StatusNotFound, engine.ErrNotFound.Error())
+			return
+		}
+		writeJSON(w, 200, v.Files)
+	})
 	private("POST /api/add", s.apiAdd)
 	private("POST /api/items/{hash}/pause", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) }))
 	private("POST /api/items/{hash}/resume", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) }))
@@ -228,17 +236,18 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	type app struct {
-		ID       string `json:"id"`
-		Kind     string `json:"kind"`
-		Name     string `json:"name"`
-		Category string `json:"category"`
+		ID        string `json:"id"`
+		Kind      string `json:"kind"`
+		Name      string `json:"name"`
+		Category  string `json:"category"`
+		Connected bool   `json:"connected"`
 	}
 	apps := []app{}
 	for _, i := range set.Arrs {
-		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category})
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0})
 	}
 	out := map[string]any{
-		"items": s.Engine.List(), "status": s.Engine.Status(), "apps": apps,
+		"items": s.Engine.Summaries(), "status": s.Engine.Status(), "apps": apps,
 		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
 	}
 	if set.DebridKey != "" {

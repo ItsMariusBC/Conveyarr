@@ -41,7 +41,8 @@ export interface Transfer {
   contentPath: string
   addedAt: number
   doneAt: number
-  files: TransferFile[] | null
+  fileCount: number
+  wanted: number
 }
 
 export type AppKind = 'radarr' | 'sonarr' | 'prowlarr'
@@ -65,7 +66,7 @@ export interface Account {
 export interface State {
   items: Transfer[]
   status: { debridError: string; ariaReady: boolean; diskFree: number; diskTotal: number }
-  apps: AppRef[]
+  apps: (AppRef & { connected: boolean })[]
   categories: string[]
   hasKey: boolean
   account?: Account
@@ -156,6 +157,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (path === '/settings') return Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
+  if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')

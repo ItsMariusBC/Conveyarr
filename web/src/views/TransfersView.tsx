@@ -1,14 +1,18 @@
 import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, message, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
+import { api, message, useApi, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
 import { Belt, eta } from '../Belt'
 import { bytes, clock, count, percent, speed } from '../format'
-import { Button, Check, cx, Dialog, Empty, IconButton, Name, Note, Page, useToast } from '../ui'
+import { Button, Check, cx, Dialog, Empty, IconButton, Loading, Name, Note, Page, useToast } from '../ui'
+
+function importer(t: Transfer, apps: AppRef[]) {
+  return apps.find((a) => a.id === t.appId) ?? apps.find((a) => t.category && a.category === t.category)
+}
 
 const filters = [
   { id: 'all', label: 'Tous', match: () => true },
-  { id: 'active', label: 'En cours', match: (t: Transfer) => ['pending', 'remote', 'local'].includes(t.phase) },
-  { id: 'done', label: 'À importer', match: (t: Transfer) => t.phase === 'done' },
+  { id: 'active', label: 'En cours', match: (t: Transfer) => !t.paused && ['pending', 'remote', 'local'].includes(t.phase) },
+  { id: 'done', label: 'À importer', match: (t: Transfer, apps: AppRef[]) => t.phase === 'done' && !t.imported && !!importer(t, apps) },
   { id: 'failed', label: 'En échec', match: (t: Transfer) => t.phase === 'failed' },
 ] as const
 
@@ -18,8 +22,10 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   const [pending, setPending] = useState<Record<string, string>>({})
   const toast = useToast()
   const { items, apps } = state
-  const shown = items.filter(filters.find((f) => f.id === filter)!.match)
   const importers = apps.filter((a) => a.kind !== 'prowlarr')
+  const ready = state.hasKey && state.account?.ok && importers.some((a) => a.connected)
+  const selected = filters.find((f) => f.id === filter)!
+  const shown = items.filter((t) => selected.match(t, importers))
   const prioritizing = Object.values(pending).includes('top')
   const target = deleting && items.find((t) => t.hash === deleting.hash && t.addedAt === deleting.addedAt)
   useEffect(() => {
@@ -41,7 +47,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   return (
     <Page title="Transferts" aside={<Summary state={state} />}>
       <Warnings state={state} />
-      {(!state.hasKey || importers.length === 0) && <FirstSteps state={state} />}
+      {!ready && <FirstSteps state={state} />}
 
       {items.length > 0 && (
         <div role="group" aria-label="Filtrer les transferts" className="mb-3 flex flex-wrap gap-1">
@@ -53,7 +59,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
               onClick={() => setFilter(f.id)}
               className={cx('min-h-9 rounded-md px-2.5 text-sm sm:px-3 font-medium transition-colors', filter === f.id ? 'bg-strong text-on-strong' : 'text-muted hover:text-ink')}
             >
-              {f.label} <span className="tabular-nums opacity-75">{items.filter(f.match).length}</span>
+              {f.label} <span className="tabular-nums opacity-75">{items.filter((t) => f.match(t, importers)).length}</span>
             </button>
           ))}
         </div>
@@ -65,7 +71,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
             <Row
               key={t.hash}
               transfer={t}
-              app={importers.find((a) => t.appId ? a.id === t.appId : a.category === t.category)}
+              app={importer(t, importers)}
               busy={!!pending[t.hash]}
               prioritizing={prioritizing}
               act={(a) => act(t, a)}
@@ -75,7 +81,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         </ul>
       ) : items.length > 0 ? (
         <Empty title="Rien dans cette liste" />
-      ) : state.hasKey && importers.length > 0 ? (
+      ) : ready ? (
         <Empty title="Aucun transfert en cours">
           <p>Radarr et Sonarr enverront leurs torrents ici. Tu peux aussi en ajouter un toi-même.</p>
           <Button onClick={onAdd} className="mt-4">
@@ -130,9 +136,9 @@ function Warnings({ state }: { state: State }) {
 
 function FirstSteps({ state }: { state: State }) {
   const steps = [
-    { done: state.hasKey, title: 'Enregistre ta clé Debrid-Link', text: 'Conveyarr ajoute les torrents sur ton compte et récupère les fichiers.' },
-    { done: state.apps.some((a) => a.kind !== 'prowlarr'), title: 'Connecte Radarr et Sonarr', text: 'Conveyarr se déclare lui-même comme client de téléchargement.' },
-    { done: state.apps.some((a) => a.kind === 'prowlarr'), title: 'Connecte Prowlarr', text: 'Facultatif : pour chercher et lancer des torrents depuis Conveyarr.' },
+    { done: state.hasKey && state.account?.ok, title: 'Enregistre ta clé Debrid-Link', text: state.hasKey && !state.account ? 'Vérification en cours…' : 'Conveyarr vérifie ta clé dans les réglages.' },
+    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur « Connecter ».' },
+    { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
   ]
   return (
     <section className="mb-6 rounded-lg border border-line bg-surface p-5 sm:p-6">
@@ -159,18 +165,17 @@ function FirstSteps({ state }: { state: State }) {
 }
 
 function Row({ transfer: t, app, busy, prioritizing, act, onDelete }: { transfer: Transfer; app?: AppRef; busy: boolean; prioritizing: boolean; act: (a: string) => void; onDelete: () => void }) {
-  const [open, setOpen] = useState(false)
-  const files = t.files ?? []
-  const wanted = files.filter((f) => !f.skip)
+  const [expanded, setExpanded] = useState(false)
+  const open = expanded && t.fileCount > 0
   const active = t.phase === 'remote' || t.phase === 'local' || t.phase === 'pending'
-  const facts = [t.size > 0 && bytes(t.size), wanted.length > 1 && count(wanted.length, 'fichier'), eta(t), t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
+  const facts = [t.size > 0 && bytes(t.size), t.wanted > 1 && count(t.wanted, 'fichier'), eta(t), t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
   const reason = t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
 
   return (
-    <li className="p-4 sm:px-5">
+    <li className="p-4 [content-visibility:auto] [contain-intrinsic-size:auto_10rem] sm:px-5">
       <div className="flex items-start gap-2">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} disabled={!files.length} className="group -m-1 flex min-w-0 flex-1 items-start gap-1.5 rounded p-1 text-left">
-          <ChevronRight size={18} aria-hidden="true" className={cx('mt-0.5 shrink-0 text-muted transition-transform', open && 'rotate-90', !files.length && 'opacity-0')} />
+        <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} disabled={!t.fileCount} className="group -m-1 flex min-w-0 flex-1 items-start gap-1.5 rounded p-1 text-left">
+          <ChevronRight size={18} aria-hidden="true" className={cx('mt-0.5 shrink-0 text-muted transition-transform', open && 'rotate-90', !t.fileCount && 'opacity-0')} />
           <span className="min-w-0">
             <span className="block font-semibold [overflow-wrap:anywhere]"><Name>{t.name || t.hash}</Name></span>
             <span className="block text-sm text-muted tabular-nums">{facts.join(' · ')}</span>
@@ -200,13 +205,15 @@ function Row({ transfer: t, app, busy, prioritizing, act, onDelete }: { transfer
       <div className="mt-3 sm:pl-6">
         <Belt transfer={t} app={app} />
         {reason && <p className={cx('mt-2.5 text-sm text-pretty [overflow-wrap:anywhere]', t.phase === 'local' || t.phase === 'pending' || t.phase === 'remote' ? 'text-muted' : 'text-bad-ink')}>{reason}</p>}
-        {open && <Files files={files} transfer={t} />}
+        {open && <Files transfer={t} />}
       </div>
     </li>
   )
 }
 
-function Files({ files, transfer: t }: { files: TransferFile[]; transfer: Transfer }) {
+function Files({ transfer: t }: { transfer: Transfer }) {
+  const { data: files, error, refresh } = useApi<TransferFile[]>(`/items/${t.hash}/files`, 1500)
+  if (!files) return <Loading error={error} retry={refresh} />
   const status = (f: TransferFile) => {
     if (f.skip) return 'ignoré'
     if (f.done) return 'téléchargé'
@@ -216,6 +223,7 @@ function Files({ files, transfer: t }: { files: TransferFile[]; transfer: Transf
   }
   return (
     <div className="mt-4 text-sm">
+      {error && <Note tone="bad">{error}</Note>}
       <ul className="max-h-96 divide-y divide-line overflow-y-auto border-y border-line">
         {files.map((f) => (
           <li key={f.path} className={cx('flex flex-wrap justify-between gap-x-4 py-2', f.skip && 'text-muted')}>
