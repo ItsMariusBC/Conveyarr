@@ -162,7 +162,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
                 href={`#/${id}`}
                 aria-current={tab === id ? 'page' : undefined}
                 className={cx(
-                  'flex min-h-10 items-center gap-2 border-b-2 px-1 text-sm font-medium transition-colors sm:min-h-12 sm:px-3 lg:min-h-16',
+                  'flex min-h-10 items-center gap-2 border-b-2 text-[13px] font-medium transition-colors sm:min-h-12 sm:px-3 sm:text-sm lg:min-h-16',
                   tab === id ? 'border-ink' : 'border-transparent text-muted hover:text-ink',
                 )}
               >

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -389,7 +390,8 @@ func TestStateAndFiles(t *testing.T) {
 	it := engine.Item{Hash: hash, Phase: engine.Remote, Files: []*engine.File{
 		{Path: "episode.mkv", Size: 400, Completed: 80}, {Path: "sample.mkv", Size: 10, Skip: true},
 	}}
-	if err := s.DB.PutItem(hash, &it); err != nil {
+	failed := engine.Item{Hash: strings.Repeat("b", 40), Phase: engine.Failed}
+	if err := errors.Join(s.DB.PutItem(hash, &it), s.DB.PutItem(failed.Hash, &failed)); err != nil {
 		t.Fatal(err)
 	}
 	cfg := s.Engine.Config
@@ -428,6 +430,10 @@ func TestStateAndFiles(t *testing.T) {
 		t.Errorf("files: %+v, %v", files, err)
 	}
 	get("/api/items/absent/files", 404)
+	// Adding a failed torrent again restarts it: it is not a duplicate.
+	if known := s.knownTorrents(); !known[hash] || known[failed.Hash] {
+		t.Error(known)
+	}
 }
 
 func TestDownloadRate(t *testing.T) {
@@ -446,6 +452,41 @@ func TestDownloadRate(t *testing.T) {
 		h.ServeHTTP(w, req)
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("%s: %s", path, w.Body)
+		}
+	}
+}
+
+func TestExistingClientIsRecognized(t *testing.T) {
+	s := appServer(t)
+	const own = `[{"id":7,"name":"Conveyarr","implementation":"QBittorrent","enable":true,"protocol":"torrent","fields":[
+		{"name":"host","value":"conveyarr"},{"name":"port","value":8585},{"name":"useSsl","value":false},{"name":"movieCategory","value":"films"}]}]`
+	clients := strings.Replace(own, "films", "autre", 1)
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/downloadclient") {
+			fmt.Fprint(w, clients)
+			return
+		}
+		fmt.Fprint(w, `{"appName":"Radarr","version":"5.0"}`)
+	}))
+	defer app.Close()
+	if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		set.PublicURL = "http://conveyarr:8585"
+		set.Arrs = []arr.Instance{{ID: "r", Kind: arr.Radarr, Name: "Radarr", URL: app.URL, Category: "films"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		clients string
+		want    int
+	}{{clients, 0}, {own, 7}, {`[]`, 0}} {
+		clients = step.clients
+		req := httptest.NewRequest("GET", "/", nil)
+		req.SetPathValue("id", "r")
+		w := httptest.NewRecorder()
+		s.apiArrStatus(w, req)
+		if got := s.Engine.Config.Get().Arrs[0].ClientID; got != step.want {
+			t.Errorf("client %d, want %d: %s", got, step.want, w.Body)
 		}
 	}
 }

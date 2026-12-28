@@ -298,7 +298,7 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
     }
   }
   return (
-    <Dialog title={app.id ? `Modifier ${label}` : `Ajouter ${label}`} onClose={onClose}>
+    <Dialog title={app.id ? `Modifier ${app.name}` : `Ajouter ${label}`} onClose={onClose}>
       <form
         className="space-y-4"
         onSubmit={(e) => {

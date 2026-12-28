@@ -288,10 +288,13 @@ type addResult struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// knownTorrents leaves out the failed ones: adding them again restarts them.
 func (s *Server) knownTorrents() map[string]bool {
 	known := make(map[string]bool)
 	for _, v := range s.Engine.Summaries() {
-		known[v.Hash] = true
+		if v.Phase != engine.Failed {
+			known[v.Hash] = true
+		}
 	}
 	return known
 }
@@ -538,10 +541,20 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.Engine.Config.Get()
-	client, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
-	out := map[string]any{"version": version, "connected": connected, "configured": client != ""}
+	id, _, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+	out := map[string]any{"version": version, "connected": connected, "configured": id != 0}
 	if err != nil {
 		out["error"] = err.Error()
+	} else if (connected || id == 0) && id != inst.ClientID {
+		// The client may have been declared by hand, or deleted since.
+		if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+			if n := slices.Index(set.Arrs, inst); n >= 0 {
+				set.Arrs[n].ClientID = id
+			}
+			return nil
+		}); err != nil {
+			slog.Error("client de l’application non enregistré", "app", inst.Name, "err", err)
+		}
 	}
 	writeJSON(w, 200, out)
 }

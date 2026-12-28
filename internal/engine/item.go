@@ -357,7 +357,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		case !it.observedAt.IsZero():
 			v.IdleSeconds = int64(it.Idle.Seconds())
 			v.Stalled = it.Idle > 2*time.Minute
-		case it.maint || it.advancedAt.IsZero():
+		case it.advancedAt.IsZero():
 			v.RemoteWait = "suivi indisponible"
 		case it.remoteStatus == debridlink.StatusQueued:
 			v.RemoteWait = "en file"

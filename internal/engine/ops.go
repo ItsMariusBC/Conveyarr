@@ -564,7 +564,7 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 		}
 		q := queue[j.it.Hash]
 		if !checked && q.ID > 0 {
-			client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+			_, client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
 			if err != nil {
 				slog.Warn("client impossible à vérifier", "app", inst.Name, "err", err)
 			}

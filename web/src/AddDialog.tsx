@@ -118,7 +118,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
       results.forEach((r, i) => {
         if (r.status !== 'rejected') return
         const item = i < lines.length ? `Lien ${errors.length + 1}` : `Fichier ${++fileNumber}`
-        errors.push(`${item} — ${r.error}`)
+        errors.push(`${item} : ${r.error}`)
       })
       if (!errors.length) {
         toast(summary)

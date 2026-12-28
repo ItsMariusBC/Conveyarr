@@ -365,7 +365,7 @@ func TestClientStatus(t *testing.T) {
 		}
 		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/downloadclient": body(value)})
 		i.ClientID = 7
-		name, connected, err := i.ClientStatus(t.Context(), ep)
+		_, name, connected, err := i.ClientStatus(t.Context(), ep)
 		if err != nil || name != "Conveyarr" || connected != (change == "") {
 			t.Errorf("%s: client %q, connected %v, err %v", change, name, connected, err)
 		}
@@ -395,7 +395,7 @@ func TestOwnClient(t *testing.T) {
 	} {
 		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/downloadclient": body("[" + c.clients + "]")})
 		i.ClientID = 7
-		got, connected, err := i.ClientStatus(t.Context(), ep)
+		_, got, connected, err := i.ClientStatus(t.Context(), ep)
 		if got != c.want || connected != (c.want != "") || (err != nil) != c.refused {
 			t.Errorf("%s: client %q, connected %v, %v", name, got, connected, err)
 		}

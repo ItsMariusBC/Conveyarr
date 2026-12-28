@@ -23,7 +23,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   const toast = useToast()
   const { items, apps } = state
   const importers = apps.filter((a) => a.kind !== 'prowlarr')
-  const ready = state.hasKey && state.account?.ok && importers.some((a) => a.connected)
+  const ready = state.hasKey && importers.some((a) => a.connected)
   const selected = filters.find((f) => f.id === filter)!
   const shown = items.filter((t) => selected.match(t, importers))
   const prioritizing = Object.values(pending).includes('top')
@@ -288,7 +288,7 @@ function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; o
         {done ? (
           <Check label="Supprimer aussi les fichiers téléchargés" checked={files} onChange={setFiles} />
         ) : (
-          <p className="text-sm text-muted">Les fichiers déjà téléchargés restent sur ton serveur.</p>
+          <p className="text-sm text-muted">Les fichiers terminés restent sur ton serveur, les autres sont effacés.</p>
         )}
       </fieldset>
       {error && <div className="mt-4"><Note tone="bad">{error}</Note></div>}
