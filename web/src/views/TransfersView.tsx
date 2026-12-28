@@ -1,6 +1,6 @@
 import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
-import { api, message, type AppRef, type State, type Transfer, type TransferFile } from '../api'
+import { useEffect, useState, type ReactNode } from 'react'
+import { api, message, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
 import { Belt, eta } from '../Belt'
 import { bytes, count, percent, speed } from '../format'
 import { Button, Check, cx, Dialog, Empty, IconButton, Name, Note, Page, useToast } from '../ui'
@@ -12,20 +12,29 @@ const filters = [
   { id: 'failed', label: 'En échec', match: (t: Transfer) => t.phase === 'failed' },
 ] as const
 
-export function TransfersView({ state, refresh, onAdd }: { state: State; refresh: () => Promise<void>; onAdd: () => void }) {
+export function TransfersView({ state, refresh, onAdd }: { state: State; refresh: RefreshState; onAdd: () => void }) {
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
-  const [deleting, setDeleting] = useState<Transfer>()
+  const [deleting, setDeleting] = useState<Pick<Transfer, 'hash' | 'addedAt'>>()
+  const [pending, setPending] = useState<Record<string, string>>({})
   const toast = useToast()
   const { items, apps } = state
   const shown = items.filter(filters.find((f) => f.id === filter)!.match)
   const importers = apps.filter((a) => a.kind !== 'prowlarr')
+  const prioritizing = Object.values(pending).includes('top')
+  const target = deleting && items.find((t) => t.hash === deleting.hash && t.addedAt === deleting.addedAt)
+  useEffect(() => {
+    if (!target) setDeleting(undefined)
+  }, [target])
 
   const act = async (t: Transfer, action: string) => {
+    setPending((p) => ({ ...p, [t.hash]: action }))
     try {
       await api('POST', `/items/${t.hash}/${action}`)
       await refresh()
     } catch (e) {
       toast(message(e), 'bad')
+    } finally {
+      setPending(({ [t.hash]: _, ...rest }) => rest)
     }
   }
 
@@ -53,7 +62,15 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
       {shown.length > 0 ? (
         <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
           {shown.map((t) => (
-            <Row key={t.hash} transfer={t} app={importers.find((a) => a.category === t.category)} act={(a) => act(t, a)} onDelete={() => setDeleting(t)} />
+            <Row
+              key={t.hash}
+              transfer={t}
+              app={importers.find((a) => a.category === t.category)}
+              busy={!!pending[t.hash]}
+              prioritizing={prioritizing}
+              act={(a) => act(t, a)}
+              onDelete={() => setDeleting({ hash: t.hash, addedAt: t.addedAt })}
+            />
           ))}
         </ul>
       ) : items.length > 0 ? (
@@ -67,7 +84,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         </Empty>
       ) : null}
 
-      {deleting && <DeleteDialog transfer={deleting} onClose={() => setDeleting(undefined)} refresh={refresh} />}
+      {target && <DeleteDialog transfer={target} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
     </Page>
   )
 }
@@ -140,7 +157,7 @@ function FirstSteps({ state }: { state: State }) {
   )
 }
 
-function Row({ transfer: t, app, act, onDelete }: { transfer: Transfer; app?: AppRef; act: (a: string) => void; onDelete: () => void }) {
+function Row({ transfer: t, app, busy, prioritizing, act, onDelete }: { transfer: Transfer; app?: AppRef; busy: boolean; prioritizing: boolean; act: (a: string) => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false)
   const files = t.files ?? []
   const wanted = files.filter((f) => !f.skip)
@@ -160,21 +177,21 @@ function Row({ transfer: t, app, act, onDelete }: { transfer: Transfer; app?: Ap
         </button>
         <div className="-my-1 flex shrink-0 max-sm:-mr-2">
           {t.phase === 'failed' && (
-            <IconButton label="Réessayer" onClick={() => act('retry')}>
+            <IconButton label="Réessayer" disabled={busy} onClick={() => act('retry')}>
               <RotateCcw size={18} />
             </IconButton>
           )}
           {active && (
             <>
-              <IconButton label="Mettre en tête de file" onClick={() => act('top')} className="max-sm:hidden">
+              <IconButton label="Mettre en tête de file" disabled={busy || prioritizing} onClick={() => act('top')} className="max-sm:hidden">
                 <ArrowUpToLine size={18} />
               </IconButton>
-              <IconButton label={t.paused ? 'Reprendre' : 'Mettre en pause'} onClick={() => act(t.paused ? 'resume' : 'pause')}>
+              <IconButton label={t.paused ? 'Reprendre' : 'Mettre en pause'} disabled={busy} onClick={() => act(t.paused ? 'resume' : 'pause')}>
                 {t.paused ? <Play size={18} /> : <Pause size={18} />}
               </IconButton>
             </>
           )}
-          <IconButton label="Supprimer" onClick={onDelete}>
+          <IconButton label="Supprimer" disabled={busy} onClick={onDelete}>
             <Trash2 size={18} />
           </IconButton>
         </div>
@@ -215,35 +232,46 @@ function Files({ files, transfer: t }: { files: TransferFile[]; transfer: Transf
   )
 }
 
-function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; onClose: () => void; refresh: () => Promise<void> }) {
-  const [files, setFiles] = useState(true)
+function DeleteDialog({ transfer: t, onClose, refresh }: { transfer: Transfer; onClose: () => void; refresh: RefreshState }) {
+  const [files, setFiles] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
   const toast = useToast()
   const done = t.phase === 'done'
   const remove = async () => {
     setBusy(true)
+    setError(undefined)
+    const latest = await refresh()
+    const current = latest?.items.find((item) => item.hash === t.hash && item.addedAt === t.addedAt)
+    if (!current || (current.phase === 'done') !== done) {
+      setError(latest ? 'Le transfert a changé. Vérifie ton choix avant de confirmer.' : 'Impossible de vérifier le transfert. Réessaie.')
+      setBusy(false)
+      return
+    }
     try {
-      await api('DELETE', `/items/${t.hash}?files=${!done || files ? 1 : 0}`)
+      await api('DELETE', `/items/${t.hash}?files=${done && files ? 1 : 0}`)
       toast('Transfert supprimé')
-      onClose()
       await refresh()
+      onClose()
     } catch (e) {
-      toast(message(e), 'bad')
+      setError(message(e))
+      await refresh()
       setBusy(false)
     }
   }
   return (
-    <Dialog title="Supprimer ce transfert ?" onClose={onClose}>
+    <Dialog title="Supprimer ce transfert ?" onClose={onClose} busy={busy}>
       <p className="[overflow-wrap:anywhere]"><Name>{t.name || t.hash}</Name></p>
-      <div className="mt-4">
+      <fieldset className="mt-4" disabled={busy}>
         {done ? (
           <Check label="Supprimer aussi les fichiers téléchargés" checked={files} onChange={setFiles} />
         ) : (
           <p className="text-sm text-muted">Les fichiers déjà commencés sont effacés.</p>
         )}
-      </div>
+      </fieldset>
+      {error && <div className="mt-4"><Note tone="bad">{error}</Note></div>}
       <div className="mt-6 flex justify-end gap-2">
-        <Button onClick={onClose}>Annuler</Button>
+        <Button onClick={onClose} disabled={busy}>Annuler</Button>
         <Button tone="danger" busy={busy} onClick={remove}>
           Supprimer
         </Button>

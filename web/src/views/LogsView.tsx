@@ -1,12 +1,13 @@
 import { useApi, type LogLine } from '../api'
 import { clock, day } from '../format'
-import { cx, Empty, Note, Page } from '../ui'
+import { cx, Empty, Loading, Note, Page } from '../ui'
 
 export function LogsView() {
-  const { data, error } = useApi<LogLine[]>('/logs', 3000)
+  const { data, error, refresh } = useApi<LogLine[]>('/logs', 3000)
   return (
     <Page title="Journal">
-      {error && <Note tone="bad">{error}</Note>}
+      {!data && <Loading error={error} retry={refresh} />}
+      {data && error && <Note tone="bad">{error}</Note>}
       {data?.length === 0 && <Empty title="Journal vide" />}
       {!!data?.length && (
         <ol className="divide-y divide-line rounded-lg border border-line bg-surface text-sm">

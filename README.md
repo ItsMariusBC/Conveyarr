@@ -140,6 +140,10 @@ des dossiers distincts et d'autres ports hôtes pour chaque service.
 - **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
   affichés en haut des transferts.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
+  Pour le servir sous `/conveyarr/`, redirige `/conveyarr` vers `/conveyarr/`
+  et retire le préfixe avant de transmettre chaque requête à Conveyarr.
+  Si tes applications passent par ce proxy, indique aussi le préfixe dans
+  l’adresse de Conveyarr dans les réglages.
 - **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
   tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
 
