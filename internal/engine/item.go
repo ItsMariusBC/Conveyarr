@@ -23,14 +23,14 @@ const (
 	FailSubmission = "submission" // no evidence against this release
 	FailRejected   = "rejected"   // Debrid-Link refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
-	FailNoFiles    = "nofiles"    // only junk inside
+	FailNoFiles    = "nofiles"    // all files were filtered out
 	FailGone       = "gone"       // deleted from the seedbox
 	FailLocal      = "local"      // download or disk problem on this side
 )
 
 // badRelease reports whether another release could succeed.
 func badRelease(kind string) bool {
-	return kind == FailRejected || kind == FailStalled || kind == FailNoFiles
+	return kind == FailRejected || kind == FailStalled
 }
 
 // File is one file of a torrent.

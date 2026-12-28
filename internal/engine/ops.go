@@ -115,6 +115,9 @@ func retry(it *Item) {
 	it.nextTry, it.attempts, it.Resubmits, it.missing = time.Time{}, 0, 0, 0
 	for _, f := range it.Files {
 		f.retries, f.next, f.sizeRetried = 0, time.Time{}, false
+		if it.RemoteID != "" && f.GID == "" {
+			f.url = ""
+		}
 	}
 	if it.Phase != Failed {
 		return
@@ -133,7 +136,7 @@ func retry(it *Item) {
 	default:
 		it.Phase = Pending
 		if replan {
-			it.Files = nil // apply the current filters
+			it.Incomplete = true // replan even if the file IDs have not changed
 		}
 	}
 }

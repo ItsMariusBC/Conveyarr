@@ -831,6 +831,13 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 				f := old[n.Path]
 				stable = stable && f != nil && f.Size == n.Size
 				if f != nil {
+					f.Skip = n.Skip && !f.Done
+					if f.Skip {
+						it.stopFile(f)
+					}
+					if f.ID != n.ID {
+						f.retries, f.next = 0, time.Time{}
+					}
 					it.Files[i] = f
 					delete(old, n.Path)
 				}
@@ -845,8 +852,14 @@ func (e *Engine) applyTorrent(it *Item, t debridlink.Torrent, set Settings) {
 		it.Incomplete = !known && sum != it.TotalSize && !(finished && stable)
 		it.confirming = it.Incomplete && finished
 		if !it.Incomplete && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
-			it.setFailed(FailNoFiles, "aucun fichier utile dans ce torrent")
-			kick(e.kickArr)
+			var excluded []string
+			for _, f := range it.Files {
+				ext := strings.ToLower(filepath.Ext(f.Path))
+				if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
+					excluded = append(excluded, ext)
+				}
+			}
+			it.setFailed(FailNoFiles, "Tous les fichiers sont exclus. Vérifie les extensions dans tes réglages ("+strings.Join(excluded, ", ")+"), puis réessaie.")
 			return
 		}
 		// A size check can fail the item and stop every other file.
@@ -1156,9 +1169,10 @@ func (e *Engine) markMissing(it *Item) {
 
 // lost adds a torrent that vanished from the seedbox again.
 func (e *Engine) lost(it *Item) {
-	it.missing, it.RemoteID, it.Owned = 0, "", false
-	it.RemoteDoneAt = time.Time{}
-	if it.Resubmits++; it.Resubmits > 2 {
+	attempt := it.Resubmits + 1
+	it.resetAccount()
+	it.Resubmits = attempt
+	if attempt > 2 {
 		it.setFailed(FailGone, "le torrent a disparu de la seedbox Debrid-Link")
 	} else {
 		it.Phase, it.nextTry = Pending, time.Time{}

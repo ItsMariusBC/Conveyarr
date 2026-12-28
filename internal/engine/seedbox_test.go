@@ -1025,3 +1025,63 @@ func TestRemoteProblemClears(t *testing.T) {
 		t.Error("stale pause", it.notice)
 	}
 }
+
+func TestReplanUsesCurrentFilters(t *testing.T) {
+	e := fileEngine(t)
+	it := &Item{Phase: Remote, Files: []*File{
+		{ID: "old1", Path: "A.mkv", Size: 10, Done: true},
+		{ID: "old2", Path: "B.mkv", Size: 10, GID: "active", Completed: 5},
+		{ID: "old3", Path: "C.mp4", Size: 10, Skip: true, retries: 4, next: time.Now().Add(time.Hour)},
+	}}
+	var tor debridlink.Torrent
+	if err := json.Unmarshal([]byte(`{"id":"s","totalSize":30,"files":[
+		{"id":"1","name":"A.mkv","size":10},{"id":"2","name":"B.mkv","size":10},
+		{"id":"3","name":"C.mp4","size":10,"downloadPercent":100,"downloadUrl":"c"}]}`), &tor); err != nil {
+		t.Fatal(err)
+	}
+	e.applyTorrent(it, tor, Settings{IgnoreExt: []string{"mkv"}})
+	a, b, c := it.Files[0], it.Files[1], it.Files[2]
+	if a.Skip || !a.Done || !b.Skip || b.Completed != 5 || !slices.Contains(it.Stopping, "active") || !c.ready() || !c.next.IsZero() || c.retries != 0 {
+		t.Fatal(a, b, c, it.Stopping)
+	}
+}
+
+func TestRetryFilteredTorrent(t *testing.T) {
+	e := seedboxEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"success":true,"value":{"id":"s","status":8,"totalSize":10,"files":[{"id":"a","name":"E01.MKV","size":10,"downloadPercent":100,"downloadUrl":"a"}]}}`)
+	})
+	e.Config.s.IgnoreExt = []string{"mkv", "exe"}
+	h, err := e.Add(AddRequest{Magnet: seedMagnet("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.item(h)
+	if it.Phase != Failed || badRelease(it.ErrorKind) || !strings.Contains(it.Error, "mkv") || strings.Contains(it.Error, "exe") {
+		t.Errorf("blamed the release or wrong extension: %s (%s)", it.Error, it.ErrorKind)
+	}
+	e.Config.s.IgnoreExt = nil
+	if err := e.Retry(h); err != nil {
+		t.Fatal(err)
+	}
+	e.submitTick()
+	if it.Phase != Local || len(e.nextFiles(1, 0)) != 1 {
+		t.Fatal("filter still applied", it)
+	}
+}
+
+func TestLostClearsRemoteProgress(t *testing.T) {
+	e := fileEngine(t)
+	it, f := localItem(t, e)
+	f.Completed, f.next, f.retries = 30, time.Now(), 2
+	it.Cached, it.RemotePercent, it.remoteSpeed, it.peers = true, 100, 10, 2
+	it.noURLSince, it.RemoteDoneAt = time.Now(), time.Now()
+	e.lost(it)
+	e.applyTorrent(it, debridlink.Torrent{ID: "new"}, Settings{})
+	if it.Resubmits != 1 || it.Cached || it.RemotePercent != 0 || it.remoteSpeed != 0 || it.peers != 0 || !it.RemoteDoneAt.IsZero() || !it.noURLSince.IsZero() || f.ready() || f.url != "" || !f.next.IsZero() || f.retries != 0 || f.Completed != 30 {
+		t.Fatalf("stale state: %+v %+v", it, f)
+	}
+	it.Phase, f.url, f.Percent = Remote, "old", 100
+	if err := e.Retry(it.Hash); err != nil || !it.needsURL() {
+		t.Fatal("retry kept the link", err)
+	}
+}
