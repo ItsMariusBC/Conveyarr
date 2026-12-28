@@ -49,11 +49,9 @@ type Engine struct {
 
 	nextRemoval time.Time // after a failed deletion
 
-	// seedbox is what the account held shortly before the last additions. It
-	// tells the torrents that Conveyarr added from those of the user.
-	seedboxMu sync.Mutex
-	seedbox   map[string]string
-	seedboxAt time.Time
+	// Only one change to the seedbox at a time. Readers never wait on HTTP.
+	mutating bool
+	account  string
 
 	kickSubmit, kickRemote, kickArr chan struct{}
 }
@@ -73,8 +71,10 @@ type rejection struct {
 
 // removal is a torrent to delete from the seedbox, not before After.
 type removal struct {
-	ID    string    `json:"id"`
-	After time.Time `json:"after,omitzero"`
+	Account string    `json:"account,omitempty"`
+	Hash    string    `json:"hash,omitempty"`
+	ID      string    `json:"id"`
+	After   time.Time `json:"after,omitzero"`
 }
 
 func (e *RejectError) Error() string { return e.Msg }
@@ -88,6 +88,11 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 		Config: cfg, Debrid: dl, Aria: aria, db: db, root: root,
 		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, rejected: map[string]rejection{}, arrDown: map[string]bool{},
 		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
+	}
+	if dl != nil {
+		set := cfg.Get()
+		e.account = dl.Base + "/" + set.DebridScope
+		e.Debrid = dl.WithKey(set.DebridKey)
 	}
 	var cats []string
 	if found, err := db.GetMeta("categoryDirs", &e.categories); err != nil {
@@ -119,6 +124,11 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			return nil, err
 		}
 	}
+	for _, r := range e.removals {
+		if r.Account == "" {
+			slog.Warn("torrent conservé sur Debrid-Link, origine inconnue dans l’ancienne file", "id", r.ID)
+		}
+	}
 	err := db.EachItem(func(hash string, raw []byte) error {
 		it := &Item{}
 		if err := json.Unmarshal(raw, it); err != nil {
@@ -130,11 +140,35 @@ func New(db *store.Store, cfg *Config, dl *debridlink.Client, aria *aria2.Client
 			return nil
 		}
 		e.restoreFiles(it)
+		if it.Account == "" {
+			it.Owned = false // older versions inferred ownership from an inventory
+		} else if it.Account != e.account && dl != nil {
+			it.resetAccount()
+		}
 		e.items[hash] = it
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, it := range e.items {
+		if it.RemoteID == "" || dl == nil {
+			continue
+		}
+		if seen[it.RemoteID] {
+			it.resetAccount()
+		} else if it.Account == "" {
+			it.Account = e.account
+			slog.Warn("torrent conservé sur Debrid-Link, origine inconnue", "nom", it.Name)
+		} else {
+			seen[it.RemoteID] = true
+			continue
+		}
+		seen[it.RemoteID] = true
+		if err := e.save(it); err != nil {
+			return nil, err
+		}
 	}
 	for _, name := range cats {
 		e.categories[name] = e.freeCategoryDir(name)
@@ -367,92 +401,150 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	if r.Paused {
 		return it.Hash, nil
 	}
-	if err := e.submit(it); err != nil {
-		slog.Warn("torrent refusé", "nom", it.Name, "raison", err)
-		e.mu.Lock()
-		if e.items[it.Hash] == it {
-			if dbErr := e.db.DeleteItem(it.Hash); dbErr != nil {
-				it.setFailed(FailRejected, err.Error())
-				e.mu.Unlock()
-				return "", dbErr
-			}
-			delete(e.items, it.Hash)
-			removeEmpty(e.partDir(it))
-		}
-		var reject *RejectError
-		if errors.As(err, &reject) && reject.keep > 0 {
-			maps.DeleteFunc(e.rejected, func(_ string, r rejection) bool { return time.Now().After(r.until) })
-			e.rejected[it.Hash] = rejection{reject, time.Now().Add(reject.keep)}
-		}
-		e.mu.Unlock()
+	if err := e.submit(it, true); err != nil {
 		return "", err
 	}
 	return it.Hash, nil
 }
 
-// submit sends an item, whose busy flag is set, to Debrid-Link. It only
-// returns an error when the refusal is final.
-func (e *Engine) submit(it *Item) error {
-	set := e.Config.Get()
+// An interrupted POST may already have succeeded. Check before repeating it.
+func (e *Engine) reconcile(dl *debridlink.Client, hash string) (debridlink.Torrent, error) {
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+	present, err := dl.Seedbox(ctx)
+	if err != nil {
+		return debridlink.Torrent{}, err
+	}
+	for id, h := range present {
+		if h == hash {
+			ts, err := dl.List(ctx, []string{id})
+			if err == nil && ts[id].ID == "" {
+				err = errors.New("ajout Debrid-Link à vérifier")
+			}
+			return ts[id], err
+		}
+	}
+	return debridlink.Torrent{}, nil
+}
+
+// submit returns an error only for a final refusal of a new item.
+func (e *Engine) submit(it *Item, initial bool) error {
 	e.mu.Lock()
+	if e.items[it.Hash] != it || it.Phase != Pending || it.Paused || it.Removing != nil || e.mutating || e.ctx.Err() != nil {
+		it.busy = false
+		e.mu.Unlock()
+		return nil
+	}
+	set := e.Config.Get()
+	dl, account := e.Debrid, e.account
 	hash, magnet, name := it.Hash, it.Magnet, it.Name
+	check := it.Submitting
+	e.mutating = true
 	e.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-	defer cancel()
-	before, listErr := e.seedboxBefore(ctx)
 	var t debridlink.Torrent
 	var err error
-	if set.CachedOnly {
-		// The API only accepts a bare hash when the torrent is cached.
-		t, err = e.Debrid.AddURL(ctx, hash)
-	} else if file := e.db.GetTorrent(hash); len(file) > 0 {
-		t, err = e.Debrid.AddFile(ctx, CleanName(name)+".torrent", file)
-	} else {
-		t, err = e.Debrid.AddURL(ctx, magnet)
+	if check {
+		t, err = e.reconcile(dl, hash)
 	}
-
+	if err == nil && t.ID == "" {
+		file := e.db.GetTorrent(hash)
+		e.mu.Lock()
+		if e.account != account || e.items[hash] != it || it.Paused || it.Phase != Pending || it.Removing != nil {
+			if e.account == account {
+				it.busy, e.mutating = false, false
+			}
+			e.mu.Unlock()
+			return nil
+		}
+		it.Submitting, it.Account = true, account
+		err = e.save(it)
+		e.mu.Unlock()
+		if err == nil {
+			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+			defer cancel()
+			if set.CachedOnly {
+				t, err = dl.AddURL(ctx, hash)
+			} else if len(file) > 0 {
+				t, err = dl.AddFile(ctx, CleanName(name)+".torrent", file)
+			} else {
+				t, err = dl.AddURL(ctx, magnet)
+			}
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	it.busy = false
+	if e.account != account {
+		slog.Warn("ajout à vérifier sur l’ancien compte Debrid-Link", "nom", name)
+		return nil
+	}
+	it.busy, e.mutating = false, false
+	if err == nil && t.Hash != "" && !strings.EqualFold(t.Hash, hash) {
+		err = errors.New("Debrid-Link a renvoyé un autre torrent, ajout à vérifier")
+	}
+	if err == nil {
+		for _, other := range e.items {
+			if other != it && other.RemoteID == t.ID {
+				err = errors.New("torrent Debrid-Link déjà utilisé par un autre transfert")
+				break
+			}
+		}
+	}
 	e.noteDebrid(err)
 	if err == nil {
-		// The creation date is no proof: adding a torrent that is already there
-		// resets it. When in doubt, the torrent belongs to the user.
-		owned := listErr == nil && !holds(before, t.ID, t.Hash)
-		if i := slices.IndexFunc(e.removals, func(r removal) bool { return r.ID == t.ID }); i >= 0 {
-			// Ours, waiting to be deleted, and now needed again.
-			e.removals = slices.Delete(e.removals, i, i+1)
-			e.db.PutMeta("removalQueue", e.removals)
-			owned = true
+		it.Submitting = false
+		owned := t.Hash != "" && (t.New || it.Owned && it.RemoteID == t.ID && it.Account == account)
+		for _, r := range e.removals {
+			if r.Account == account && r.ID == t.ID && r.Hash == hash && t.Hash != "" {
+				owned = true
+			}
 		}
-		if e.items[hash] != it { // deleted meanwhile
-			if owned {
-				e.queueRemoval(removal{ID: t.ID})
+		if !owned {
+			slog.Warn("torrent conservé sur Debrid-Link, création par Conveyarr non confirmée", "nom", name)
+		}
+		if e.items[hash] != it {
+			if owned && set.RemoveRemote {
+				e.queueRemoval(removal{Account: account, ID: t.ID, Hash: hash})
 			}
 			return nil
 		}
-		it.Owned = it.Owned || owned
+		if it.RemoteID != t.ID {
+			it.RemoteDoneAt = time.Time{}
+		}
+		it.Account, it.Owned = account, owned
 		it.Phase, it.notice, it.attempts, it.missing = Remote, "", 0, 0
 		it.advancedAt = time.Now()
 		e.applyTorrent(it, t, set)
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur Debrid-Link", "nom", it.Name, "en cache", it.Cached)
-		e.save(it)
+		if e.save(it) == nil {
+			e.removals = slices.DeleteFunc(e.removals, func(r removal) bool { return r.Account == account && r.ID == t.ID })
+			e.saveRemovals()
+		}
 		e.nextPoll = time.Now().Add(3 * time.Second)
 		return nil
 	}
+	if e.items[hash] != it {
+		slog.Warn("ajout à vérifier sur Debrid-Link", "nom", name, "err", err)
+		return nil
+	}
+	if !check && debridlink.Code(err) != "" && debridlink.Code(err) != "internalError" {
+		it.Submitting = false
+	}
+	return e.submissionError(it, err, set, initial)
+}
 
+func (e *Engine) submissionError(it *Item, err error, set Settings, initial bool) error {
 	var wait time.Duration
 	var de *debridlink.Error
 	switch code := debridlink.Code(err); code {
 	case "notAddTorrent":
 		if set.CachedOnly {
-			return &RejectError{Msg: "absent du cache Debrid-Link (mode « cache uniquement »)"}
+			return e.refuse(it, &RejectError{Msg: "absent du cache Debrid-Link (mode « cache uniquement »)"}, initial)
 		}
-		return &RejectError{Msg: err.Error(), keep: time.Hour}
+		return e.refuse(it, &RejectError{Msg: err.Error(), keep: time.Hour}, initial)
 	case "infringingFile", "torrentTooBig", "badTorrentFile", "badArguments":
-		return &RejectError{Msg: err.Error(), keep: 24 * time.Hour}
+		return e.refuse(it, &RejectError{Msg: err.Error(), keep: 24 * time.Hour}, initial)
 	case "maxTorrent", "maxData":
 		wait = 30 * time.Minute
 	case "maxTransfer":
@@ -470,36 +562,30 @@ func (e *Engine) submit(it *Item) error {
 	it.attempts++
 	it.nextTry = time.Now().Add(wait)
 	it.notice = err.Error()
+	e.save(it)
 	slog.Warn("ajout différé", "nom", it.Name, "raison", err, "nouvel essai dans", wait.Round(time.Second))
 	return nil
 }
 
-// seedboxBefore returns the content of the seedbox. The answer is reused for a
-// minute, so that a burst of additions costs one request.
-func (e *Engine) seedboxBefore(ctx context.Context) (map[string]string, error) {
-	e.seedboxMu.Lock()
-	defer e.seedboxMu.Unlock()
-	if e.seedbox != nil && time.Since(e.seedboxAt) < time.Minute {
-		return maps.Clone(e.seedbox), nil
+func (e *Engine) refuse(it *Item, reject *RejectError, initial bool) error {
+	slog.Warn("torrent refusé", "nom", it.Name, "raison", reject)
+	if reject.keep > 0 {
+		maps.DeleteFunc(e.rejected, func(_ string, r rejection) bool { return time.Now().After(r.until) })
+		e.rejected[it.Hash] = rejection{reject, time.Now().Add(reject.keep)}
 	}
-	m, err := e.Debrid.Seedbox(ctx)
-	if err != nil {
-		return nil, err
-	}
-	e.seedbox, e.seedboxAt = m, time.Now()
-	return maps.Clone(m), nil
-}
-
-func holds(seedbox map[string]string, id, hash string) bool {
-	if _, ok := seedbox[id]; ok {
-		return true
-	}
-	for _, h := range seedbox {
-		if strings.EqualFold(h, hash) {
-			return true
+	if initial {
+		if err := e.db.DeleteItem(it.Hash); err != nil {
+			it.setFailed(FailRejected, reject.Error())
+			return err
 		}
+		delete(e.items, it.Hash)
+		removeEmpty(e.partDir(it))
+		return reject
 	}
-	return false
+	it.setFailed(FailRejected, reject.Error())
+	e.save(it)
+	kick(e.kickArr)
+	return nil
 }
 
 // noteDebrid remembers the last API error for the interface.
@@ -579,24 +665,24 @@ func (e *Engine) submitTick() {
 	var todo []*Item
 	for _, it := range e.items {
 		if it.Phase == Pending && !it.Paused && !it.busy && time.Now().After(it.nextTry) {
-			it.busy = true
 			todo = append(todo, it)
 		}
 	}
-	e.mu.Unlock()
 	slices.SortFunc(todo, byPriority)
+	e.mu.Unlock()
 	for _, it := range todo {
-		if e.ctx.Err() != nil {
+		e.mu.Lock()
+		if e.ctx.Err() != nil || e.mutating {
+			e.mu.Unlock()
 			return
 		}
-		if err := e.submit(it); err != nil {
-			e.mu.Lock()
-			it.setFailed(FailRejected, err.Error())
-			e.save(it)
+		if it.busy || time.Now().Before(it.nextTry) {
 			e.mu.Unlock()
-			slog.Warn("torrent refusé", "nom", it.Name, "raison", err)
-			kick(e.kickArr)
+			continue
 		}
+		it.busy = true
+		e.mu.Unlock()
+		e.submit(it, false)
 	}
 }
 
@@ -655,6 +741,7 @@ func (e *Engine) remoteTick() {
 		e.mu.Unlock()
 		return
 	}
+	dl, account := e.Debrid, e.account
 	e.mu.Unlock()
 
 	set := e.Config.Get()
@@ -663,10 +750,10 @@ func (e *Engine) remoteTick() {
 	var err error
 	if len(active) > 0 {
 		var acts map[string]debridlink.Activity
-		acts, err = e.Debrid.Activity(ctx, active)
+		acts, err = dl.Activity(ctx, active)
 		if debridlink.Code(err) == "badId" {
-			if err = e.dropLost(ctx, byID, &active, &details); err == nil && len(active) > 0 {
-				acts, err = e.Debrid.Activity(ctx, active)
+			if err = e.dropLost(ctx, dl, account, byID, &active, &details); err == nil && len(active) > 0 {
+				acts, err = dl.Activity(ctx, active)
 			}
 		}
 		if debridlink.Code(err) == "floodDetected" {
@@ -678,7 +765,7 @@ func (e *Engine) remoteTick() {
 			e.mu.Lock()
 			for _, id := range active {
 				it := byID[id]
-				if it.Phase != Remote {
+				if account != e.account || it.RemoteID != id || e.items[it.Hash] != it || it.Paused || it.Phase != Remote {
 					continue
 				}
 				a, ok := acts[id]
@@ -708,20 +795,26 @@ func (e *Engine) remoteTick() {
 	}
 	if err == nil && len(details) > 0 {
 		var ts map[string]debridlink.Torrent
-		ts, err = e.Debrid.List(ctx, details)
+		ts, err = dl.List(ctx, details)
 		if debridlink.Code(err) == "badId" {
-			if err = e.dropLost(ctx, byID, &active, &details); err == nil && len(details) > 0 {
-				ts, err = e.Debrid.List(ctx, details)
+			if err = e.dropLost(ctx, dl, account, byID, &active, &details); err == nil && len(details) > 0 {
+				ts, err = dl.List(ctx, details)
 			}
 		}
 		if err == nil {
 			e.mu.Lock()
 			for _, id := range details {
 				it := byID[id]
-				if e.items[it.Hash] != it || (it.Phase != Remote && it.Phase != Local) {
+				if account != e.account || it.RemoteID != id || it.Paused || e.items[it.Hash] != it || (it.Phase != Remote && it.Phase != Local) {
 					continue
 				}
 				if t, ok := ts[id]; ok {
+					if t.Hash != "" && !strings.EqualFold(t.Hash, it.Hash) {
+						it.Owned = false
+						it.notice = "Debrid-Link a renvoyé un autre torrent, suivi suspendu"
+						e.save(it)
+						continue
+					}
 					it.missing = 0
 					e.applyTorrent(it, t, set)
 					e.save(it)
@@ -735,6 +828,9 @@ func (e *Engine) remoteTick() {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.account != account {
+		return
+	}
 	e.noteDebrid(err)
 	if err != nil && e.ctx.Err() == nil {
 		e.pollFails++
@@ -754,13 +850,16 @@ func (e *Engine) remoteTick() {
 // dropLost looks for the torrents that are no longer in the seedbox. The API
 // refuses a whole request because of a single unknown ID, for example when the
 // user deleted a torrent on the website.
-func (e *Engine) dropLost(ctx context.Context, byID map[string]*Item, lists ...*[]string) error {
-	present, err := e.Debrid.Seedbox(ctx)
+func (e *Engine) dropLost(ctx context.Context, dl *debridlink.Client, account string, byID map[string]*Item, lists ...*[]string) error {
+	present, err := dl.Seedbox(ctx)
 	if err != nil {
 		return err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.account != account {
+		return context.Canceled
+	}
 	for id, it := range byID {
 		if _, ok := present[id]; !ok {
 			delete(byID, id)
@@ -817,11 +916,11 @@ func (e *Engine) checkStalled(set Settings) {
 }
 
 func (e *Engine) queueRemoval(r removal) {
-	if r.ID == "" || slices.ContainsFunc(e.removals, func(o removal) bool { return o.ID == r.ID }) {
+	if r.ID == "" || slices.ContainsFunc(e.removals, func(o removal) bool { return o.ID == r.ID && o.Account == r.Account }) {
 		return
 	}
 	e.removals = append(e.removals, r)
-	e.db.PutMeta("removalQueue", e.removals)
+	e.saveRemovals()
 	kick(e.kickRemote)
 }
 
@@ -835,10 +934,10 @@ func (e *Engine) releaseRemote(it *Item, set Settings) {
 }
 
 func removalFor(it *Item, set Settings) removal {
-	if !it.Owned || !set.RemoveRemote {
+	if !it.Owned || it.Account == "" || !set.RemoveRemote {
 		return removal{}
 	}
-	r := removal{ID: it.RemoteID}
+	r := removal{ID: it.RemoteID, Hash: it.Hash, Account: it.Account}
 	if it.Private && set.SeedPrivateHours > 0 && !it.RemoteDoneAt.IsZero() {
 		r.After = it.RemoteDoneAt.Add(time.Duration(set.SeedPrivateHours) * time.Hour)
 	}
@@ -849,24 +948,27 @@ func (e *Engine) runRemovals() {
 	e.mu.Lock()
 	var ids []string
 	sent := map[string]removal{}
-	if now := time.Now(); now.After(e.nextRemoval) {
+	if now := time.Now(); !e.mutating && e.Config.Get().RemoveRemote && now.After(e.nextRemoval) {
 		for _, r := range e.removals {
-			if now.After(r.After) {
+			if r.Account == e.account && r.Account != "" && r.Hash != "" && (e.items[r.Hash] == nil || e.items[r.Hash].Imported) && now.After(r.After) {
 				ids = append(ids, r.ID)
 				sent[r.ID] = r
 			}
 		}
 	}
-	e.mu.Unlock()
 	if len(ids) == 0 {
+		e.mu.Unlock()
 		return
 	}
+	e.mutating = true
+	dl, account := e.Debrid, e.account
+	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	defer cancel()
-	confirmed, err := e.Debrid.Remove(ctx, ids...)
+	confirmed, err := dl.Remove(ctx, ids...)
 	if debridlink.Code(err) == "badId" {
 		var present map[string]string
-		if present, err = e.Debrid.Seedbox(ctx); err == nil {
+		if present, err = dl.Seedbox(ctx); err == nil {
 			for _, id := range ids {
 				if _, ok := present[id]; !ok {
 					confirmed = append(confirmed, id)
@@ -876,6 +978,10 @@ func (e *Engine) runRemovals() {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.account != account {
+		return
+	}
+	e.mutating = false
 	e.removals = slices.DeleteFunc(e.removals, func(r removal) bool {
 		if sent[r.ID] != r || !slices.Contains(confirmed, r.ID) {
 			return false
@@ -887,6 +993,10 @@ func (e *Engine) runRemovals() {
 		slog.Warn("retraits sur Debrid-Link non confirmés, nouvel essai dans une minute", "nombre", len(sent), "err", err)
 		e.nextRemoval = time.Now().Add(time.Minute)
 	}
+	e.saveRemovals()
+}
+
+func (e *Engine) saveRemovals() {
 	if err := e.db.PutMeta("removalQueue", e.removals); err != nil {
 		slog.Error("sauvegarde des retraits impossible", "err", err)
 	}

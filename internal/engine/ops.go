@@ -149,16 +149,11 @@ func (e *Engine) RetryAll() {
 
 // SetPriority moves an item to the top or the bottom of the queue.
 func (e *Engine) SetPriority(hash string, top bool) error {
-	var lo, hi int64
-	for i, v := range e.List() {
-		if i == 0 || v.Priority < lo {
-			lo = v.Priority
-		}
-		if i == 0 || v.Priority > hi {
-			hi = v.Priority
-		}
-	}
 	return e.change(hash, func(it *Item) {
+		lo, hi := it.Priority, it.Priority
+		for _, v := range e.items {
+			lo, hi = min(lo, v.Priority), max(hi, v.Priority)
+		}
 		if top {
 			it.Priority = lo - 1
 		} else {
@@ -340,7 +335,7 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 	defer e.mu.Unlock()
 	delete(e.deleting, hash)
 	queue := e.removals
-	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID }) {
+	if r := removalFor(it, set); r.ID != "" && !slices.ContainsFunc(queue, func(o removal) bool { return o.ID == r.ID && o.Account == r.Account }) {
 		queue = append(queue, r)
 	}
 	var seq uint64

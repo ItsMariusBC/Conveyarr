@@ -172,7 +172,9 @@ func TestCachedTorrent(t *testing.T) {
 	if err := r.eng.Delete(hash, true); err != nil {
 		t.Fatal(err)
 	}
-	r.until("remote removal", 10*time.Second, func() bool { return len(r.fake.Names()) == 0 })
+	if !slices.Contains(r.fake.Names(), "Film.2020") {
+		t.Error("an ordinary success did not prove creation")
+	}
 	if left, _ := os.ReadDir(filepath.Join(r.eng.Root(), "radarr")); len(left) != 0 {
 		t.Errorf("files left: %v", left)
 	}

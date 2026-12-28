@@ -15,7 +15,9 @@ import (
 
 // Settings is everything the user can configure in the interface.
 type Settings struct {
-	DebridKey string `json:"debridKey"`
+	DebridKey     string `json:"debridKey"`
+	DebridScope   string `json:"debridScope,omitempty"`
+	DebridAccount string `json:"debridAccount,omitempty"`
 	// CachedOnly refuses torrents that Debrid-Link does not already have.
 	CachedOnly bool `json:"cachedOnly"`
 	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
@@ -78,6 +80,9 @@ func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
 
 func (s *Settings) normalize() {
 	s.DebridKey = strings.TrimSpace(s.DebridKey)
+	if s.DebridScope == "" {
+		s.DebridScope = RandomToken(16)
+	}
 	s.MaxConcurrent = clamp(s.MaxConcurrent, 1, 20)
 	s.Connections = clamp(s.Connections, 1, 16) // 16 is aria2's own limit
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)

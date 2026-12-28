@@ -440,6 +440,7 @@ func (s *Server) addAll(r *http.Request, filesKey string, base engine.AddRequest
 }
 
 type accountInfo struct {
+	identity string
 	OK       bool                        `json:"ok"`
 	Error    string                      `json:"error,omitempty"`
 	Type     int                         `json:"type"`
@@ -464,7 +465,7 @@ func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error
 	if err != nil {
 		return accountInfo{Error: err.Error()}, err
 	}
-	info := accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+	info := accountInfo{identity: a.Identity(), OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
 	if info.Limits, err = dl.Limits(ctx); err != nil {
 		// The key may allow account access but not the seedbox.
 		if keyRejected(err) {
@@ -490,7 +491,7 @@ func (s *Server) accountStatus() *accountInfo {
 		s.accBusy = true
 		key := s.Engine.Config.Get().DebridKey
 		go func() {
-			info, _ := readAccount(context.Background(), s.Engine.Debrid)
+			info, _ := readAccount(context.Background(), s.Engine.DebridClient())
 			s.accountMu.Lock()
 			defer s.accountMu.Unlock()
 			s.accBusy = false

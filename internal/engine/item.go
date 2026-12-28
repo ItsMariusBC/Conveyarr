@@ -72,6 +72,8 @@ type Item struct {
 	Priority int64     `json:"priority"` // lower goes first
 	AddedAt  time.Time `json:"addedAt"`
 
+	Account       string    `json:"account,omitempty"`
+	Submitting    bool      `json:"submitting,omitempty"`
 	RemoteID      string    `json:"remoteId,omitempty"`
 	Owned         bool      `json:"owned,omitempty"`  // Conveyarr added it to the seedbox
 	Cached        bool      `json:"cached,omitempty"` // Debrid-Link already had it

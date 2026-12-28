@@ -81,7 +81,10 @@ type Client struct {
 	Base string
 	Key  func() string
 	HTTP *http.Client
+	*throttle
+}
 
+type throttle struct {
 	mu      sync.Mutex
 	blocked map[string]time.Time
 }
@@ -93,11 +96,18 @@ func New(base string, key func() string) *Client {
 		base = DefaultBase
 	}
 	return &Client{
-		Base:    strings.TrimRight(base, "/"),
-		Key:     key,
-		HTTP:    &http.Client{Timeout: 45 * time.Second},
-		blocked: map[string]time.Time{},
+		Base:     strings.TrimRight(base, "/"),
+		Key:      key,
+		HTTP:     &http.Client{Timeout: 45 * time.Second},
+		throttle: &throttle{blocked: map[string]time.Time{}},
 	}
+}
+
+// WithKey pins all calls to one key, keeping the same account's rate limits.
+func (c *Client) WithKey(key string) *Client {
+	copy := *c
+	copy.Key = func() string { return key }
+	return &copy
 }
 
 // ResetBlocks forgets flood blocks, for example after the key changed.
@@ -204,8 +214,17 @@ func stripURL(err error) error {
 // Account is the useful part of /account/infos.
 type Account struct {
 	Username    string `json:"username"`
+	Registered  string `json:"registerDate"`
 	AccountType int    `json:"accountType"`
 	PremiumLeft int64  `json:"premiumLeft"`
+}
+
+// Identity uses the account details published by /account/infos.
+func (a Account) Identity() string {
+	if a.Username == "" {
+		return ""
+	}
+	return a.Username + "\x00" + a.Registered
 }
 
 // Account returns the user's account.
