@@ -304,17 +304,59 @@ func (i Instance) Refresh(ctx context.Context) error {
 	return i.do(ctx, "POST", "/command", nil, map[string]string{"name": "RefreshMonitoredDownloads"}, nil)
 }
 
-// QueueItem is the application's view of a download.
+// readPages refuses an incomplete or changing result, including repeated pages.
+func readPages[T any](ctx context.Context, i Instance, path string, q url.Values, visit func(T) int) error {
+	seen := map[int]bool{}
+	total := -1
+	q.Set("pageSize", "500")
+	for page := 1; ; page++ {
+		q.Set("page", strconv.Itoa(page))
+		var r struct {
+			Page    int  `json:"page"`
+			Total   *int `json:"totalRecords"`
+			Records []T  `json:"records"`
+		}
+		if err := i.do(ctx, "GET", path, q, nil, &r); err != nil {
+			return err
+		}
+		incomplete := fmt.Errorf("%s : réponse incomplète (%s)", i.Name, path)
+		if r.Records == nil || r.Total == nil || r.Page != 0 && r.Page != page || page > 1 && total != *r.Total {
+			return incomplete
+		}
+		total = *r.Total
+		for _, record := range r.Records {
+			id := visit(record)
+			if id <= 0 || seen[id] {
+				return incomplete
+			}
+			seen[id] = true
+		}
+		if len(seen) == total {
+			return nil
+		}
+		if len(r.Records) == 0 || len(seen) > total {
+			return incomplete
+		}
+	}
+}
+
+// QueueItem groups all episodes of the same download.
 type QueueItem struct {
-	ID         int    `json:"id"`
-	DownloadID string `json:"downloadId"`
-	Title      string `json:"title"`
-	State      string `json:"trackedDownloadState"`
-	Status     string `json:"trackedDownloadStatus"`
+	ID         int       `json:"id"`
+	DownloadID string    `json:"downloadId"`
+	Client     string    `json:"downloadClient"`
+	Protocol   string    `json:"protocol"`
+	Added      time.Time `json:"added"`
+	State      string    `json:"trackedDownloadState"`
 	Messages   []struct {
 		Title    string   `json:"title"`
 		Messages []string `json:"messages"`
 	} `json:"statusMessages"`
+}
+
+// Current checks the grab time, which the applications return in whole seconds.
+func (q QueueItem) Current(added time.Time) bool {
+	return q.ID > 0 && q.Client == ClientName && q.Protocol == "torrent" && !added.IsZero() && !q.Added.Before(added.Truncate(time.Second))
 }
 
 // Reasons returns the import messages without duplicates.
@@ -322,8 +364,19 @@ func (q QueueItem) Reasons() []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, m := range q.Messages {
-		for _, s := range m.Messages {
-			if !seen[s] {
+		details := m.Messages
+		if len(details) == 0 {
+			details = []string{""}
+		}
+		for _, s := range details {
+			if m.Title != "" {
+				if s == "" {
+					s = m.Title
+				} else {
+					s = m.Title + " : " + s
+				}
+			}
+			if s != "" && !seen[s] {
 				seen[s] = true
 				out = append(out, s)
 			}
@@ -332,56 +385,94 @@ func (q QueueItem) Reasons() []string {
 	return out
 }
 
-// Queue returns the queue indexed by lowercase info hash. A season pack has one
-// queue entry per episode; the first one stands for all of them.
+// Queue returns the queue indexed by lowercase info hash.
 func (i Instance) Queue(ctx context.Context) (map[string]QueueItem, error) {
 	out := map[string]QueueItem{}
-	for page := 1; page <= 20; page++ {
-		q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {"500"},
-			"includeUnknownMovieItems": {"true"}, "includeUnknownSeriesItems": {"true"}}
-		var r struct {
-			Total   int         `json:"totalRecords"`
-			Records []QueueItem `json:"records"`
-		}
-		if err := i.do(ctx, "GET", "/queue", q, nil, &r); err != nil {
-			return nil, err
-		}
-		for _, it := range r.Records {
-			h := strings.ToLower(it.DownloadID)
-			if _, dup := out[h]; !dup && h != "" {
-				out[h] = it
+	q := url.Values{"includeUnknownMovieItems": {"true"}, "includeUnknownSeriesItems": {"true"}}
+	err := readPages(ctx, i, "/queue", q, func(it QueueItem) int {
+		h := strings.ToLower(it.DownloadID)
+		if prev, ok := out[h]; ok {
+			if prev.Client != it.Client || prev.Protocol != it.Protocol || !prev.Added.Equal(it.Added) {
+				prev.ID = 0 // ambiguous ownership
 			}
+			if prev.State == "imported" || it.State == "importBlocked" {
+				prev.State = it.State
+			}
+			prev.Messages = append(prev.Messages, it.Messages...)
+			out[h] = prev
+		} else if h != "" {
+			out[h] = it
 		}
-		if len(r.Records) == 0 || page*500 >= r.Total {
-			break
-		}
+		return it.ID
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// Imported reports whether the application's history says that a download was
-// imported after since.
-func (i Instance) Imported(ctx context.Context, hash string, since time.Time) (bool, error) {
-	q := url.Values{"page": {"1"}, "pageSize": {"50"}, "downloadId": {strings.ToUpper(hash)}}
-	var r struct {
-		Records []struct {
-			EventType string    `json:"eventType"`
-			Date      time.Time `json:"date"`
-		} `json:"records"`
+// ErrPartial means that some files were imported but the set is unconfirmed.
+var ErrPartial = errors.New("import incomplet, vérifie les épisodes dans Sonarr")
+
+// Imported checks the latest event for every episode grabbed in this attempt.
+func (i Instance) Imported(ctx context.Context, hash string, added, done time.Time) (bool, error) {
+	type event struct {
+		ID         int
+		DownloadID string
+		EpisodeID  int
+		EventType  string
+		Date       time.Time
+		Data       struct{ DownloadClientName string }
 	}
-	if err := i.do(ctx, "GET", "/history", q, nil, &r); err != nil {
+	q := url.Values{"downloadId": {strings.ToUpper(hash)}}
+	latest := map[int]event{}
+	grabbed, imported := false, false
+	err := readPages(ctx, i, "/history", q, func(e event) int {
+		if !strings.EqualFold(e.DownloadID, hash) {
+			return 0
+		}
+		if e.Date.Before(added.Truncate(time.Second)) {
+			return e.ID
+		}
+		switch e.EventType {
+		case "grabbed":
+			grabbed = true
+		case "downloadFolderImported":
+			if !e.Date.After(done) || done.IsZero() {
+				return e.ID
+			}
+			imported = true
+		case "downloadFailed", "downloadIgnored":
+		default:
+			return e.ID
+		}
+		if e.Data.DownloadClientName != "" && e.Data.DownloadClientName != ClientName || i.Kind == Sonarr && e.EpisodeID <= 0 {
+			return 0
+		}
+		prev := latest[e.EpisodeID]
+		if e.Date.After(prev.Date) || e.Date.Equal(prev.Date) && e.ID > prev.ID {
+			latest[e.EpisodeID] = e
+		}
+		return e.ID
+	})
+	if err != nil || !imported {
 		return false, err
 	}
-	for _, e := range r.Records {
-		if e.EventType == "downloadFolderImported" && e.Date.After(since.Add(-time.Minute)) {
-			return true, nil
+	if i.Kind == Sonarr && !grabbed {
+		return false, ErrPartial
+	}
+	for _, e := range latest {
+		if e.EventType != "downloadFolderImported" {
+			if i.Kind == Sonarr {
+				return false, ErrPartial
+			}
+			return false, nil
 		}
 	}
-	return false, nil
+	return true, nil
 }
 
-// Blocklist rejects a queued release. The application then searches for
-// another one and tells Conveyarr to delete the download.
+// Blocklist asks the application to reject a queued release.
 func (i Instance) Blocklist(ctx context.Context, queueID int) error {
 	q := url.Values{"removeFromClient": {"true"}, "blocklist": {"true"}, "skipRedownload": {"false"}}
 	return i.do(ctx, "DELETE", "/queue/"+strconv.Itoa(queueID), q, nil, nil)

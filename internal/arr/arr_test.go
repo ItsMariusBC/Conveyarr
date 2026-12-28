@@ -182,23 +182,23 @@ func TestQueue(t *testing.T) {
 func TestImportedIgnoresOlderDownloads(t *testing.T) {
 	now := time.Now()
 	event := func(kind string, at time.Time) string {
-		return fmt.Sprintf(`{"eventType":%q,"date":%q}`, kind, at.UTC().Format(time.RFC3339))
+		return fmt.Sprintf(`{"id":%d,"downloadId":"ABCD","eventType":%q,"date":%q}`, len(kind), kind, at.UTC().Format(time.RFC3339))
 	}
 	for _, c := range []struct {
 		records string
 		want    bool
 	}{
 		{event("grabbed", now), false},
-		{event("downloadFolderImported", now.Add(-48*time.Hour)), false},
+		{event("downloadFolderImported", now.Add(-time.Hour-time.Second)), false},
 		{event("grabbed", now) + "," + event("downloadFolderImported", now), true},
 	} {
 		i := serve(t, Radarr, map[string]http.HandlerFunc{"GET /base/api/v3/history": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("downloadId") != "ABCD" {
 				t.Error("the applications store the hash in upper case")
 			}
-			fmt.Fprintf(w, `{"records":[%s]}`, c.records)
+			fmt.Fprintf(w, `{"totalRecords":%d,"records":[%s]}`, strings.Count(c.records, "eventType"), c.records)
 		}})
-		if got, err := i.Imported(context.Background(), "abcd", now.Add(-time.Hour)); err != nil || got != c.want {
+		if got, err := i.Imported(context.Background(), "abcd", now.Add(-2*time.Hour), now.Add(-time.Hour)); err != nil || got != c.want {
 			t.Errorf("%s: got %v, %v", c.records, got, err)
 		}
 	}
@@ -229,5 +229,71 @@ func TestUnreachableDoesNotLeakTheKey(t *testing.T) {
 	i := Instance{Kind: Radarr, Name: "Radarr", URL: "http://127.0.0.1:1", APIKey: key}
 	if _, err := i.Test(context.Background()); err == nil || strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "injoignable") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestQueuePack(t *testing.T) {
+	i := serve(t, Sonarr, map[string]http.HandlerFunc{"GET /base/api/v3/queue": body(`{"totalRecords":3,"records":[
+		{"id":1,"downloadId":"AA","trackedDownloadState":"imported"},
+		{"id":2,"downloadId":"AA","trackedDownloadState":"importBlocked","statusMessages":[{"title":"Missing episode","messages":[]}]},
+		{"id":3,"downloadId":"AA","trackedDownloadState":"importBlocked","statusMessages":[{"title":"Missing episode"},{"title":"E03.mkv","messages":["Unsupported"]}]}
+	]}`)})
+	q, err := i.Queue(t.Context())
+	if err != nil || q["aa"].State != "importBlocked" || !slices.Equal(q["aa"].Reasons(), []string{"Missing episode", "E03.mkv : Unsupported"}) {
+		t.Fatalf("got %+v, %v", q, err)
+	}
+}
+
+func TestQueuePages(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		i := serve(t, Sonarr, map[string]http.HandlerFunc{"GET /base/api/v3/queue": func(w http.ResponseWriter, r *http.Request) {
+			n := r.URL.Query().Get("page")
+			if broken && n == "2" {
+				fmt.Fprint(w, `{"totalRecords":21,"records":[]}`)
+				return
+			}
+			fmt.Fprintf(w, `{"page":%s,"pageSize":1,"totalRecords":21,"records":[{"id":%s,"downloadId":%q}]}`, n, n, n)
+		}})
+		q, err := i.Queue(t.Context())
+		if broken != (err != nil) || !broken && q["21"].ID != 21 {
+			t.Errorf("broken=%v: got %d entries, %v", broken, len(q), err)
+		}
+	}
+}
+
+func TestSeasonHistory(t *testing.T) {
+	done := time.Unix(1000000, 0).UTC()
+	for _, tc := range []struct {
+		name, last string
+		want       bool
+	}{
+		{"missing episode", "grabbed", false},
+		{"complete", "downloadFolderImported", true},
+		{"failed", "downloadFailed", false},
+		{"missing page", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := serve(t, Sonarr, map[string]http.HandlerFunc{"GET /base/api/v3/history": func(w http.ResponseWriter, r *http.Request) {
+				page := r.URL.Query().Get("page")
+				var events []string
+				event := func(id, episode int, kind string, offset time.Duration) {
+					events = append(events, fmt.Sprintf(`{"id":%d,"episodeId":%d,"downloadId":"ABC","eventType":%q,"date":%q}`, id, episode, kind, done.Add(offset).Format(time.RFC3339)))
+				}
+				if page == "1" {
+					event(5, 1, "downloadFolderImported", time.Hour)
+					event(3, 2, tc.last, 2*time.Hour)
+				} else if page == "2" {
+					event(4, 2, "downloadFolderImported", -time.Second)
+					event(2, 1, "grabbed", -time.Minute)
+				} else if tc.last != "" {
+					event(1, 2, "grabbed", -time.Minute)
+				}
+				fmt.Fprintf(w, `{"page":%s,"pageSize":2,"totalRecords":5,"records":[%s]}`, page, strings.Join(events, ","))
+			}})
+			got, err := i.Imported(t.Context(), "abc", done.Add(-5*time.Minute), done)
+			if got != tc.want || tc.want && err != nil || tc.last == "" && err == nil {
+				t.Errorf("got %v, %v", got, err)
+			}
+		})
 	}
 }

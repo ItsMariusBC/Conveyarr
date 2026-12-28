@@ -361,7 +361,7 @@ func (e *Engine) Delete(hash string, deleteFiles bool) error {
 		e.wg.Go(func() {
 			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 			defer cancel()
-			if ok, err := inst.Imported(ctx, hash, it.AddedAt); err == nil && ok {
+			if ok, err := inst.Imported(ctx, hash, it.AddedAt, it.DoneAt); err == nil && ok {
 				rec.Result = "imported"
 				if err := e.db.UpdateHistory(seq, rec); err != nil {
 					slog.Error("historique non mis à jour", "err", err)
@@ -456,7 +456,7 @@ func (e *Engine) arrTick() {
 				imported := false
 				var unknown error
 				if !queued {
-					imported, unknown = inst.Imported(ctx, j.hash, j.it.AddedAt)
+					imported, unknown = inst.Imported(ctx, j.hash, j.it.AddedAt, j.it.DoneAt)
 				}
 				e.mu.Lock()
 				j.it.arrState, j.it.arrReasons = q.State, q.Reasons()
