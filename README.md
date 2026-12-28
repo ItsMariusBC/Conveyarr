@@ -9,13 +9,12 @@ plusieurs connexions. Radarr et Sonarr importent chacun leurs téléchargements.
 Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ aria2 ──▸ import
 ```
 
-- **Connexion** en un clic à Radarr et Sonarr. Conveyarr vérifie que chacun
-  voit un fichier de test dans son dossier de téléchargement.
+- **Rien à régler dans Radarr et Sonarr** : un clic sur « Connecter » y ajoute
+  Conveyarr, qui vérifie aussi que le dossier est bien partagé.
 - **Rapide** : un torrent déjà en cache démarre aussitôt. Pour une saison,
   chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres.
-- **En cas d’échec** après l’ajout, Conveyarr peut demander à Radarr ou Sonarr
-  de mettre le torrent en liste noire. L’application décide si elle relance
-  la recherche.
+- **Se répare tout seul** : un torrent qui échoue passe en liste noire dans
+  Radarr ou Sonarr, qui peut alors chercher une autre version.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -181,9 +180,9 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   quand Prowlarr propose les deux.
 - **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
   Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
-- Si Debrid-Link **refuse un torrent dès l’ajout**, Conveyarr ne demande pas
-  de mise en liste noire. Selon la raison, il garde le refus en mémoire pendant
-  1 h ou 24 h pour les ajouts automatiques. Tu peux réessayer à la main.
+- **Torrent refusé dès l’ajout** par Debrid-Link : il n’est pas mis en liste
+  noire, mais les ajouts automatiques l’ignorent pendant 1 h ou 24 h selon la
+  raison. Un ajout à la main redemande toujours.
 - **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
   toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
   télécharger comptent dans ces quotas.
@@ -195,8 +194,8 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   et retire le préfixe avant de transmettre chaque requête à Conveyarr.
   Si tes applications passent par ce proxy, indique aussi le préfixe dans
   l’adresse de Conveyarr dans les réglages.
-- Pour une **saison**, Conveyarr attend la confirmation de Sonarr pour tous
-  les épisodes annoncés et affiche les motifs de blocage disponibles.
+- **Saison incomplète** : Conveyarr attend que Sonarr ait importé tous les
+  épisodes demandés, et affiche ce qui bloque.
 
 ## Développer
 

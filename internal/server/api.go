@@ -499,8 +499,8 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.Engine.Config.Get()
-	configured, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
-	out := map[string]any{"version": version, "connected": connected, "configured": configured}
+	client, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+	out := map[string]any{"version": version, "connected": connected, "configured": client != ""}
 	if err != nil {
 		out["error"] = err.Error()
 	}

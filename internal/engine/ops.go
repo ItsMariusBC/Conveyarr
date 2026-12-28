@@ -404,7 +404,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 			if err != nil {
 				return
 			}
-			if ok, err := checkImport(ctx, inst, hash, it.AddedAt, it.DoneAt, queue, true); err == nil && ok {
+			if ok, err := checkImport(ctx, inst, hash, it.AddedAt, queue, true); err == nil && ok {
 				rec.Result = "imported"
 				if err := e.db.UpdateHistory(seq, rec); err != nil {
 					slog.Error("historique non mis à jour", "err", err)
@@ -461,15 +461,12 @@ func (e *Engine) AppFolder(category string) (string, error) {
 
 // The application may change the category just before removing the download.
 func (it *Item) importer(set Settings) (arr.Instance, bool) {
-	if it.AppID == "" {
-		return set.InstanceFor(it.Category)
-	}
 	for _, inst := range set.Arrs {
 		if inst.ID == it.AppID && inst.Imports() {
 			return inst, true
 		}
 	}
-	return arr.Instance{}, false
+	return set.InstanceFor(it.Category) // removed, then maybe added again
 }
 
 type arrJob struct {
@@ -551,20 +548,21 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 	// Reports take priority over history, with a separate time budget.
 	var imports []arrJob
 	var checked, connected bool
+	var client string
 	for _, j := range jobs {
 		if j.failure == "" {
 			imports = append(imports, j)
 			continue
 		}
 		q := queue[j.it.Hash]
-		if !checked && q.Current(j.added) {
-			_, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+		if !checked && q.ID > 0 {
+			client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
 			if err != nil {
 				slog.Warn("client impossible à vérifier", "app", inst.Name, "err", err)
 			}
 			checked = true
 		}
-		e.reportBad(inst, j, q, connected, set.PublicURL)
+		e.reportBad(inst, j, q, connected && q.Reportable(client, j.it.AddedAt), set.PublicURL)
 	}
 	if len(imports) == 0 {
 		return
@@ -580,7 +578,7 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 			for n := part; n < len(imports) && history.Err() == nil; n += 2 {
 				j := imports[n]
 				q, queued := queue[j.it.Hash]
-				imported, err := checkImport(history, inst, j.it.Hash, j.it.AddedAt, j.done, queue, false)
+				imported, err := checkImport(history, inst, j.it.Hash, j.it.AddedAt, queue, false)
 				if refreshErr != nil && !queued && !imported && err == nil {
 					err = refreshErr
 				}
@@ -591,17 +589,12 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 	wg.Wait()
 }
 
-func checkImport(ctx context.Context, inst arr.Instance, hash string, added, done time.Time, queue map[string]arr.QueueItem, removed bool) (bool, error) {
-	if q, queued := queue[hash]; queued {
-		if !q.Current(added) {
-			return false, errors.New("transfert non identifié dans la file de " + inst.Name)
-		}
-		// During a removal callback the queue can still show the import in progress.
-		if !removed || q.State == "importBlocked" || q.State == "imported" {
-			return q.State == "imported", nil
-		}
+func checkImport(ctx context.Context, inst arr.Instance, hash string, added time.Time, queue map[string]arr.QueueItem, removed bool) (bool, error) {
+	// During a removal callback the queue can still show the import in progress.
+	if q, queued := queue[hash]; queued && (!removed || q.State == "importBlocked" || q.State == "imported") {
+		return q.State == "imported" && q.Fresh(added), nil
 	}
-	return inst.Imported(ctx, hash, added, done)
+	return inst.Imported(ctx, hash, added)
 }
 
 func (e *Engine) updateImport(inst arr.Instance, j arrJob, q arr.QueueItem, imported bool, err error) {
@@ -621,7 +614,6 @@ func (e *Engine) updateImport(inst arr.Instance, j arrJob, q arr.QueueItem, impo
 		return
 	}
 	it.arrError = ""
-	it.arrLastOK = it.arrCheckedAt
 	it.arrState, it.arrReasons = q.State, q.Reasons()
 	if imported {
 		it.Imported, it.arrState = true, "imported"
@@ -639,7 +631,7 @@ func (e *Engine) updateImport(inst arr.Instance, j arrJob, q arr.QueueItem, impo
 
 // The application calls back into Delete. Reserve the hash against retries
 // and additions, without holding the engine lock during the request.
-func (e *Engine) reportBad(inst arr.Instance, j arrJob, q arr.QueueItem, connected bool, publicURL string) {
+func (e *Engine) reportBad(inst arr.Instance, j arrJob, q arr.QueueItem, ours bool, publicURL string) {
 	e.mu.Lock()
 	it := j.it
 	set := e.Config.Get()
@@ -648,8 +640,10 @@ func (e *Engine) reportBad(inst arr.Instance, j arrJob, q arr.QueueItem, connect
 		return
 	}
 	it.arrCheckedAt = time.Now()
-	if !connected || !q.Current(j.added) || q.State != "" && q.State != "downloading" {
-		slog.Warn("signalement en attente, client ou téléchargement non confirmé", "app", inst.Name, "nom", it.Name)
+	if !ours || q.State != "" && q.State != "downloading" {
+		if j.checked.IsZero() {
+			slog.Info("échec non signalé, ce téléchargement n’est pas suivi par le client de Conveyarr", "app", inst.Name, "nom", it.Name)
+		}
 		e.mu.Unlock()
 		return
 	}

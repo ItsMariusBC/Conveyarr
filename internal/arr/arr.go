@@ -183,8 +183,8 @@ func (i Instance) Test(ctx context.Context) (string, error) {
 	minor, _, _ = strings.Cut(minor, ".")
 	_, majorErr := strconv.ParseUint(major, 10, 32)
 	_, minorErr := strconv.ParseUint(minor, 10, 32)
-	if s.AppName == "" || majorErr != nil || minorErr != nil {
-		return "", fmt.Errorf("%s : nom ou version de l’application manquant ou invalide", i.Name)
+	if majorErr != nil || minorErr != nil {
+		return "", fmt.Errorf("%s : la réponse n'est pas celle d'une API %s, vérifie l'adresse", i.Name, i.Kind)
 	}
 	return s.Version, nil
 }
@@ -263,23 +263,36 @@ func (c downloadClient) fields() map[string]map[string]any {
 	return out
 }
 
-func (c downloadClient) matches(ep Endpoint, i Instance) bool {
-	want, err := ep.fields(i.Category)
-	if err != nil {
-		return false
-	}
+// has compares one field. The applications leave out empty values.
+func (c downloadClient) has(want map[string]any, keys ...string) bool {
 	got := c.fields()
-	category := map[string]string{Radarr: "movieCategory", Sonarr: "tvCategory", Prowlarr: "category"}[i.Kind]
-	for _, key := range []string{"host", "port", "useSsl", "username", category} {
-		if got[key]["value"] != want[key] {
+	for _, key := range keys {
+		v := got[key]["value"]
+		if s, ok := v.(string); ok && key == "urlBase" {
+			v = strings.Trim(s, "/")
+		}
+		if v != want[key] && (v != nil || want[key] != "" && want[key] != false) {
 			return false
 		}
 	}
-	base, _ := got["urlBase"]["value"].(string)
-	return strings.Trim(base, "/") == want["urlBase"]
+	return true
 }
 
-func (i Instance) client(ctx context.Context, previous Endpoint) (downloadClient, []string, error) {
+func (c downloadClient) isQbit() bool {
+	return c.id() > 0 && c["implementation"] == "QBittorrent" && c["protocol"] == "torrent"
+}
+
+// matches reports whether the client is enabled with the requested settings.
+func (c downloadClient) matches(ep Endpoint, i Instance) bool {
+	want, err := ep.fields(i.Category)
+	category := map[string]string{Radarr: "movieCategory", Sonarr: "tvCategory", Prowlarr: "category"}[i.Kind]
+	return err == nil && c["enable"] == true && c.has(want, "host", "port", "useSsl", "urlBase", category)
+}
+
+// client finds our download client by its address, or by its ID as long as it
+// keeps its name. The user may rename it, and an application outlives a new
+// installation of Conveyarr. It also returns the other enabled torrent clients.
+func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, []string, error) {
 	var clients []downloadClient
 	if err := i.do(ctx, "GET", "/downloadclient", nil, nil, &clients); err != nil {
 		return nil, nil, err
@@ -288,30 +301,47 @@ func (i Instance) client(ctx context.Context, previous Endpoint) (downloadClient
 		return nil, nil, errors.New("liste des clients illisible")
 	}
 	var target downloadClient
+	best := 0
+	for _, c := range clients {
+		if !c.isQbit() {
+			continue
+		}
+		rank := 0
+		for _, u := range urls {
+			if want, err := (Endpoint{URL: u}).fields(""); err == nil && c.has(want, "host", "port", "urlBase") {
+				rank = 1
+			}
+		}
+		if c["name"] == ClientName && (rank > 0 || c.id() == i.ClientID) {
+			rank = 2
+		}
+		if rank > 0 && c.id() == i.ClientID {
+			rank = 3
+		}
+		if rank > best {
+			target, best = c, rank
+		}
+	}
 	others := []string{}
 	for _, c := range clients {
 		name, _ := c["name"].(string)
-		if strings.EqualFold(name, ClientName) {
-			// Older installations only recorded the address, not the client ID.
-			ours := i.ClientID == c.id()
-			if i.ClientID == 0 {
-				ours = c.matches(previous, i)
-			}
-			if !ours || target != nil || name != ClientName || c.id() <= 0 || c["implementation"] != "QBittorrent" || c["protocol"] != "torrent" {
-				return nil, nil, fmt.Errorf("un autre client s’appelle Conveyarr dans %s. Renomme-le puis réessaie", i.Name)
-			}
-			target = c
-		} else if c["enable"] == true && c["protocol"] == "torrent" {
+		switch {
+		case target != nil && c.id() == target.id():
+		case strings.EqualFold(name, ClientName):
+			return nil, nil, fmt.Errorf("un autre client s’appelle Conveyarr dans %s. Renomme-le puis réessaie", i.Name)
+		case c["enable"] == true && c["protocol"] == "torrent":
 			others = append(others, name)
 		}
 	}
 	return target, others, nil
 }
 
-// ClientStatus compares the stored client with the requested configuration.
-func (i Instance) ClientStatus(ctx context.Context, ep Endpoint) (configured, connected bool, err error) {
-	c, _, err := i.client(ctx, ep)
-	return c != nil, c["enable"] == true && c.matches(ep, i), err
+// ClientStatus returns the name of our client in the application, empty if
+// there is none, and whether it has the requested settings.
+func (i Instance) ClientStatus(ctx context.Context, ep Endpoint) (name string, connected bool, err error) {
+	c, _, err := i.client(ctx, ep.URL)
+	name, _ = c["name"].(string)
+	return name, c.matches(ep, i), err
 }
 
 type Connection struct {
@@ -327,7 +357,7 @@ func (i Instance) Connect(ctx context.Context, ep Endpoint, previousURL string) 
 	if err != nil {
 		return result, err
 	}
-	target, others, err := i.client(ctx, Endpoint{URL: previousURL, Username: ep.Username})
+	target, others, err := i.client(ctx, previousURL, ep.URL)
 	if err != nil {
 		return result, err
 	}
@@ -369,7 +399,7 @@ func (i Instance) Connect(ctx context.Context, ep Endpoint, previousURL string) 
 	if err != nil {
 		return result, err
 	}
-	if saved.id() <= 0 || method == "PUT" && saved.id() != target.id() || saved["name"] != ClientName || saved["implementation"] != "QBittorrent" || saved["protocol"] != "torrent" || saved["enable"] != true || !saved.matches(ep, i) {
+	if !saved.isQbit() || method == "PUT" && saved.id() != target.id() || saved["name"] != target["name"] || !saved.matches(ep, i) {
 		return result, errors.New("vérifie le client dans l’application, les réglages demandés ne sont pas confirmés")
 	}
 	result.ID = saved.id()
@@ -432,9 +462,20 @@ type QueueItem struct {
 	} `json:"statusMessages"`
 }
 
-// Current checks the grab time, which the applications return in whole seconds.
-func (q QueueItem) Current(added time.Time) bool {
-	return q.ID > 0 && q.Client == ClientName && q.Protocol == "torrent" && !added.IsZero() && !q.Added.Before(added.Truncate(time.Second))
+// clockSkew is the tolerated difference between the clocks of the application
+// and of Conveyarr.
+const clockSkew = time.Minute
+
+// Fresh reports whether the entry can belong to a download added at that time.
+// A torrent that the application did not grab itself has no date.
+func (q QueueItem) Fresh(added time.Time) bool {
+	return q.Added.IsZero() || !q.Added.Before(added.Add(-clockSkew))
+}
+
+// Reportable reports whether the entry is a grab handled by our own client. The
+// application deletes the data of a blocklisted entry, whoever holds it.
+func (q QueueItem) Reportable(client string, added time.Time) bool {
+	return q.ID > 0 && client != "" && q.Client == client && q.Protocol == "torrent" && !q.Added.IsZero() && q.Fresh(added)
 }
 
 // Reasons returns the import messages without duplicates.
@@ -492,52 +533,38 @@ func (i Instance) Queue(ctx context.Context) (map[string]QueueItem, error) {
 // ErrPartial means that some files were imported but the set is unconfirmed.
 var ErrPartial = errors.New("import incomplet, vérifie les épisodes dans Sonarr")
 
-// Imported checks the latest event for every episode grabbed in this attempt.
-func (i Instance) Imported(ctx context.Context, hash string, added, done time.Time) (bool, error) {
+// Imported reports whether every episode of the download was imported, from its
+// latest event. An import before the last grab belongs to a previous download.
+func (i Instance) Imported(ctx context.Context, hash string, added time.Time) (bool, error) {
 	type event struct {
 		ID         int
 		DownloadID string
 		EpisodeID  int
 		EventType  string
 		Date       time.Time
-		Data       struct{ DownloadClientName string }
 	}
-	q := url.Values{"downloadId": {strings.ToUpper(hash)}}
 	latest := map[int]event{}
-	grabbed, imported := false, false
-	err := readPages(ctx, i, "/history", q, func(e event) int {
+	imported := false
+	err := readPages(ctx, i, "/history", url.Values{"downloadId": {strings.ToUpper(hash)}}, func(e event) int {
 		if !strings.EqualFold(e.DownloadID, hash) {
 			return 0
 		}
-		if e.Date.Before(added.Truncate(time.Second)) {
-			return e.ID
-		}
 		switch e.EventType {
-		case "grabbed":
-			grabbed = true
-		case "downloadFolderImported":
-			if !e.Date.After(done) || done.IsZero() {
-				return e.ID
-			}
-			imported = true
-		case "downloadFailed", "downloadIgnored":
+		case "grabbed", "downloadFolderImported", "downloadFailed", "downloadIgnored":
 		default:
 			return e.ID
 		}
-		if e.Data.DownloadClientName != "" && e.Data.DownloadClientName != ClientName || i.Kind == Sonarr && e.EpisodeID <= 0 {
-			return 0
+		if e.Date.Before(added.Add(-clockSkew)) {
+			return e.ID
 		}
-		prev := latest[e.EpisodeID]
-		if e.Date.After(prev.Date) || e.Date.Equal(prev.Date) && e.ID > prev.ID {
+		imported = imported || e.EventType == "downloadFolderImported"
+		if prev := latest[e.EpisodeID]; e.Date.After(prev.Date) || e.Date.Equal(prev.Date) && e.ID > prev.ID {
 			latest[e.EpisodeID] = e
 		}
 		return e.ID
 	})
 	if err != nil || !imported {
 		return false, err
-	}
-	if i.Kind == Sonarr && !grabbed {
-		return false, ErrPartial
 	}
 	for _, e := range latest {
 		if e.EventType != "downloadFolderImported" {

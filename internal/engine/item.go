@@ -128,7 +128,6 @@ type Item struct {
 	arrReasons   []string
 	arrCheckedAt time.Time
 	arrError     string
-	arrLastOK    time.Time
 }
 
 func (it *Item) attemptStart() time.Time {
@@ -249,9 +248,6 @@ func (e *Engine) view(it *Item) View {
 	}
 	if it.arrError != "" {
 		v.ArrState = "unknown"
-		if len(v.ArrReasons) > 0 {
-			v.ArrReasons[0] = "Dernière vérification le " + it.arrLastOK.Format("02/01 à 15:04") + " — " + v.ArrReasons[0]
-		}
 		v.ArrReasons = append([]string{it.arrError}, v.ArrReasons...)
 	}
 	if !it.DoneAt.IsZero() {
