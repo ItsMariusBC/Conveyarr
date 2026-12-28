@@ -1,0 +1,149 @@
+package engine
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"strings"
+	"sync"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/store"
+)
+
+// Settings is everything the user can configure in the interface.
+type Settings struct {
+	DebridKey string `json:"debridKey"`
+	// CachedOnly refuses torrents that Debrid-Link does not already have.
+	CachedOnly bool `json:"cachedOnly"`
+	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
+	// they are deleted here.
+	RemoveRemote bool `json:"removeRemote"`
+	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
+	// search for another one.
+	AutoBlocklist bool `json:"autoBlocklist"`
+	StallMinutes  int  `json:"stallMinutes"`
+
+	MaxConcurrent int `json:"maxConcurrent"`
+	Connections   int `json:"connections"`
+	MinSplitMB    int `json:"minSplitMB"`
+	LimitKB       int `json:"limitKB"`
+
+	IgnoreExt   []string `json:"ignoreExt"`
+	SkipSamples bool     `json:"skipSamples"`
+
+	Arrs      []arr.Instance `json:"arrs"`
+	PublicURL string         `json:"publicURL"`
+
+	Username      string `json:"username"`
+	PasswordHash  string `json:"passwordHash"`
+	SessionSecret string `json:"sessionSecret"`
+	// ClientUser and ClientPass are the credentials given to the *arr apps, so
+	// that the user's own password never leaves Conveyarr.
+	ClientUser string `json:"clientUser"`
+	ClientPass string `json:"clientPass"`
+}
+
+func defaults() Settings {
+	return Settings{
+		RemoveRemote:  true,
+		AutoBlocklist: true,
+		StallMinutes:  60,
+		MaxConcurrent: 4,
+		Connections:   8,
+		MinSplitMB:    4,
+		IgnoreExt:     []string{"exe", "lnk", "url", "bat", "cmd", "scr", "msi", "ps1", "vbs", "txt", "html", "htm"},
+		SkipSamples:   true,
+		ClientUser:    "conveyarr",
+	}
+}
+
+// RandomToken returns n random bytes in hex.
+func RandomToken(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
+
+func (s *Settings) normalize() {
+	s.DebridKey = strings.TrimSpace(s.DebridKey)
+	s.MaxConcurrent = clamp(s.MaxConcurrent, 1, 20)
+	s.Connections = clamp(s.Connections, 1, 16) // 16 is aria2's own limit
+	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
+	s.LimitKB = max(0, s.LimitKB)
+	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
+	var ext []string
+	for _, e := range s.IgnoreExt {
+		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {
+			ext = append(ext, e)
+		}
+	}
+	s.IgnoreExt = ext
+	if s.SessionSecret == "" {
+		s.SessionSecret = RandomToken(32)
+	}
+	if s.ClientPass == "" {
+		s.ClientPass = RandomToken(16)
+	}
+}
+
+// Tuning returns the aria2 part of the settings.
+func (s Settings) Tuning() aria2.Tuning {
+	return aria2.Tuning{MaxConcurrent: s.MaxConcurrent, Connections: s.Connections, MinSplitMB: s.MinSplitMB, LimitKB: s.LimitKB}
+}
+
+// InstanceFor returns the Radarr or Sonarr that owns a category.
+func (s Settings) InstanceFor(category string) (arr.Instance, bool) {
+	for _, i := range s.Arrs {
+		if i.Imports() && i.Category == category && category != "" {
+			return i, true
+		}
+	}
+	return arr.Instance{}, false
+}
+
+// Config holds the live settings.
+type Config struct {
+	mu sync.RWMutex
+	s  Settings
+	db *store.Store
+}
+
+// LoadConfig reads the settings, or creates them with their defaults.
+func LoadConfig(db *store.Store) (*Config, error) {
+	c := &Config{s: defaults(), db: db}
+	if _, err := db.GetMeta("settings", &c.s); err != nil {
+		return nil, err
+	}
+	c.s.normalize()
+	return c, db.PutMeta("settings", c.s)
+}
+
+// Get returns a copy of the settings.
+func (c *Config) Get() Settings {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	s := c.s
+	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
+	s.IgnoreExt = append([]string(nil), s.IgnoreExt...)
+	return s
+}
+
+// Update changes the settings and saves them.
+func (c *Config) Update(fn func(*Settings) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.s
+	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
+	if err := fn(&s); err != nil {
+		return err
+	}
+	s.normalize()
+	if err := c.db.PutMeta("settings", s); err != nil {
+		return err
+	}
+	c.s = s
+	return nil
+}

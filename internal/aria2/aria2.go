@@ -1,0 +1,345 @@
+// Package aria2 runs an aria2c process tuned for large HTTPS downloads and
+// talks to it over JSON-RPC. It can also use an aria2 that runs elsewhere.
+package aria2
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// Tuning holds the performance settings.
+type Tuning struct {
+	MaxConcurrent int // files downloaded at the same time
+	Connections   int // connections per file, 16 at most
+	MinSplitMB    int
+	LimitKB       int // global speed limit in KiB/s, 0 = unlimited
+}
+
+// Client is an aria2 JSON-RPC client.
+type Client struct {
+	url    string
+	secret string
+	http   *http.Client
+	ready  atomic.Bool
+	alloc  string
+}
+
+func newHTTP() *http.Client {
+	// aria2 is local or on the LAN: never go through an outbound proxy.
+	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 4}}
+}
+
+// Remote uses an aria2 that is already running.
+func Remote(url, secret, downloadDir string) *Client {
+	c := &Client{url: url, secret: secret, http: newHTTP(), alloc: Allocation(downloadDir)}
+	c.ready.Store(true)
+	return c
+}
+
+// Spawn starts aria2c and keeps it running until ctx ends. tuning is read at
+// every start.
+func Spawn(ctx context.Context, bin, configDir, downloadDir string, tuning func() Tuning) (*Client, error) {
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("aria2c introuvable : %w", err)
+	}
+	port, err := freePort()
+	if err != nil {
+		return nil, err
+	}
+	b := make([]byte, 24)
+	rand.Read(b)
+	c := &Client{
+		url:    fmt.Sprintf("http://127.0.0.1:%d/jsonrpc", port),
+		secret: hex.EncodeToString(b),
+		http:   newHTTP(),
+		alloc:  Allocation(downloadDir),
+	}
+	// The secret goes through a private file, not the command line, which any
+	// local user can read.
+	conf := filepath.Join(configDir, "aria2.conf")
+
+	go func() {
+		wait := time.Second
+		for ctx.Err() == nil {
+			if err := os.WriteFile(conf, []byte(c.config(port, downloadDir, tuning())), 0o600); err != nil {
+				slog.Error("écriture de aria2.conf impossible", "err", err)
+				return
+			}
+			cmd := exec.CommandContext(ctx, path, "--conf-path="+conf, "--stop-with-process="+strconv.Itoa(os.Getpid()))
+			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+			cmd.WaitDelay = 8 * time.Second
+			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+			start := time.Now()
+			if err := cmd.Start(); err != nil {
+				slog.Error("démarrage d'aria2 impossible", "err", err)
+			} else {
+				go c.waitReady(ctx)
+				err = cmd.Wait()
+				c.ready.Store(false)
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Warn("aria2 s'est arrêté, redémarrage", "err", err)
+			}
+			if time.Since(start) > time.Minute {
+				wait = time.Second
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+			}
+			wait = min(wait*2, 30*time.Second)
+		}
+	}()
+	return c, nil
+}
+
+func (c *Client) config(port int, dir string, t Tuning) string {
+	lines := []string{
+		"enable-rpc=true",
+		"rpc-listen-all=false",
+		"rpc-listen-port=" + strconv.Itoa(port),
+		"rpc-secret=" + c.secret,
+		"dir=" + dir,
+		"max-overall-download-limit=" + strconv.Itoa(t.LimitKB) + "K",
+		"max-concurrent-downloads=" + strconv.Itoa(t.MaxConcurrent),
+		"disk-cache=64M",
+		"auto-save-interval=10",
+		"check-certificate=true",
+		"enable-dht=false",
+		"follow-torrent=false",
+		"follow-metalink=false",
+		"disable-ipv6=false",
+		"max-download-result=1000",
+		"summary-interval=0",
+		"console-log-level=error",
+		"download-result=hide",
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func (c *Client) waitReady(ctx context.Context) {
+	for range 100 {
+		if _, err := c.Version(ctx); err == nil {
+			c.ready.Store(true)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Ready reports whether aria2 answers.
+func (c *Client) Ready() bool { return c.ready.Load() }
+
+func freePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *rpcError) Error() string { return "aria2 : " + e.Message }
+
+// IsNotFound reports whether err says that aria2 does not know a GID.
+func IsNotFound(err error) bool {
+	var e *rpcError
+	return errors.As(err, &e) && strings.Contains(e.Message, "not found")
+}
+
+func (c *Client) call(ctx context.Context, out any, method string, params ...any) error {
+	if method != "system.multicall" {
+		params = append([]any{"token:" + c.secret}, params...)
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "c", "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("aria2 injoignable : %w", err)
+	}
+	defer res.Body.Close()
+	var r struct {
+		Result json.RawMessage `json:"result"`
+		Error  *rpcError       `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&r); err != nil {
+		return fmt.Errorf("réponse aria2 illisible : %w", err)
+	}
+	if r.Error != nil {
+		return r.Error
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(r.Result, out)
+}
+
+// Version returns aria2's version.
+func (c *Client) Version(ctx context.Context) (string, error) {
+	var v struct {
+		Version string `json:"version"`
+	}
+	err := c.call(ctx, &v, "aria2.getVersion")
+	return v.Version, err
+}
+
+// ApplyTuning changes the global limits of a running aria2.
+func (c *Client) ApplyTuning(ctx context.Context, t Tuning) error {
+	return c.call(ctx, nil, "aria2.changeGlobalOption", map[string]string{
+		"max-overall-download-limit": strconv.Itoa(t.LimitKB) + "K",
+		"max-concurrent-downloads":   strconv.Itoa(t.MaxConcurrent),
+	})
+}
+
+// Add queues url as dir/out and returns its GID. An unfinished file with its
+// .aria2 control file resumes.
+func (c *Client) Add(ctx context.Context, url, dir, out string, t Tuning) (string, error) {
+	opt := map[string]string{
+		"dir":                       dir,
+		"out":                       out,
+		"split":                     strconv.Itoa(t.Connections),
+		"max-connection-per-server": strconv.Itoa(t.Connections),
+		"min-split-size":            strconv.Itoa(t.MinSplitMB) + "M",
+		"file-allocation":           c.alloc,
+		"continue":                  "true",
+		"allow-overwrite":           "true",
+		"auto-file-renaming":        "false",
+		"always-resume":             "false",
+		"max-tries":                 "5",
+		"retry-wait":                "3",
+		"connect-timeout":           "15",
+		"timeout":                   "30",
+		"user-agent":                "Conveyarr",
+	}
+	var gid string
+	err := c.call(ctx, &gid, "aria2.addUri", []string{url}, opt)
+	return gid, err
+}
+
+// Status is the state of one download.
+type Status struct {
+	State     string // active, waiting, paused, error, complete, removed
+	Total     int64
+	Completed int64
+	Speed     int64
+	Conns     int
+	ErrorCode string
+	ErrorText string
+	Missing   bool // aria2 does not know this GID (it restarted)
+}
+
+// Statuses queries many downloads with one request.
+func (c *Client) Statuses(ctx context.Context, gids []string) (map[string]Status, error) {
+	if len(gids) == 0 {
+		return nil, nil
+	}
+	keys := []string{"status", "totalLength", "completedLength", "downloadSpeed", "connections", "errorCode", "errorMessage"}
+	calls := make([]any, len(gids))
+	for i, g := range gids {
+		calls[i] = map[string]any{"methodName": "aria2.tellStatus", "params": []any{"token:" + c.secret, g, keys}}
+	}
+	var raw []json.RawMessage
+	if err := c.call(ctx, &raw, "system.multicall", calls); err != nil {
+		return nil, err
+	}
+	if len(raw) != len(gids) {
+		return nil, errors.New("réponse aria2 incomplète")
+	}
+	out := make(map[string]Status, len(gids))
+	for i, r := range raw {
+		var ok []struct {
+			Status, TotalLength, CompletedLength, DownloadSpeed, Connections, ErrorCode, ErrorMessage string
+		}
+		if err := json.Unmarshal(r, &ok); err != nil || len(ok) != 1 {
+			out[gids[i]] = Status{Missing: true}
+			continue
+		}
+		s := ok[0]
+		n := func(v string) int64 { x, _ := strconv.ParseInt(v, 10, 64); return x }
+		out[gids[i]] = Status{
+			State: s.Status, Total: n(s.TotalLength), Completed: n(s.CompletedLength), Speed: n(s.DownloadSpeed),
+			Conns: int(n(s.Connections)), ErrorCode: s.ErrorCode, ErrorText: s.ErrorMessage,
+		}
+	}
+	return out, nil
+}
+
+// Pause pauses a download.
+func (c *Client) Pause(ctx context.Context, gid string) error {
+	return c.call(ctx, nil, "aria2.forcePause", gid)
+}
+
+// Resume resumes a paused download.
+func (c *Client) Resume(ctx context.Context, gid string) error {
+	return c.call(ctx, nil, "aria2.unpause", gid)
+}
+
+// Remove stops a download and waits until aria2 no longer writes to its file.
+func (c *Client) Remove(ctx context.Context, gid string) {
+	if c.call(ctx, nil, "aria2.forceRemove", gid) == nil {
+		for range 30 {
+			st, err := c.Statuses(ctx, []string{gid})
+			if err != nil || (st[gid].State != "active" && st[gid].State != "waiting" && st[gid].State != "paused") {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	c.Forget(ctx, gid)
+}
+
+// Forget drops the result of a finished download from aria2's memory.
+func (c *Client) Forget(ctx context.Context, gid string) {
+	_ = c.call(ctx, nil, "aria2.removeDownloadResult", gid)
+}
+
+// PurgeUnder removes every download that writes below dir. An aria2 that
+// outlived Conveyarr may still hold downloads from the previous run.
+func (c *Client) PurgeUnder(ctx context.Context, dir string) {
+	type entry struct {
+		GID string `json:"gid"`
+		Dir string `json:"dir"`
+	}
+	var active, waiting []entry
+	keys := []string{"gid", "dir"}
+	_ = c.call(ctx, &active, "aria2.tellActive", keys)
+	_ = c.call(ctx, &waiting, "aria2.tellWaiting", 0, 10000, keys)
+	for _, e := range append(active, waiting...) {
+		if e.Dir == dir || strings.HasPrefix(e.Dir, dir+string(filepath.Separator)) {
+			c.Remove(ctx, e.GID)
+		}
+	}
+}
