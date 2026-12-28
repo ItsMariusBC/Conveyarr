@@ -158,8 +158,15 @@ Les tests lancent un vrai `aria2c` et un faux Debrid-Link
 npm run dev
 ```
 
-Pour publier une version, crée-la dans la page Releases de GitHub avec un tag
-comme `v1.2.3`, ou pousse ce tag : GitHub lance les tests, puis publie l'image.
+Pour publier, pousse un tag à la fois, par exemple `v1.2.3` ou `v1.2.3-rc.1`
+(SemVer sans métadonnées `+…`, 128 caractères au plus après le `v`). GitHub
+lance les tests, publie l'image puis crée la version. Les préversions gardent
+leur tag complet. `latest`, `1` et `1.2` suivent chacun la version stable la
+plus haute de leur série.
+
+Créer une version GitHub sur un tag existant ne relance rien. En cas d'échec,
+relance les tâches en échec dans **Actions → Publication**. Les images de base,
+paquets système et actions peuvent évoluer entre deux constructions du même tag.
 
 | Dossier | Contenu |
 | --- | --- |
