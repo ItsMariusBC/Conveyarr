@@ -82,6 +82,12 @@ téléchargements et la médiathèque à l'intérieur :
 L'import est alors un simple déplacement, donc instantané. Donne aussi le même
 `PUID` et le même `PGID` à tous les conteneurs.
 
+Si tu changes ces identifiants, arrête les services et donne au nouveau compte
+les droits d'écriture sur les téléchargements, fichiers en cours compris
+(`sudo chown -R 1140:1141 ./data/downloads` pour le compte `1140:1141`).
+Vérifie aussi les droits sur les médiathèques. Avec `user:` ou `--user`, prépare
+toi-même les droits sur `/config` et `/data/downloads` avant le démarrage.
+
 ## Variables d'environnement
 
 | Variable | Par défaut (Docker) | Rôle |
