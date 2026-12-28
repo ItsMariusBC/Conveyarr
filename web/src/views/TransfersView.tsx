@@ -2,7 +2,7 @@ import { ArrowUpToLine, ChevronRight, Pause, Play, RotateCcw, Trash2 } from 'luc
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, message, useApi, type AppRef, type RefreshState, type State, type Transfer, type TransferFile } from '../api'
 import { Belt, eta } from '../Belt'
-import { bytes, clock, count, percent, speed } from '../format'
+import { bytes, clock, count, percent, speed, when } from '../format'
 import { Button, Check, cx, Dialog, Empty, IconButton, Loading, Name, Note, Page, useToast } from '../ui'
 
 function importer(t: Transfer, apps: AppRef[]) {
@@ -168,7 +168,7 @@ function Row({ transfer: t, app, busy, prioritizing, act, onDelete }: { transfer
   const [expanded, setExpanded] = useState(false)
   const open = expanded && t.fileCount > 0
   const active = t.phase === 'remote' || t.phase === 'local' || t.phase === 'pending'
-  const facts = [t.size > 0 && bytes(t.size), t.wanted > 1 && count(t.wanted, 'fichier'), eta(t), t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
+  const facts = [t.size > 0 && bytes(t.size), t.wanted > 1 && count(t.wanted, 'fichier'), eta(t), t.retryAt && `nouvel essai le ${when(t.retryAt)}`, t.paused && 'en pause', t.private && 'tracker privé'].filter(Boolean)
   const reason = t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
 
   return (

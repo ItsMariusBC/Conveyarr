@@ -41,6 +41,7 @@ export interface Transfer {
   contentPath: string
   addedAt: number
   doneAt: number
+  retryAt?: number
   fileCount: number
   wanted: number
 }
@@ -117,6 +118,14 @@ export interface Settings {
   arrs: AppConfig[]
 }
 
+export interface Addition {
+  hash: string
+  status: 'added' | 'duplicate' | 'queued'
+  retryAt?: number
+}
+
+export type AddResult = Addition | { status: 'rejected'; error: string }
+
 export interface Release {
   token: string
   title: string
@@ -140,10 +149,15 @@ export class ApiError extends Error {
 
 export const LOGGED_OUT = 'conveyarr:logged-out'
 
+function isAddition(r: Record<string, unknown>) {
+  return typeof r?.hash === 'string' && (r.status === 'added' || r.status === 'duplicate' || r.status === 'queued')
+}
+
 function validResponse(method: string, path: string, data: Record<string, unknown>) {
   if (!data || typeof data !== 'object') return false
   if (method !== 'GET') {
-    if (path === '/add') return typeof data.added === 'number' && data.added > 0
+    if (path === '/add') return Array.isArray(data.results) && data.results.every((r) => r?.status === 'rejected' ? typeof r.error === 'string' : isAddition(r))
+    if (path === '/grab') return isAddition(data)
     if (path === '/arrs') return typeof data.id === 'string'
     return data.ok === true
   }

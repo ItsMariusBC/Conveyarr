@@ -1,8 +1,8 @@
 import { ArrowDown, Download, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, message, type RefreshState, type Release, type State } from '../api'
+import { api, message, type Addition, type RefreshState, type Release, type State } from '../api'
 import { CategorySelect, useDestination } from '../AddDialog'
-import { bytes, count, day } from '../format'
+import { bytes, count, day, when } from '../format'
 import { Button, control, cx, Empty, Name, Note, Page, useToast } from '../ui'
 
 const kinds = [
@@ -10,6 +10,7 @@ const kinds = [
   { id: '5000', label: 'Séries', app: 'sonarr' },
   { id: '', label: 'Tout', app: undefined },
 ] as const
+const actions = { busy: 'Ajout…', added: 'Accepté', duplicate: 'Déjà présent', queued: 'En file' }
 const sorts = { seeders: 'Sources', size: 'Taille', date: 'Date' }
 
 export function SearchView({ state, refresh }: { state: State; refresh: RefreshState }) {
@@ -22,15 +23,17 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   const [sort, setSort] = useState<keyof typeof sorts>('seeders')
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const [sent, setSent] = useState<Record<string, 'busy' | 'done'>>({})
+  const [sent, setSent] = useState<Record<string, 'busy' | Addition>>({})
   const toast = useToast()
   const sorted = useMemo(() => results?.toSorted((a, b) => b[sort] - a[sort]), [results, sort])
 
+  const queued = new Map(state.items.map((t) => [t.hash, t.phase]))
   const prowlarr = state.apps.find((a) => a.kind === 'prowlarr')
   const reset = () => {
     request.current?.abort()
     setBusy(false)
     setResults(undefined)
+    setSent({})
     setError(undefined)
   }
   useEffect(() => {
@@ -71,9 +74,10 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
-      await api('POST', '/grab', { token: r.token, category: destination.category })
-      setSent((s) => ({ ...s, [r.token]: 'done' }))
-      toast('Torrent envoyé à Debrid-Link')
+      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category })
+      setSent((s) => ({ ...s, [r.token]: result }))
+      const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
+      toast(result.status === 'added' ? 'Torrent accepté par Debrid-Link' : actions[result.status] + retry)
       refresh()
     } catch (e) {
       setSent(({ [r.token]: _, ...rest }) => rest)
@@ -84,7 +88,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   return (
     <Page title="Recherche">
       <form
-        className="grid gap-3 sm:grid-cols-[1fr_9rem_14rem_auto]"
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_9rem_14rem_auto]"
         onSubmit={(e) => {
           e.preventDefault()
           search()
@@ -114,6 +118,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
         </Button>
       </form>
 
+      <p className="sr-only" role="status">{results && (results.length ? count(results.length, 'résultat') : 'Aucun résultat')}</p>
       <div className="mt-6" aria-busy={busy}>
         {!destination && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
         {error && <Note tone="bad">{error}</Note>}
@@ -132,26 +137,32 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
               </div>
             </div>
             <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
-              {sorted.map((r) => (
-                <li key={r.token} className="flex items-center gap-4 px-4 py-3 sm:px-5">
-                  <div className="min-w-0 flex-1">
-                    {r.infoUrl ? (
-                      <a href={r.infoUrl} target="_blank" rel="noreferrer" className="font-medium underline-offset-3 [overflow-wrap:anywhere] hover:underline">
-                        <Name>{r.title}</Name>
-                      </a>
-                    ) : (
-                      <p className="font-medium [overflow-wrap:anywhere]"><Name>{r.title}</Name></p>
-                    )}
-                    <p className="text-sm text-muted tabular-nums">
-                      {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
-                    </p>
-                  </div>
-                  <Button onClick={() => grab(r)} busy={sent[r.token] === 'busy'} disabled={!!sent[r.token]} aria-label={`Télécharger ${r.title}`} className="px-3">
-                    <Download size={18} aria-hidden="true" />
-                    <span className="max-sm:hidden">{sent[r.token] === 'done' ? 'Envoyé' : 'Télécharger'}</span>
-                  </Button>
-                </li>
-              ))}
+              {sorted.map((r) => {
+                const result = sent[r.token]
+                let status = result === 'busy' ? result : result?.status
+                if (result !== 'busy' && status === 'queued' && ['remote', 'local', 'done'].includes(queued.get(result.hash) ?? '')) status = 'added'
+                const label = status ? actions[status] : 'Télécharger'
+                return (
+                  <li key={r.token} className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
+                    <div className="min-w-0 flex-1 basis-44">
+                      {r.infoUrl ? (
+                        <a href={r.infoUrl} target="_blank" rel="noreferrer" className="font-medium underline-offset-3 [overflow-wrap:anywhere] hover:underline">
+                          <Name>{r.title}</Name>
+                        </a>
+                      ) : (
+                        <p className="font-medium [overflow-wrap:anywhere]"><Name>{r.title}</Name></p>
+                      )}
+                      <p className="text-sm text-muted tabular-nums">
+                        {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
+                      </p>
+                    </div>
+                    <Button onClick={() => grab(r)} busy={status === 'busy'} disabled={!!status} aria-label={`${label} · ${r.title}`} className="px-3">
+                      {!status && <Download size={18} aria-hidden="true" />}
+                      <span className={status ? undefined : 'max-sm:hidden'}>{label}</span>
+                    </Button>
+                  </li>
+                )
+              })}
             </ul>
           </>
         )}

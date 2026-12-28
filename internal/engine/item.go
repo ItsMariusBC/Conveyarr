@@ -231,6 +231,7 @@ type View struct {
 	ContentPath   string     `json:"contentPath"`
 	AddedAt       int64      `json:"addedAt"`
 	DoneAt        int64      `json:"doneAt"`
+	RetryAt       int64      `json:"retryAt,omitempty"`
 	FileCount     int        `json:"fileCount"`
 	Wanted        int        `json:"wanted"`
 	Files         []FileView `json:"files,omitempty"`
@@ -279,6 +280,9 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	if it.arrError != "" {
 		v.ArrState = "unknown"
 		v.ArrReasons = append([]string{it.arrError}, v.ArrReasons...)
+	}
+	if it.Phase == Pending && !it.Paused && !it.nextTry.IsZero() {
+		v.RetryAt = it.nextTry.Unix()
 	}
 	if !it.DoneAt.IsZero() {
 		v.DoneAt = it.DoneAt.Unix()

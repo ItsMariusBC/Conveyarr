@@ -263,16 +263,52 @@ func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "formulaire illisible")
 		return
 	}
-	added, err := s.addAll(r, "torrents", engine.AddRequest{Category: r.FormValue("category"), Paused: r.FormValue("paused") == "1"})
-	out := map[string]any{"added": added}
+	req := engine.AddRequest{Category: r.FormValue("category"), Paused: r.FormValue("paused") == "1"}
+	known := s.knownTorrents()
+	var results []addResult
+	added := 0
+	s.eachTorrent(r, "torrents", req, func(hash string, err error) {
+		result := s.addResult(known, hash, err)
+		results = append(results, result)
+		if result.Status == "added" || result.Status == "queued" {
+			added++
+		}
+	})
+	if len(results) == 0 {
+		fail(w, http.StatusBadRequest, "aucun torrent fourni")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"added": added, "results": results})
+}
+
+type addResult struct {
+	Status  string `json:"status"`
+	Hash    string `json:"hash,omitempty"`
+	RetryAt int64  `json:"retryAt,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (s *Server) knownTorrents() map[string]bool {
+	known := make(map[string]bool)
+	for _, v := range s.Engine.Summaries() {
+		known[v.Hash] = true
+	}
+	return known
+}
+
+func (s *Server) addResult(known map[string]bool, hash string, err error) addResult {
 	if err != nil {
-		out["error"] = err.Error()
+		return addResult{Status: "rejected", Error: err.Error()}
 	}
-	code := 200
-	if added == 0 {
-		code = http.StatusUnprocessableEntity
+	v, ok := s.Engine.Item(hash)
+	result := addResult{Status: "added", Hash: hash, RetryAt: v.RetryAt}
+	if known[hash] {
+		result.Status = "duplicate"
+	} else if !ok || v.Phase == engine.Pending {
+		result.Status = "queued"
 	}
-	writeJSON(w, code, out)
+	known[hash] = true
+	return result
 }
 
 // publicSettings is what the interface may see and change. Secrets are write
@@ -683,8 +719,11 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	if c.download == "" || err != nil && c.magnet != "" && c.magnet != c.download {
 		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.magnet)
 	}
-	if err == nil {
-		_, err = s.Engine.Add(req)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	s.reply(w, err, map[string]bool{"ok": true})
+	known := s.knownTorrents()
+	hash, err := s.Engine.Add(req)
+	s.reply(w, err, s.addResult(known, hash, err))
 }
