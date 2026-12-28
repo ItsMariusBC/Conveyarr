@@ -1,17 +1,18 @@
 import { Pencil, Trash2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
-import { api, message, useApi, type Account, type AppConfig, type AppKind, type Settings } from '../api'
+import { useState, type ReactNode } from 'react'
+import { api, message, useApi, type Account, type AppConfig, type AppKind, type RefreshState, type Settings } from '../api'
 import { count } from '../format'
-import { Button, Check, control, cx, Dialog, Field, IconButton, Note, Page, TextField, useToast } from '../ui'
+import { Button, Check, control, cx, Dialog, Field, IconButton, Loading, Note, Page, TextField, useToast } from '../ui'
 
-export function SettingsView({ account, refreshState }: { account?: Account; refreshState: () => Promise<void> }) {
+export function SettingsView({ account, refreshState }: { account?: Account; refreshState: RefreshState }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
   const reload = async () => {
     await Promise.all([refresh(), refreshState()])
   }
   return (
     <Page title="Réglages">
-      {error && <Note tone="bad">{error}</Note>}
+      {!data && <Loading error={error} retry={refresh} />}
+      {data && error && <Note tone="bad">{error}</Note>}
       {data && (
         <div className="space-y-10">
           <DebridSection settings={data} account={account} reload={reload} />
@@ -46,8 +47,8 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
     setBusy(true)
     setError(undefined)
     try {
-      const r = await api<{ account?: Account }>('PUT', '/settings', { ...settings, debridKey: key })
-      if (r.account && !r.account.ok) setError(r.account.error)
+      const r = await api<{ account: Account }>('PUT', '/settings', { debridKey: key })
+      if (!r.account?.ok) setError(r.account?.error ?? 'Vérification de la clé impossible.')
       else {
         toast('Compte Debrid-Link connecté')
         setKey('')
@@ -81,7 +82,11 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
         }}
       >
         {settings.hasKey && account?.ok && (
-          <Note tone="good">{account.premiumDays > 0 ? `Compte premium connecté, encore ${count(account.premiumDays, 'jour')}.` : 'Compte connecté, sans abonnement premium.'}</Note>
+          <Note tone="good">
+            {account.type === 2 ? 'Compte premium à vie connecté.' : account.type === 1
+              ? `Compte premium connecté, encore ${account.premiumDays > 0 ? count(account.premiumDays, 'jour') : 'moins d’un jour'}.`
+              : 'Compte connecté, sans abonnement premium.'}
+          </Note>
         )}
         <TextField
           label="Clé API"
@@ -103,15 +108,29 @@ function DebridSection({ settings, account, reload }: { settings: Settings; acco
 const kindNames: Record<AppKind, string> = { radarr: 'Radarr', sonarr: 'Sonarr', prowlarr: 'Prowlarr' }
 const kindPorts: Record<AppKind, number> = { radarr: 7878, sonarr: 8989, prowlarr: 9696 }
 
-function guessPublicURL(saved: string) {
-  if (saved) return saved
+function checkAddress(address: string) {
+  if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
+}
+
+/** A container name only works between containers, localhost only without them. */
+function guessPublicURL({ publicURL, arrs }: Settings) {
+  if (publicURL) return publicURL
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
-  return local ? 'http://conveyarr:8585' : location.origin
+  const containers = arrs.some((a) => /^https?:\/\/(?!localhost\b)[^.:/[]+([:/]|$)/i.test(a.url))
+  return local && containers ? 'http://conveyarr:8585' : new URL('.', location.href).href.replace(/\/$/, '')
 }
 
 function AppsSection({ settings, reload }: { settings: Settings; reload: () => Promise<void> }) {
   const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
-  const [publicURL, setPublicURL] = useState(() => guessPublicURL(settings.publicURL))
+  const [revision, setRevision] = useState<Record<string, number>>({})
+  const [typedURL, setTypedURL] = useState<string>()
+  const publicURL = typedURL ?? guessPublicURL(settings)
+  const saved = async () => {
+    const id = editing?.id
+    // A changed API key isn't included in the settings response.
+    if (id) setRevision((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }))
+    await reload()
+  }
   return (
     <Section title="Applications" intro="Conveyarr se déclare tout seul comme client de téléchargement dans chaque application. Tu n'as rien à régler de leur côté.">
       <div className="max-w-2xl space-y-5">
@@ -119,13 +138,13 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
           label="Adresse de Conveyarr, vue par tes applications"
           type="url"
           value={publicURL}
-          onChange={(e) => setPublicURL(e.target.value)}
-          hint="Avec Docker sur un même réseau, garde http://conveyarr:8585. Sinon, l'adresse IP de ton serveur."
+          onChange={(e) => setTypedURL(e.target.value)}
+          hint="Indique une adresse accessible depuis tes applications, par exemple http://conveyarr:8585 sur un même réseau Docker."
         />
         {settings.arrs.length > 0 && (
           <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
             {settings.arrs.map((a) => (
-              <AppRow key={a.id} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing(a)} reload={reload} />
+              <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} folder={settings.downloadDir} onEdit={() => setEditing({ ...a })} reload={reload} />
             ))}
           </ul>
         )}
@@ -137,7 +156,7 @@ function AppsSection({ settings, reload }: { settings: Settings; reload: () => P
           ))}
         </div>
       </div>
-      {editing && <AppDialog app={editing} onClose={() => setEditing(undefined)} reload={reload} />}
+      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={saved} />}
     </Section>
   )
 }
@@ -149,7 +168,8 @@ interface ConnectResult {
 }
 
 function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; publicURL: string; folder: string; onEdit: () => void; reload: () => Promise<void> }) {
-  const { data: status, refresh } = useApi<{ version?: string; connected?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const problem = statusError ?? (status?.error && message(status.error))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<ConnectResult>()
@@ -160,6 +180,7 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
     setError(undefined)
     setResult(undefined)
     try {
+      checkAddress(publicURL)
       setResult(await api<ConnectResult>('POST', `/arrs/${app.id}/connect`, { publicURL }))
       toast(`${app.name} utilise maintenant Conveyarr`)
       await refresh()
@@ -188,12 +209,13 @@ function AppRow({ app, publicURL, folder, onEdit, reload }: { app: AppConfig; pu
             {app.url}
             {app.kind !== 'prowlarr' && ` · catégorie ${app.category}`}
           </p>
-          <p className={cx('text-sm', status?.error ? 'text-bad-ink' : status?.connected ? 'text-done-ink' : 'text-muted')}>
-            {!status ? 'Vérification…' : status.error ? message(status.error) : status.connected ? `Connecté, version ${status.version}` : 'Joignable, pas encore configuré'}
+          <p role="status" className={cx('text-sm', problem ? 'text-bad-ink' : status?.connected ? 'text-done-ink' : 'text-muted')}>
+            {problem || (!status ? 'Vérification…' : status.connected ? `Connecté, version ${status.version}` : 'Joignable, pas encore configuré')}
           </p>
         </div>
-        <div className="flex items-center gap-1 max-sm:-ml-1">
-          <Button tone={status?.connected || status?.error ? 'plain' : 'strong'} busy={busy} onClick={connect}>
+        <div className="flex flex-wrap items-center gap-1 max-sm:-ml-1">
+          {problem && <Button onClick={refresh} disabled={busy}>Réessayer</Button>}
+          <Button tone={status?.connected || problem ? 'plain' : 'strong'} busy={busy} onClick={connect}>
             {busy ? 'Connexion…' : status?.connected ? 'Reconfigurer' : 'Connecter'}
           </Button>
           <IconButton label={`Modifier ${app.name}`} onClick={onEdit}>
@@ -238,6 +260,7 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
     setBusy(true)
     setError(undefined)
     try {
+      checkAddress(url)
       await api('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category })
       await reload()
       onClose()
@@ -270,9 +293,10 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
         {app.kind !== 'prowlarr' && (
           <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint="Sous-dossier où cette application vient chercher ses fichiers." />
         )}
+        {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
         {error && <Note tone="bad">{error}</Note>}
         <div className="flex justify-end gap-2 pt-1">
-          <Button onClick={onClose}>Annuler</Button>
+          <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
           <Button type="submit" tone="strong" busy={busy}>
             {busy ? 'Vérification…' : 'Enregistrer'}
           </Button>
@@ -283,16 +307,21 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
 }
 
 function TransferSection({ settings, reload }: { settings: Settings; reload: () => Promise<void> }) {
-  const [s, setS] = useState(settings)
-  const [ext, setExt] = useState(settings.ignoreExt.join(', '))
+  const values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
+  type Values = typeof values
+  const [changes, setChanges] = useState<Partial<Values>>({})
+  const [original, setOriginal] = useState(values)
+  const s = { ...values, ...changes }
+  const conflict = (Object.keys(changes) as (keyof Values)[]).some((k) => values[k] !== original[k] && values[k] !== changes[k])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const toast = useToast()
-  useEffect(() => {
-    setS(settings)
-    setExt(settings.ignoreExt.join(', '))
-  }, [settings])
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((o) => ({ ...o, [k]: v }))
+  const set = <K extends keyof Values>(k: K, v: Values[K]) => {
+    if (!(k in changes)) setOriginal({ ...original, [k]: values[k] })
+    const next = { ...changes, [k]: v }
+    if (v === values[k]) delete next[k]
+    setChanges(next)
+  }
   const numeric = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedPrivateHours', min: number, max: number) => ({
     type: 'number',
     inputMode: 'numeric' as const,
@@ -307,9 +336,15 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
     setBusy(true)
     setError(undefined)
     try {
-      await api('PUT', '/settings', { ...s, debridKey: '', ignoreExt: ext.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) })
-      toast('Réglages enregistrés')
+      const { ignoreExt, ...others } = changes
+      const { applied } = await api<{ applied: boolean }>('PUT', '/settings', {
+        ...others,
+        ...(ignoreExt !== undefined && { ignoreExt: ignoreExt.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) }),
+      })
+      if (applied) toast('Réglages enregistrés')
+      else setError('Réglages enregistrés. Les limites restent en attente sur aria2, Conveyarr réessaie automatiquement.')
       await reload()
+      setChanges((current) => current === changes ? {} : current)
     } catch (e) {
       setError(message(e))
     } finally {
@@ -374,7 +409,8 @@ function TransferSection({ settings, reload }: { settings: Settings; reload: () 
           )}
           <Check label="Ignorer les extraits vidéo" hint="Les petits fichiers « sample » ne sont pas téléchargés." checked={s.skipSamples} onChange={(v) => set('skipSamples', v)} />
         </div>
-        <TextField label="Extensions à ne pas télécharger" value={ext} onChange={(e) => setExt(e.target.value)} hint="Séparées par des virgules." />
+        <TextField label="Extensions à ne pas télécharger" value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} hint="Séparées par des virgules." />
+        {conflict && <Note tone="bad">Un réglage que tu modifies a changé ailleurs. Si tu enregistres, ta saisie le remplacera.</Note>}
         {error && <Note tone="bad">{error}</Note>}
         <Button type="submit" tone="strong" busy={busy}>
           Enregistrer

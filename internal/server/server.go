@@ -15,8 +15,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -41,22 +41,35 @@ const (
 	sessionCookie = "conveyarr_session"
 	qbitCookie    = "SID"
 	sessionLife   = 30 * 24 * time.Hour
+	maxRequest    = 16 << 10
 	maxUpload     = 64 << 20
 	maxTorrent    = 20 << 20
 )
 
 // Server is the HTTP side of Conveyarr.
 type Server struct {
-	Engine  *engine.Engine
-	DB      *store.Store
-	Logs    *Logs
-	Version string
+	Engine       *engine.Engine
+	DB           *store.Store
+	Logs         *Logs
+	Version      string
+	TrustedProxy netip.Addr
 
-	mu       sync.Mutex
-	fails    map[string]*loginFails
-	releases map[string]cachedRelease
-	account  accountInfo
-	accAt    time.Time
+	mu            sync.Mutex
+	fails         map[loginClient]*loginFails
+	checks        chan struct{}
+	releases      map[string]cachedRelease
+	accountMu     sync.Mutex
+	account       *accountInfo // nil until the first check ends
+	accAt         time.Time
+	accBusy       bool
+	tuningMu      sync.Mutex
+	tuningPending bool
+	lastReady     time.Time
+}
+
+type loginClient struct {
+	ip   netip.Addr
+	qbit bool
 }
 
 type loginFails struct {
@@ -65,13 +78,15 @@ type loginFails struct {
 }
 
 type cachedRelease struct {
-	r  arr.Release
-	at time.Time
+	download, magnet string
+	source           arr.Instance
+	at               time.Time
 }
 
 // Handler returns the routes.
 func (s *Server) Handler() http.Handler {
-	s.fails = map[string]*loginFails{}
+	s.fails = map[loginClient]*loginFails{}
+	s.checks = make(chan struct{}, 2)
 	s.releases = map[string]cachedRelease{}
 	mux := http.NewServeMux()
 	s.qbitRoutes(mux)
@@ -91,21 +106,77 @@ func (s *Server) Handler() http.Handler {
 		}
 		files.ServeHTTP(w, r)
 	})
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	s.lastReady = time.Now()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if !s.healthy(s.Engine.Aria.Ready()) {
+			http.Error(w, "aria2 indisponible", http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, "ok")
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
-		r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
+		switch r.URL.Path {
+		case "/api/login", "/api/setup", "/api/v2/auth/login":
+			http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
+		}
+		limit := int64(maxRequest)
+		if r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
+			limit = maxUpload
+		}
+		if r.ContentLength > limit {
+			fail(w, http.StatusRequestEntityTooLarge, "requête trop volumineuse")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		mux.ServeHTTP(w, r)
 	})
 }
 
-// Sessions are signed tokens "expiry.scope.signature". Changing the secret
-// revokes all of them.
+// Allow for aria2's restart backoff (up to 30s) and startup.
+func (s *Server) healthy(ready bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ready {
+		s.lastReady = time.Now()
+	}
+	return time.Since(s.lastReady) < 45*time.Second
+}
 
+// WatchAria tracks readiness even between probes and retries pending limits.
+func (s *Server) WatchAria(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.Engine.Aria.Ready() {
+				s.healthy(true)
+				s.retryTuning(ctx)
+			}
+		}
+	}
+}
+
+func (s *Server) retryTuning(ctx context.Context) {
+	if !s.tuningMu.TryLock() {
+		return
+	}
+	defer s.tuningMu.Unlock()
+	if s.tuningPending && s.Engine.Aria.ApplyTuning(ctx, s.Engine.Config.Get().Tuning()) == nil {
+		s.tuningPending = false
+		slog.Info("réglages aria2 appliqués")
+	}
+}
+
+// Sessions are signed tokens "expiry.scope:nonce.signature". Older tokens
+// have no nonce. Changing the secret revokes every session.
 func sign(secret, scope string, exp int64) string {
 	payload := strconv.FormatInt(exp, 10) + "." + scope
 	m := hmac.New(sha256.New, []byte(secret))
@@ -113,33 +184,66 @@ func sign(secret, scope string, exp int64) string {
 	return payload + "." + hex.EncodeToString(m.Sum(nil))
 }
 
-func valid(secret, scope, token string) bool {
-	expS, _, ok := strings.Cut(token, ".")
-	exp, err := strconv.ParseInt(expS, 10, 64)
-	return ok && err == nil && time.Now().Unix() < exp &&
-		subtle.ConstantTimeCompare([]byte(token), []byte(sign(secret, scope, exp))) == 1
-}
-
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request, name, scope string, site http.SameSite) {
+func setSession(w http.ResponseWriter, r *http.Request, secret, name, scope string, site http.SameSite) {
 	exp := time.Now().Add(sessionLife)
 	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: sign(s.Engine.Config.Get().SessionSecret, scope, exp.Unix()), Path: "/",
+		Name: name, Value: sign(secret, scope+":"+engine.RandomToken(16), exp.Unix()), Path: "/",
 		HttpOnly: true, SameSite: site, Expires: exp,
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 	})
 }
 
-func hasSession(r *http.Request, secret, name, scope string) bool {
+func hasSession(r *http.Request, set engine.Settings, name, scope string) bool {
 	c, err := r.Cookie(name)
-	return err == nil && valid(secret, scope, c.Value)
+	if err != nil || set.RevokedSessions[c.Value] != 0 {
+		return false
+	}
+	expS, rest, _ := strings.Cut(c.Value, ".")
+	exp, err := strconv.ParseInt(expS, 10, 64)
+	id, _, _ := strings.Cut(rest, ".")
+	kind, _, _ := strings.Cut(id, ":")
+	return err == nil && time.Now().Unix() < exp && kind == scope && same(c.Value, sign(set.SessionSecret, id, exp))
 }
 
-func clientIP(r *http.Request) string {
-	h, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, name, scope string) bool {
+	set := s.Engine.Config.Get()
+	if hasSession(r, set, name, scope) {
+		c, _ := r.Cookie(name)
+		expS, _, _ := strings.Cut(c.Value, ".")
+		exp, _ := strconv.ParseInt(expS, 10, 64)
+		err := s.Engine.Config.Update(func(current *engine.Settings) error {
+			if current.RevokedSessions == nil {
+				current.RevokedSessions = map[string]int64{}
+			}
+			current.RevokedSessions[c.Value] = exp
+			return nil
+		})
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "déconnexion impossible")
+			return false
+		}
 	}
-	return h
+	http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1})
+	return true
+}
+
+func peerIP(r *http.Request) netip.Addr {
+	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return addr.Addr().Unmap()
+}
+
+func (s *Server) clientIP(r *http.Request) netip.Addr {
+	ip := peerIP(r)
+	if ip.IsValid() && ip == s.TrustedProxy {
+		// Only the last hop was added by our proxy.
+		if headers := r.Header.Values("X-Forwarded-For"); len(headers) > 0 {
+			last := headers[len(headers)-1]
+			if client, err := netip.ParseAddr(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])); err == nil {
+				return client.Unmap().WithZone("")
+			}
+		}
+	}
+	return ip
 }
 
 const (
@@ -148,36 +252,71 @@ const (
 	maxTracked = 1000
 )
 
-func (s *Server) banned(ip string) bool {
+// Reserve before bcrypt so concurrent attempts count towards the same limit.
+func (s *Server) reserve(client loginClient) *loginFails {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f := s.fails[ip]
-	return f != nil && f.n >= maxFails && time.Now().Before(f.until)
-}
-
-func (s *Server) noteLogin(ip string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ok {
-		delete(s.fails, ip)
-		return
-	}
-	f := s.fails[ip]
-	if f == nil || time.Now().After(f.until) {
-		if len(s.fails) > maxTracked {
-			clear(s.fails)
+	now := time.Now()
+	f := s.fails[client]
+	if f == nil || !now.Before(f.until) {
+		if f == nil && len(s.fails) >= maxTracked {
+			var oldest loginClient
+			for c, entry := range s.fails {
+				if !now.Before(entry.until) {
+					delete(s.fails, c)
+				} else if s.fails[oldest] == nil || entry.until.Before(s.fails[oldest].until) {
+					oldest = c
+				}
+			}
+			if len(s.fails) >= maxTracked {
+				delete(s.fails, oldest)
+			}
 		}
 		f = &loginFails{}
-		s.fails[ip] = f
+		s.fails[client] = f
+	}
+	if f.n >= maxFails {
+		return nil
 	}
 	f.n++
-	f.until = time.Now().Add(banTime)
+	f.until = now.Add(banTime)
+	return f
+}
+
+func (s *Server) login(r *http.Request, set engine.Settings, user, pass string, qbit bool) (ok, limited bool) {
+	ip := s.clientIP(r)
+	if ip.Is6() {
+		// A subscriber owns a whole /64: one address isn't one visitor.
+		network, _ := ip.Prefix(64)
+		ip = network.Addr()
+	}
+	f := s.reserve(loginClient{ip, qbit})
+	if f == nil {
+		return false, true
+	}
+	user = strings.TrimSpace(user)
+	ok = qbit && same(user, set.ClientUser) && same(pass, set.ClientPass)
+	if !ok {
+		select {
+		case s.checks <- struct{}{}:
+			ok = checkUser(set, user, pass)
+			<-s.checks
+		case <-r.Context().Done():
+			return false, false
+		}
+	}
+	if ok {
+		s.mu.Lock()
+		f.n--
+		s.mu.Unlock()
+	}
+	return ok, false
 }
 
 func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 func checkUser(set engine.Settings, user, pass string) bool {
-	if set.PasswordHash == "" {
+	if set.PasswordHash == "" || len(pass) > 72 {
 		return false
 	}
 	okPass := bcrypt.CompareHashAndPassword([]byte(set.PasswordHash), []byte(pass)) == nil
@@ -198,6 +337,7 @@ func fail(w http.ResponseWriter, code int, msg string) {
 var fetcher = &http.Client{
 	Timeout: 60 * time.Second,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer") // Prowlarr links contain its API key.
 		if req.URL.Scheme == "magnet" || len(via) > 5 {
 			return http.ErrUseLastResponse
 		}
@@ -306,36 +446,59 @@ type accountInfo struct {
 	Premium  int64                       `json:"premiumDays"`
 	Limits   map[string]debridlink.Limit `json:"limits,omitempty"`
 	Username string                      `json:"username,omitempty"`
+	LimitsAt int64                       `json:"limitsAt,omitempty"`
 }
 
-// accountStatus returns the Debrid-Link account, refreshed every ten minutes.
-func (s *Server) accountStatus(ctx context.Context, force bool) accountInfo {
-	s.mu.Lock()
-	if !force && time.Since(s.accAt) < 10*time.Minute {
-		defer s.mu.Unlock()
-		return s.account
-	}
-	s.accAt = time.Now() // one refresh at a time
-	s.mu.Unlock()
+func keyRejected(err error) bool {
+	code := debridlink.Code(err)
+	return code == "badToken" || code == "access_denied"
+}
 
-	// A closed browser tab must not leave an error for the next visitor.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+func readAccount(ctx context.Context, dl *debridlink.Client) (accountInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	var info accountInfo
-	a, err := s.Engine.Debrid.Account(ctx)
+	a, err := dl.Account(ctx)
+	if err == nil && a.Username == "" {
+		err = errors.New("réponse Debrid-Link incomplète")
+	}
 	if err != nil {
-		info.Error = err.Error()
-	} else {
-		info = accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
-		if info.Limits, err = s.Engine.Debrid.Limits(ctx); err != nil {
-			slog.Debug("limites Debrid-Link indisponibles", "err", err)
+		return accountInfo{Error: err.Error()}, err
+	}
+	info := accountInfo{OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+	if info.Limits, err = dl.Limits(ctx); err != nil {
+		// The key may allow account access but not the seedbox.
+		if keyRejected(err) {
+			return accountInfo{Error: err.Error()}, err
 		}
+		slog.Debug("limites Debrid-Link indisponibles", "err", err)
+	} else if len(info.Limits) > 0 {
+		info.LimitsAt = time.Now().Unix()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.account = info
-	if err != nil {
-		s.accAt = time.Now().Add(-9 * time.Minute) // try again in a minute
+	return info, nil
+}
+
+// accountStatus returns the last known account and refreshes it in the
+// background, so that a slow Debrid-Link never holds the page.
+func (s *Server) accountStatus() *accountInfo {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	ttl := 10 * time.Minute
+	if s.account == nil || s.account.LimitsAt == 0 {
+		ttl = time.Minute
 	}
-	return info
+	if !s.accBusy && time.Since(s.accAt) >= ttl {
+		s.accBusy = true
+		key := s.Engine.Config.Get().DebridKey
+		go func() {
+			info, _ := readAccount(context.Background(), s.Engine.Debrid)
+			s.accountMu.Lock()
+			defer s.accountMu.Unlock()
+			s.accBusy = false
+			// A key saved meanwhile comes with its own, newer account.
+			if s.Engine.Config.Get().DebridKey == key {
+				s.account, s.accAt = &info, time.Now()
+			}
+		}()
+	}
+	return s.account
 }

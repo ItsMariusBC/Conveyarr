@@ -57,6 +57,7 @@ export interface Account {
   error?: string
   type: number
   premiumDays: number
+  limitsAt?: number
   limits?: Record<string, { current: number; value: number }>
 }
 
@@ -68,6 +69,8 @@ export interface State {
   hasKey: boolean
   account?: Account
 }
+
+export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
   name: string
@@ -135,23 +138,53 @@ export class ApiError extends Error {
 
 export const LOGGED_OUT = 'conveyarr:logged-out'
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+function validResponse(method: string, path: string, data: Record<string, unknown>) {
+  if (!data || typeof data !== 'object') return false
+  if (method !== 'GET') {
+    if (path === '/add') return typeof data.added === 'number' && data.added > 0
+    if (path === '/arrs') return typeof data.id === 'string'
+    return data.ok === true
+  }
+  if (path === '/me') return typeof data.auth === 'boolean' && typeof data.setup === 'boolean' && typeof data.version === 'string'
+  if (path === '/state') {
+    return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
+      && Array.isArray(data.apps) && data.apps.every((a) => typeof a?.id === 'string')
+      && (data.categories === null || Array.isArray(data.categories))
+      && !!data.status && typeof data.status === 'object' && typeof data.hasKey === 'boolean'
+  }
+  if (path === '/settings') return Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && typeof data.username === 'string'
+  if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
+  if (!Array.isArray(data)) return false
+  if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
+  if (path === '/logs') return data.every((l) => Number.isFinite(l?.time) && typeof l.text === 'string')
+  return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')
+}
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown, cancel?: AbortSignal): Promise<T> {
   const form = body instanceof FormData
+  // Prowlarr may wait 100 seconds for its indexers. Writes can also fetch torrents.
+  const slow = method !== 'GET' || path.startsWith('/search?')
+  const timeout = AbortSignal.timeout(slow ? 120000 : 15000)
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout
   let res: Response
   try {
-    res = await fetch('/api' + path, {
+    res = await fetch('./api' + path, {
       method,
+      signal,
       headers: { 'X-Conveyarr': '1', ...(body !== undefined && !form && { 'Content-Type': 'application/json' }) },
       body: form ? body : body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
+    if (timeout.aborted) throw new ApiError(0, 'Délai de réponse dépassé.')
     throw new ApiError(0, 'Conveyarr ne répond pas.')
   }
+  if (res.status === 401 && path !== '/login' && !signal.aborted) window.dispatchEvent(new Event(LOGGED_OUT))
   const data = await res.json().catch(() => null)
+  if (timeout.aborted) throw new ApiError(0, 'Délai de réponse dépassé.')
   if (!res.ok) {
-    if (res.status === 401 && path !== '/login') window.dispatchEvent(new Event(LOGGED_OUT))
-    throw new ApiError(res.status, data?.error ?? `erreur ${res.status}`)
+    throw new ApiError(res.status, typeof data?.error === 'string' ? data.error : `erreur ${res.status}`)
   }
+  if (!validResponse(method, path, data)) throw new ApiError(res.status, 'Réponse inattendue de Conveyarr. Si tu utilises un proxy, vérifie sa configuration.')
   return data as T
 }
 
@@ -164,34 +197,45 @@ export const message = (e: unknown) => {
 export function useApi<T>(path: string, every = 0) {
   const [data, setData] = useState<T>()
   const [error, setError] = useState<string>()
-  const last = useRef(0)
+  const request = useRef<AbortController | null>(null)
+  const timer = useRef(0)
+  const mounted = useRef(false)
 
   const refresh = useCallback(async () => {
-    const n = ++last.current
+    if (!mounted.current) return
+    if (!every) setError(undefined)
+    clearTimeout(timer.current)
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    let result: T | undefined
     try {
-      const d = await api<T>('GET', path)
-      if (n === last.current) {
+      const d = await api<T>('GET', path, undefined, controller.signal)
+      if (!controller.signal.aborted) {
+        result = d
         setData(d)
         setError(undefined)
       }
     } catch (e) {
-      if (n === last.current) setError(message(e))
+      if (!controller.signal.aborted) setError(message(e))
     }
-  }, [path])
+    if (every && !controller.signal.aborted) {
+      timer.current = window.setTimeout(() => {
+        if (!document.hidden) refresh()
+      }, every)
+    }
+    return result
+  }, [path, every])
 
   useEffect(() => {
-    let timer = 0
-    let stopped = false
-    const loop = async () => {
-      if (!document.hidden) await refresh()
-      if (every && !stopped) timer = window.setTimeout(loop, every)
-    }
-    loop()
+    mounted.current = true
+    refresh()
     const wake = () => !document.hidden && refresh()
     document.addEventListener('visibilitychange', wake)
     return () => {
-      stopped = true
-      clearTimeout(timer)
+      mounted.current = false
+      request.current?.abort()
+      clearTimeout(timer.current)
       document.removeEventListener('visibilitychange', wake)
     }
   }, [refresh, every])

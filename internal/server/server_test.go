@@ -10,13 +10,19 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
@@ -40,14 +46,18 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
+	return newRigWithDebrid(t, &fakedebrid.Server{Dir: t.TempDir()})
+}
+
+func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
 	t.Helper()
 	t.Parallel()
 	if _, err := exec.LookPath("aria2c"); err != nil {
 		t.Skip("aria2c is not installed")
 	}
-	src, dir := t.TempDir(), t.TempDir()
+	src, dir := dl.Dir, t.TempDir()
 	os.WriteFile(filepath.Join(src, "Film.mkv"), make([]byte, 100_000), 0o666)
-	fake := httptest.NewServer(&fakedebrid.Server{Dir: src})
+	fake := httptest.NewServer(dl)
 	db, err := store.Open(filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +131,11 @@ func TestAccount(t *testing.T) {
 	r.want("state without session", code, body, 401, "")
 	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "short"})
 	r.want("short password", code, body, 400, "8 caractères")
-	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "éééé"})
+	r.want("short Unicode password", code, body, 400, "8 caractères")
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": strings.Repeat("é", 37)})
+	r.want("long Unicode password", code, body, 400, "trop long")
+	code, body = r.api(c, "POST", "/setup", map[string]string{"username": " me ", "password": "long enough"})
 	r.want("setup", code, body, 200, "")
 	code, body = r.api(other, "POST", "/setup", map[string]string{"username": "evil", "password": "long enough"})
 	r.want("second setup", code, body, 400, "existe déjà")
@@ -130,7 +144,7 @@ func TestAccount(t *testing.T) {
 	code, body = r.do(c, req)
 	r.want("cross-site request", code, body, 403, "")
 
-	r.api(other, "POST", "/login", map[string]string{"username": "me", "password": "long enough"})
+	r.api(other, "POST", "/login", map[string]string{"username": " me ", "password": "long enough"})
 	code, body = r.api(other, "GET", "/state", nil)
 	r.want("other device", code, body, 200, "items")
 	code, body = r.api(c, "POST", "/password", map[string]string{"username": "me", "current": "wrong", "password": "another one"})
@@ -225,6 +239,7 @@ func TestUploadAndSecrets(t *testing.T) {
 	f, _ := w.CreateFormFile("torrents", "x.torrent")
 	io.WriteString(f, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee")
 	w.WriteField("urls", "n'importe quoi")
+	w.WriteField("padding", strings.Repeat("x", 32<<10))
 	w.Close()
 	req, _ := http.NewRequest("POST", r.url+"/api/add", &buf)
 	req.Header.Set("Content-Type", w.FormDataContentType())
@@ -253,4 +268,281 @@ func TestUploadAndSecrets(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestRequestLimits(t *testing.T) {
+	r := newRig(t)
+	large := strings.Repeat("x", 32<<10)
+	for _, path := range []string{"/setup", "/login"} {
+		code, body := r.api(client(), "POST", path, map[string]string{"password": large})
+		r.want(path, code, body, 413, "")
+	}
+	code, body := r.form(client(), "auth/login", url.Values{"password": {large}})
+	r.want("client login", code, body, 413, "")
+	for _, path := range []string{"/api/login", "/api/v2/auth/login"} {
+		req, _ := http.NewRequest("POST", r.url+path, strings.NewReader("password="+large))
+		req.ContentLength = -1
+		req.Header.Set("X-Conveyarr", "1")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		code, body := r.do(client(), req)
+		r.want("chunked "+path, code, body, 413, "")
+	}
+}
+
+func TestEmptyLists(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	for _, path := range []string{"/logs", "/history"} {
+		code, body := r.api(c, "GET", path, nil)
+		r.want(path, code, body, 200, "[]")
+	}
+	for range 2 {
+		code, body := r.api(c, "GET", "/state", nil)
+		for _, field := range []string{"items", "apps", "categories"} {
+			r.want(field, code, body, 200, `"`+field+`":[]`)
+		}
+		r.eng.AddCategory("films")
+		r.eng.RemoveCategories([]string{"films"})
+	}
+}
+
+func TestDebridKey(t *testing.T) {
+	fake := &fakedebrid.Server{Dir: t.TempDir(), Fault: func(req *http.Request) (int, string) {
+		if req.Header.Get("Authorization") == "Bearer restricted" && strings.HasSuffix(req.URL.Path, "/seedbox/limits") {
+			return 403, "access_denied"
+		}
+		if req.Header.Get("Authorization") == "Bearer unavailable" {
+			return 503, "server_error"
+		}
+		return 0, ""
+	}}
+	r := newRigWithDebrid(t, fake)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	for _, key := range []string{"bad", "bad", "unavailable", "restricted"} {
+		code, body := r.api(c, "PUT", "/settings", map[string]string{"debridKey": key})
+		want := 400
+		if key == "unavailable" {
+			want = 502
+		}
+		r.want(key, code, body, want, "non enregistrée")
+		if r.eng.Config.Get().DebridKey != "secret-debrid-key" {
+			t.Error("previous key lost")
+		}
+	}
+	for range 2 {
+		code, body := r.api(c, "PUT", "/settings", map[string]any{"debridKey": " new ", "maxConcurrent": 1})
+		r.want("validated key", code, body, 200, `"account":{"ok":true`)
+	}
+	if fake.Calls()["/account/infos"] != 6 {
+		t.Errorf("expected a check for each key, got %v", fake.Calls())
+	}
+	if set := r.eng.Config.Get(); set.DebridKey != "new" || set.MaxConcurrent != 4 {
+		t.Error("key and transfer settings were not saved independently")
+	}
+	code, body := r.api(c, "GET", "/state", nil)
+	r.want("limits timestamp", code, body, 200, `"limitsAt":`)
+}
+
+func TestSlowAccount(t *testing.T) {
+	release := make(chan struct{})
+	r := newRigWithDebrid(t, &fakedebrid.Server{Dir: t.TempDir(), Fault: func(req *http.Request) (int, string) {
+		if strings.HasSuffix(req.URL.Path, "/account/infos") {
+			<-release
+		}
+		return 0, ""
+	}})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	c.Timeout = 2 * time.Second
+	for range 2 {
+		code, body := r.api(c, "GET", "/state", nil)
+		r.want("state during the check", code, body, 200, `"hasKey":true`)
+		if strings.Contains(body, `"account"`) {
+			t.Error("unknown account reported")
+		}
+	}
+	free()
+	for range 100 {
+		if _, body := r.api(c, "GET", "/state", nil); strings.Contains(body, `"account":{"ok":true`) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Error("account never reported")
+}
+
+func TestTransferSettings(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body := r.api(c, "PUT", "/settings", map[string]any{"limitKB": 20, "removeRemote": false})
+	r.want("transfer", code, body, 200, "ok")
+	set := r.eng.Config.Get()
+	if set.MaxConcurrent != 4 || set.RemoveRemote || set.LimitKB != 20 || len(set.IgnoreExt) == 0 || set.DebridKey != "secret-debrid-key" {
+		t.Error("partial update lost other settings")
+	}
+}
+
+func TestSetupOrigin(t *testing.T) {
+	r := newRig(t)
+	h := (&server.Server{Engine: r.eng}).Handler()
+	for _, tc := range []struct {
+		peer, host, origin, forwarded string
+		want                          int
+	}{
+		{"192.168.1.3:1234", "192.168.1.2:8585", "http://192.168.1.2:8585", "", 400},
+		{"[::1]:1234", "[::1]", "http://[::1]", "", 400},
+		{"127.0.0.1:1234", "localhost:8585", "https://example.org", "", 403},
+		{"127.0.0.1:1234", "example.org", "http://example.org", "", 403},
+		{"192.0.2.1:1234", "localhost", "", "", 403},
+		{"127.0.0.1:1234", "localhost", "", "192.0.2.1", 403},
+	} {
+		req := httptest.NewRequest("POST", "/api/setup", strings.NewReader("{}"))
+		req.RemoteAddr, req.Host = tc.peer, tc.host
+		req.Header.Set("X-Conveyarr", "1")
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("X-Forwarded-For", tc.forwarded)
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != tc.want {
+			t.Errorf("%+v: got %d", tc, res.Code)
+		}
+	}
+}
+
+func TestLoginAttempts(t *testing.T) {
+	r := newRig(t)
+	password, err := bcrypt.GenerateFromPassword([]byte("long enough"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Username, s.PasswordHash = "me", string(password)
+		return nil
+	})
+	for _, proxy := range []netip.Addr{{}, netip.MustParseAddr("192.0.2.1")} {
+		h := (&server.Server{Engine: r.eng, TrustedProxy: proxy}).Handler()
+		for _, path := range []string{"/api/login", "/api/v2/auth/login"} {
+			login := func(i int, ip, pass string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", path, strings.NewReader(`{"username":"me","password":"`+pass+`"}`))
+				if path == "/api/v2/auth/login" {
+					req = httptest.NewRequest("POST", path, strings.NewReader(url.Values{"username": {"me"}, "password": {pass}}.Encode()))
+					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				}
+				req.Header.Set("X-Conveyarr", "1")
+				req.Header.Add("X-Forwarded-For", "192.0.2."+strconv.Itoa(i))
+				req.Header.Add("X-Forwarded-For", "192.0.2."+strconv.Itoa(i)+", "+ip)
+				res := httptest.NewRecorder()
+				h.ServeHTTP(res, req)
+				return res
+			}
+			var n atomic.Int32
+			var wg sync.WaitGroup
+			for i := range 12 {
+				wg.Go(func() {
+					res := login(i, "192.0.2.2", "nope")
+					if res.Code == 401 || res.Body.String() == "Fails." {
+						n.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			if n.Load() != 10 {
+				t.Errorf("%s checked %d attempts, want 10", path, n.Load())
+			}
+			res := login(20, "192.0.2.3", "long enough")
+			if (res.Code == 200) != proxy.IsValid() {
+				t.Errorf("%s via %s: got %d", path, proxy, res.Code)
+			}
+		}
+	}
+}
+
+func TestLogout(t *testing.T) {
+	r := newRig(t)
+	ui, other, qb := client(), client(), client()
+	u, _ := url.Parse(r.url)
+	good := map[string]string{"username": "me", "password": "long enough"}
+	r.api(ui, "POST", "/setup", good)
+	r.api(other, "POST", "/login", good)
+	set := r.eng.Config.Get()
+	r.form(qb, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	for _, tc := range []struct {
+		c            *http.Client
+		logout, path string
+		want         int
+	}{
+		{ui, "/logout", "/settings", 401},
+		{qb, "/v2/auth/logout", "/v2/app/version", 403},
+	} {
+		cookies := tc.c.Jar.Cookies(u)
+		if len(cookies) == 0 {
+			t.Fatal("no session")
+		}
+		code, body := r.api(tc.c, "POST", tc.logout, nil)
+		r.want("logout", code, body, 200, "")
+		tc.c.Jar.SetCookies(u, cookies)
+		code, body = r.api(tc.c, "GET", tc.path, nil)
+		r.want("revoked session", code, body, tc.want, "")
+		code, body = r.api(other, "GET", "/settings", nil)
+		r.want("other session", code, body, 200, "")
+	}
+}
+
+func TestSearchDownloads(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	var downloads atomic.Int32
+	indexer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		downloads.Add(1)
+		if req.Referer() != "" {
+			t.Error("unexpected referrer")
+		}
+		if req.URL.Path == "/file" {
+			io.WriteString(w, "d4:infod6:lengthi100000e4:name8:Film.mkv12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1eee")
+		} else {
+			io.WriteString(w, "<html>")
+		}
+	}))
+	defer indexer.Close()
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/v1/search" {
+			var results []map[string]string
+			for _, name := range []string{"file", "missing"} {
+				results = append(results, map[string]string{"protocol": "torrent", "downloadUrl": "http://" + req.Host + "/" + name + "?apikey=test", "magnetUrl": film})
+			}
+			json.NewEncoder(w).Encode(results)
+			return
+		}
+		http.Redirect(w, req, indexer.URL+req.URL.Path, http.StatusFound)
+	}))
+	defer prowlarr.Close()
+	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Arrs = []arr.Instance{{ID: "p", Kind: arr.Prowlarr, URL: prowlarr.URL}}
+		return nil
+	})
+	code, body := r.api(c, "GET", "/search?q=Film", nil)
+	r.want("search", code, body, 200, `"date":0`)
+	var found []struct{ Token string }
+	if err := json.Unmarshal([]byte(body), &found); err != nil || len(found) != 2 || strings.Contains(body, "apikey") {
+		t.Fatalf("unexpected results: %s", body)
+	}
+	for i, result := range found {
+		code, body := r.api(c, "POST", "/grab", result)
+		r.want("grab", code, body, 200, "")
+		if i == 0 && !r.eng.List()[0].Private {
+			t.Error("private flag lost")
+		}
+	}
+	if _, ok := r.eng.Item(hash); !ok || downloads.Load() != 2 {
+		t.Errorf("expected file then fallback, got %d downloads", downloads.Load())
+	}
+	r.api(c, "DELETE", "/arrs/p", nil)
+	code, body = r.api(c, "POST", "/grab", found[0])
+	r.want("removed Prowlarr", code, body, 410, "expiré")
 }

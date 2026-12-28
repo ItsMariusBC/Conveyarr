@@ -4,19 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
 func (s *Server) apiRoutes(mux *http.ServeMux) {
@@ -33,7 +39,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	}
 	private := func(route string, h http.HandlerFunc) {
 		open(route, func(w http.ResponseWriter, r *http.Request) {
-			if !hasSession(r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui") {
+			if !hasSession(r, s.Engine.Config.Get(), sessionCookie, "ui") {
 				fail(w, http.StatusUnauthorized, "connexion requise")
 				return
 			}
@@ -53,14 +59,15 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	open("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		set := s.Engine.Config.Get()
 		writeJSON(w, 200, map[string]any{
-			"setup": set.PasswordHash == "", "auth": hasSession(r, set.SessionSecret, sessionCookie, "ui"), "version": s.Version,
+			"setup": set.PasswordHash == "", "auth": hasSession(r, set, sessionCookie, "ui"), "version": s.Version,
 		})
 	})
 	open("POST /api/setup", s.apiSetup)
 	open("POST /api/login", s.apiLogin)
 	open("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		if s.logout(w, r, sessionCookie, "ui") {
+			writeJSON(w, 200, map[string]bool{"ok": true})
+		}
 	})
 
 	private("GET /api/state", s.apiState)
@@ -103,7 +110,12 @@ func (s *Server) reply(w http.ResponseWriter, err error, v any) {
 
 func decode[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
 	var v T
-	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		fail(w, http.StatusRequestEntityTooLarge, "requête trop volumineuse")
+		return v, false
+	}
+	if err != nil || json.Unmarshal(body, &v) != nil {
 		fail(w, http.StatusBadRequest, "requête illisible")
 		return v, false
 	}
@@ -118,11 +130,11 @@ type credentials struct {
 
 func (c credentials) apply(set *engine.Settings) error {
 	c.Username = strings.TrimSpace(c.Username)
-	if c.Username == "" || len(c.Password) < 8 {
+	if c.Username == "" || utf8.RuneCountInString(c.Password) < 8 {
 		return errors.New("il faut un identifiant et un mot de passe d'au moins 8 caractères")
 	}
 	if len(c.Password) > 72 {
-		return errors.New("mot de passe trop long (72 caractères au maximum)")
+		return errors.New("mot de passe trop long (72 caractères au maximum, moins avec des accents ou des emojis)")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(c.Password), bcrypt.DefaultCost)
 	if err != nil {
@@ -133,7 +145,32 @@ func (c credentials) apply(set *engine.Settings) error {
 	return nil
 }
 
+func (s *Server) localSetup(r *http.Request) bool {
+	local := func(ip netip.Addr) bool { return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() }
+	peer := peerIP(r)
+	if !local(peer) || peer == s.TrustedProxy || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" || r.Header.Get("X-Real-IP") != "" {
+		return false
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return false
+	}
+	scheme := "http://"
+	if r.TLS != nil {
+		scheme = "https://"
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !strings.EqualFold(origin, scheme+r.Host) {
+		return false
+	}
+	host := (&url.URL{Host: r.Host}).Hostname()
+	ip, _ := netip.ParseAddr(host)
+	return local(ip.Unmap()) || strings.EqualFold(host, "localhost")
+}
+
 func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.localSetup(r) {
+		fail(w, http.StatusForbidden, "pour créer ton compte, ouvre Conveyarr directement sur localhost ou son adresse IP privée")
+		return
+	}
 	c, ok := decode[credentials](w, r)
 	if !ok {
 		return
@@ -145,7 +182,7 @@ func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
 		return c.apply(set)
 	})
 	if err == nil {
-		s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+		setSession(w, r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 		slog.Info("compte créé", "utilisateur", c.Username)
 	}
 	s.reply(w, err, map[string]bool{"ok": true})
@@ -156,18 +193,17 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ip := clientIP(r)
-	if s.banned(ip) {
+	set := s.Engine.Config.Get()
+	good, limited := s.login(r, set, c.Username, c.Password, false)
+	if limited {
 		fail(w, http.StatusTooManyRequests, "trop d'essais, réessaie dans 5 minutes")
 		return
 	}
-	good := checkUser(s.Engine.Config.Get(), c.Username, c.Password)
-	s.noteLogin(ip, good)
 	if !good {
 		fail(w, http.StatusUnauthorized, "identifiant ou mot de passe incorrect")
 		return
 	}
-	s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+	setSession(w, r, set.SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -183,7 +219,7 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 		return c.apply(set)
 	})
 	if err == nil {
-		s.setSession(w, r, sessionCookie, "ui", http.SameSiteLaxMode)
+		setSession(w, r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 	}
 	s.reply(w, err, map[string]bool{"ok": true})
 }
@@ -202,10 +238,12 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"items": s.Engine.List(), "status": s.Engine.Status(), "apps": apps,
-		"categories": s.Engine.Categories(), "hasKey": set.DebridKey != "",
+		"categories": append([]string{}, s.Engine.Categories()...), "hasKey": set.DebridKey != "",
 	}
 	if set.DebridKey != "" {
-		out["account"] = s.accountStatus(r.Context(), false)
+		if account := s.accountStatus(); account != nil {
+			out["account"] = account
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -259,14 +297,18 @@ type publicArr struct {
 	Category string `json:"category"`
 }
 
-func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
-	set := s.Engine.Config.Get()
-	out := publicSettings{
+func (s *Server) publicSettings(set engine.Settings) publicSettings {
+	return publicSettings{
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedPrivate: set.SeedPrivateHours, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
+}
+
+func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
+	set := s.Engine.Config.Get()
+	out := s.publicSettings(set)
 	for _, i := range set.Arrs {
 		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category})
 	}
@@ -274,15 +316,23 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
-	in, ok := decode[publicSettings](w, r)
+	raw, ok := decode[json.RawMessage](w, r)
 	if !ok {
 		return
 	}
-	newKey := false
+	s.tuningMu.Lock()
+	defer s.tuningMu.Unlock()
+	// Decode over the current values so a missing field stays untouched.
+	in := s.publicSettings(s.Engine.Config.Get())
+	if json.Unmarshal(raw, &in) != nil {
+		fail(w, http.StatusBadRequest, "réglages illisibles")
+		return
+	}
+	if in.DebridKey != "" {
+		s.saveKey(w, r, strings.TrimSpace(in.DebridKey))
+		return
+	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
-		if k := strings.TrimSpace(in.DebridKey); k != "" && k != set.DebridKey {
-			set.DebridKey, newKey = k, true
-		}
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedPrivateHours = in.SeedPrivate
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
@@ -293,16 +343,39 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.Engine.Aria.ApplyTuning(r.Context(), s.Engine.Config.Get().Tuning()); err != nil {
-		slog.Warn("réglages aria2 non appliqués", "err", err)
+	err = s.Engine.Aria.ApplyTuning(r.Context(), s.Engine.Config.Get().Tuning())
+	s.tuningPending = err != nil
+	if err != nil {
+		slog.Warn("réglages aria2 en attente", "err", err)
 	}
-	out := map[string]any{"ok": true}
-	if newKey {
-		s.Engine.Debrid.ResetBlocks()
-		out["account"] = s.accountStatus(r.Context(), true)
+	writeJSON(w, 200, map[string]bool{"ok": true, "applied": !s.tuningPending})
+}
+
+func (s *Server) saveKey(w http.ResponseWriter, r *http.Request, key string) {
+	dl := s.Engine.Debrid
+	candidate := debridlink.New(dl.Base, func() string { return key })
+	candidate.HTTP = dl.HTTP
+	info, err := readAccount(r.Context(), candidate)
+	if err != nil {
+		code := http.StatusBadGateway
+		if keyRejected(err) {
+			code = http.StatusBadRequest
+		}
+		fail(w, code, "clé non enregistrée. "+err.Error())
+		return
+	}
+	s.accountMu.Lock()
+	err = s.Engine.Config.Update(func(set *engine.Settings) error {
+		set.DebridKey = key
+		return nil
+	})
+	if err == nil {
+		s.account, s.accAt = &info, time.Now()
+		dl.ResetBlocks()
 		s.Engine.RetryAll()
 	}
-	writeJSON(w, 200, out)
+	s.accountMu.Unlock()
+	s.reply(w, err, map[string]any{"ok": true, "account": info})
 }
 
 func (s *Server) instance(id string) (arr.Instance, bool) {
@@ -493,17 +566,22 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Download links contain Prowlarr's API key: the browser only gets a token.
+	const maxReleases = 5000
+	found = found[:min(len(found), maxReleases)]
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for t, c := range s.releases {
-		if time.Since(c.at) > time.Hour {
+	maps.DeleteFunc(s.releases, func(_ string, c cachedRelease) bool { return time.Since(c.at) >= time.Hour })
+	if excess := len(s.releases) + len(found) - maxReleases; excess > 0 {
+		oldest := slices.SortedFunc(maps.Keys(s.releases), func(a, b string) int {
+			return s.releases[a].at.Compare(s.releases[b].at)
+		})
+		for _, t := range oldest[:excess] {
 			delete(s.releases, t)
 		}
 	}
 	out := make([]searchResult, 0, len(found))
 	for _, f := range found {
 		t := engine.RandomToken(8)
-		s.releases[t] = cachedRelease{f, time.Now()}
+		s.releases[t] = cachedRelease{f.DownloadURL, f.MagnetURL, *prowlarr, time.Now()}
 		cat := ""
 		if len(f.Categories) > 0 {
 			cat = f.Categories[0].Name
@@ -511,8 +589,9 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(f.InfoURL, "http://") && !strings.HasPrefix(f.InfoURL, "https://") {
 			f.InfoURL = ""
 		}
-		out = append(out, searchResult{t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, f.PublishDate.Unix(), f.InfoURL, cat})
+		out = append(out, searchResult{t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, max(0, f.PublishDate.Unix()), f.InfoURL, cat})
 	}
+	s.mu.Unlock()
 	writeJSON(w, 200, out)
 }
 
@@ -527,17 +606,27 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	c, found := s.releases[in.Token]
 	s.mu.Unlock()
-	if !found {
+	if !found || time.Since(c.at) >= time.Hour || !slices.Contains(s.Engine.Config.Get().Arrs, c.source) {
 		fail(w, http.StatusGone, "résultat expiré, relance la recherche")
 		return
 	}
-	link := c.r.MagnetURL
-	if link == "" {
-		link = c.r.DownloadURL
-	}
 	req := engine.AddRequest{Category: in.Category}
 	var err error
-	if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
+	// Only the file can carry the private flag. Fall back before submission.
+	if c.download != "" {
+		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.download)
+		if err == nil && c.magnet != "" {
+			if req.Magnet != "" {
+				_, err = torrent.ParseMagnet(req.Magnet)
+			} else {
+				_, err = torrent.ParseFile(req.File)
+			}
+		}
+	}
+	if c.download == "" || err != nil && c.magnet != "" && c.magnet != c.download {
+		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.magnet)
+	}
+	if err == nil {
 		_, err = s.Engine.Add(req)
 	}
 	s.reply(w, err, map[string]bool{"ok": true})

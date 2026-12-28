@@ -20,7 +20,7 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ a
 
 ## Essayer sur ton ordinateur
 
-Il faut Go, Node et aria2. Sur macOS :
+Il te faut Go 1.27, Node 24 (les versions utilisées en CI) et aria2. Sur macOS :
 
 ```bash
 brew install go node aria2
@@ -30,44 +30,66 @@ brew install go node aria2
 ./run.sh
 ```
 
-L'interface s'ouvre sur http://localhost:8585. `./run.sh --demo` la lance avec un
+Le lanceur vise http://localhost:8585. Si tu limites l’écoute à une autre
+adresse, ouvre-la toi-même. `./run.sh --demo` lance l’interface avec un
 faux Debrid-Link et des fichiers vides, pour essayer sans compte : des magnets à
-coller s'affichent dans le terminal.
+coller s'affichent dans le terminal. La démo utilise son propre aria2 et garde
+ses réglages et ses téléchargements dans `demo/`, même si tu as défini d'autres
+chemins dans ton environnement.
 
 ## Installer avec Docker
 
 L'image est publiée sur `ghcr.io/itsmariusbc/conveyarr`, pour les processeurs
-Intel, AMD et ARM en 64 bits. [`docker-compose.yml`](docker-compose.yml) contient
-un exemple complet.
+Intel, AMD et ARM en 64 bits. [`docker-compose.yml`](docker-compose.yml) installe
+aussi Radarr, Sonarr et Prowlarr. Tu les as déjà ? Ajoute `x-commun` et le
+service `conveyarr` à ton projet, sur le même réseau que tes applications.
+
+Place-toi à côté du fichier Compose avec le compte qui gère tes médias.
+Dans `.env`, donne à `PUID` la valeur de `id -u` et à `PGID` celle de `id -g`
+(par défaut, `1000` pour les deux). Crée les dossiers avec ce compte, sinon
+Docker les crée au nom de root :
 
 ```bash
-docker compose up -d
+mkdir -p data/downloads data/movies data/tv
 ```
 
-Pour mettre à jour :
-
 ```bash
-docker compose pull
-```
-
-```bash
-docker compose up -d
+docker compose up -d --wait --wait-timeout 90
 ```
 
 Pour sauvegarder ou restaurer, arrête Conveyarr et garde ensemble `/config`
-(réglages et file) et `/data/downloads`, y compris `.incomplete` et les
-[fichiers de reprise d’aria2](https://aria2.github.io/manual/en/html/aria2c.html#control-file).
-Au redémarrage, si des fichiers en attente d’import manquent ou ont changé,
-vérifie le volume et la médiathèque avant de relancer le transfert. Une copie
-sur un autre volume peut changer l’identité des fichiers.
+(réglages et file) et `/data/downloads`, y compris son dossier caché
+`.incomplete`. Un transfert en attente d’import dont tous les fichiers ont
+disparu passe en échec au redémarrage.
 
-Ouvre ensuite http://adresse-du-serveur:8585 :
+Pour mettre à jour Conveyarr seul :
+
+```bash
+docker compose pull conveyarr
+```
+
+```bash
+docker compose up -d --no-deps --wait --wait-timeout 90 conveyarr
+```
+
+Compose attend que l'interface réponde sur `/health`. Cette sonde ne vérifie
+pas Debrid-Link. En cas d'échec, consulte `docker compose ps` et
+`docker compose logs conveyarr`.
+
+Ouvre http://localhost:8585 ou utilise l’adresse IP privée du serveur,
+par exemple http://192.168.1.10:8585. Pour la création du compte, y compris
+après une réinitialisation, connecte-toi directement, sans proxy. Garde le
+port sur un réseau de confiance tant que le compte n’existe pas. Toute
+personne qui y a accès depuis ce réseau peut le créer.
 
 1. Crée ton compte.
 2. Dans les réglages, colle ta
-   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey).
+   [clé API Debrid-Link](https://debrid-link.com/webapp/apikey). Conveyarr
+   vérifie la clé avant de remplacer celle que tu as déjà enregistrée.
 3. Ajoute Radarr, Sonarr et, si tu veux chercher depuis Conveyarr, Prowlarr.
-   Clique sur « Connecter » pour chacun.
+   Sur le réseau Compose, indique par exemple `http://radarr:7878` pour Radarr
+   et `http://conveyarr:8585` pour l'adresse de Conveyarr vue par tes applications.
+   Clique sur « Connecter » pour chacune.
 
 ### Le point important : le dossier partagé
 
@@ -82,17 +104,33 @@ téléchargements et la médiathèque à l'intérieur :
 └── tv          ← Sonarr
 ```
 
-L'import est alors un simple déplacement, donc instantané. Donne aussi le même
-`PUID` et le même `PGID` à tous les conteneurs.
+Pour déplacer les données sur l'hôte, change la partie à gauche de `:` dans
+`volumes` (par exemple `/srv/medias:/data`). Sauvegarde `./config/conveyarr`,
+qui contient la base et les réglages. Si tu changes les chemins internes,
+adapte aussi les montages, les chemins partagés et tes sauvegardes.
+
+Utilise les mêmes `PUID` et `PGID` pour les trois services. Si tu les changes,
+arrête les services et donne au nouveau compte les droits d'écriture sur les
+téléchargements, fichiers en cours compris
+(`sudo chown -R 1140:1141 ./data/downloads` pour le compte `1140:1141`).
+Vérifie aussi les droits sur les médiathèques. Avec `user:` ou `--user`, prépare
+toi-même les droits sur `/config` et `/data/downloads` avant le démarrage.
 
 ## Variables d'environnement
+
+L'exemple lit `PUID`, `PGID`, `UMASK`, `TZ` (Europe/Paris) et `CONVEYARR_PORT`
+dans ton shell ou dans `.env`. Le port choisi s'applique à l'hôte et au
+conteneur. Ajoute les autres variables à `environment` du service `conveyarr`.
+Pour une seconde installation, utilise un autre nom de projet (`docker compose -p`),
+des dossiers distincts et d'autres ports hôtes pour chaque service.
 
 | Variable | Par défaut (Docker) | Rôle |
 | --- | --- | --- |
 | `PUID`, `PGID`, `UMASK` | `1000`, `1000`, `002` | Propriétaire et droits des fichiers |
 | `TZ` | | Fuseau horaire |
 | `CONVEYARR_PORT` | `8585` | Port de l'interface |
-| `CONVEYARR_BIND` | toutes | Adresse d'écoute |
+| `CONVEYARR_BIND` | toutes | Adresse d'écoute, par exemple `127.0.0.1` ou `::1` |
+| `CONVEYARR_TRUSTED_PROXY` | | Adresse IP du seul proxy autorisé à indiquer l’adresse des visiteurs |
 | `CONVEYARR_CONFIG` | `/config` | Réglages et état |
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
 | `DEBRIDLINK_API_KEY` | | Clé utilisée si aucune n'est enregistrée |
@@ -100,32 +138,50 @@ L'import est alors un simple déplacement, donc instantané. Donne aussi le mêm
 | `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
 | `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
 
+La sonde Docker `conveyarr healthcheck` interroge `/health` sur l’adresse
+d’écoute. Si aria2 reste indisponible pendant 45 secondes, elle échoue
+jusqu’à son retour. Si aria2 refuse de nouvelles limites, Conveyarr te le
+signale dans les réglages et réessaie automatiquement.
+
+À l’arrêt, Conveyarr attend la fin des requêtes puis sauvegarde la progression.
+Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
+
 ## Bon à savoir
 
 - **Retirer sans les fichiers** conserve aussi les épisodes terminés d’une saison
   en cours dans `.incomplete`. Le journal indique le dossier. Même si tu demandes
   l’effacement, Conveyarr garde les fichiers qu’il ne peut pas identifier.
-- **Reprise** — Rajouter un torrent en échec relance le transfert avec ses fichiers.
+- **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers.
   Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
-- **Catégories** — Choisis un nom sans `\`, sans `//` et sans `/` au début ou à la
-  fin pour [Radarr](https://github.com/Radarr/Radarr/blob/develop/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs)
-  et [Sonarr](https://github.com/Sonarr/Sonarr/blob/develop/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs).
-  Si deux noms donnent le même dossier, Conveyarr ajoute un suffixe.
-- **File** — Les transferts terminés restent en mémoire jusqu’au retrait.
-  La base réutilise la place libérée sans réduire la taille du fichier.
+- **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
+  qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
+  ajoute un suffixe.
+- **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
+  les torrents de la première page demandée (200 résultats). « Aucune source
+  signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
+  Relance la recherche après une heure ou si un résultat a expiré.
 - **Trackers privés** : tes fichiers sont importés sans attendre, mais le torrent
   reste partagé sur Debrid-Link pendant 72 h avant d'être retiré. Règle cette
   durée selon ce que ton tracker impose. Elle ne s'applique qu'aux fichiers
-  `.torrent` marqués privés : un magnet ne dit pas s'il l'est.
+  `.torrent` marqués privés. Conveyarr essaie donc le fichier avant le magnet
+  quand Prowlarr propose les deux.
 - **Torrent supprimé sur le site de Debrid-Link** pendant un transfert :
   Conveyarr l'ajoute de nouveau et garde les fichiers déjà rapatriés.
 - **Release refusée** par Debrid-Link : les recherches automatiques de Radarr et
   Sonarr l'ignorent pendant 1 h ou 24 h selon la raison. Un ajout à la main
   redemande toujours.
-- **Limites de Debrid-Link** : le nombre de torrents et le volume par jour sont
-  affichés en haut des transferts.
+- **Limites de Debrid-Link** : les compteurs en haut des transferts sont relevés
+  toutes les dix minutes. Seuls les nouveaux torrents que Debrid-Link doit
+  télécharger comptent dans ces quotas.
 - **Accès depuis Internet** : place Conveyarr derrière un proxy en HTTPS.
+  Renseigne son IP dans `CONVEYARR_TRUSTED_PROXY` et fais-lui remplacer
+  `X-Forwarded-For` par l’IP du visiteur. Sinon tous les visiteurs du
+  proxy partagent la même limite de dix essais en cinq minutes.
+  Pour le servir sous `/conveyarr/`, redirige `/conveyarr` vers `/conveyarr/`
+  et retire le préfixe avant de transmettre chaque requête à Conveyarr.
+  Si tes applications passent par ce proxy, indique aussi le préfixe dans
+  l’adresse de Conveyarr dans les réglages.
 - **Saison incomplète** : Sonarr laisse le téléchargement en attente tant que
   tous les épisodes annoncés n'ont pas été importés. La raison est affichée.
 
@@ -142,8 +198,12 @@ Les tests lancent un vrai `aria2c` et un faux Debrid-Link
 npm run dev
 ```
 
-Pour publier une version, crée-la dans la page Releases de GitHub avec un tag
-comme `v1.2.3`, ou pousse ce tag : GitHub lance les tests, puis publie l'image.
+Pour publier une version, crée-la dans la page Releases de GitHub avec un nouveau
+tag comme `v1.2.3` ou `v1.2.3-rc.1`, ou pousse ce tag : GitHub lance les tests,
+puis publie l'image. `latest`, `1` et `1.2` suivent la version stable la plus haute
+de leur série, les préversions ne gardent que leur tag complet. En cas d'échec,
+relance les tâches dans **Actions → Publication** : créer une version sur un tag
+qui existe déjà ne relance rien.
 
 | Dossier | Contenu |
 | --- | --- |
