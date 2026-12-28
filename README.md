@@ -154,9 +154,15 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
 - **Reprise** : rajouter un torrent en échec relance le transfert avec ses fichiers.
   Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
+- **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
+  Une application peut en revanche reprendre un ajout fait à la main.
 - **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
   qui commence ou finit par `/`. Si deux noms donnent le même dossier, Conveyarr
-  ajoute un suffixe.
+  ajoute un suffixe. Une catégorie encore utilisée ne peut pas être supprimée.
+- **Options de qBittorrent sans effet** : disposition des fichiers (chaque torrent
+  a son dossier), ordre des morceaux et démarrage forcé, qui respecte la file.
+- **Progression** : Radarr et Sonarr affichent ce qui est arrivé sur ton serveur.
+  Le téléchargement sur Debrid-Link se suit dans Conveyarr.
 - **Recherche** : Conveyarr interroge le premier Prowlarr configuré et affiche
   les torrents de la première page demandée (200 résultats). « Aucune source
   signalée » peut aussi vouloir dire que l’indexeur ne donne pas ce nombre.
