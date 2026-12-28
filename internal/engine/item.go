@@ -24,6 +24,7 @@ const (
 	FailRejected   = "rejected"   // Debrid-Link refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
 	FailNoFiles    = "nofiles"    // only junk inside
+	FailExcluded   = "excluded"   // the user's settings drop every video
 	FailGone       = "gone"       // deleted from the seedbox
 	FailLocal      = "local"      // download or disk problem on this side
 )
@@ -63,7 +64,7 @@ type File struct {
 	next        time.Time
 }
 
-func (f *File) ready() bool { return !f.Skip && !f.Done && f.Percent >= 100 }
+func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent >= 100) }
 
 // Item is a torrent handled by Conveyarr.
 type Item struct {
@@ -86,8 +87,9 @@ type Item struct {
 	Account       string        `json:"account,omitempty"`
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
-	Owned         bool          `json:"owned,omitempty"`  // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"` // Debrid-Link already had it
+	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"`     // Debrid-Link already had it
+	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`
@@ -122,7 +124,9 @@ type Item struct {
 	remoteSpeed  int64
 	peers        int
 	maint        bool
-	advancedAt   time.Time // last remote progress
+	unordered    bool             // file indexes cannot be used with /activity
+	confirming   map[string]int64 // previous file sizes if the total disagrees
+	advancedAt   time.Time        // last remote progress
 	missing      int
 	observedAt   time.Time
 	attempts     int       // failed submissions
@@ -180,11 +184,17 @@ func (it *Item) size() (total, have int64) {
 
 func (it *Item) remoteReady() bool {
 	for _, f := range it.Files {
-		if !f.Skip && f.Percent < 100 {
+		if !f.Skip && !f.Done && !f.ready() {
 			return false
 		}
 	}
-	return len(it.Files) > 0
+	return !it.Incomplete && len(it.Files) > 0
+}
+
+// stuck reports whether Debrid-Link has not delivered what it announced: a
+// ready file without its link, or a finished torrent whose files are not ready.
+func (it *Item) stuck() bool {
+	return it.needsURL() || it.Phase == Remote && !it.maint && remoteComplete(it.remoteStatus, it.RemotePercent)
 }
 
 func (it *Item) needsURL() bool {

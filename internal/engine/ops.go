@@ -115,13 +115,16 @@ func retry(it *Item) {
 	it.nextTry, it.attempts, it.Resubmits, it.missing = time.Time{}, 0, 0, 0
 	for _, f := range it.Files {
 		f.retries, f.next, f.sizeRetried = 0, time.Time{}, false
+		if it.RemoteID != "" && f.GID == "" {
+			f.url = ""
+		}
 	}
 	if it.Phase != Failed {
 		return
 	}
 	it.RetriedAt = time.Now()
 	it.arrCheckedAt, it.arrState, it.arrReasons, it.arrError = time.Time{}, "", nil, ""
-	replan := it.ErrorKind == FailNoFiles
+	replan := it.ErrorKind == FailNoFiles || it.ErrorKind == FailExcluded
 	local := it.ErrorKind == FailLocal && it.RemoteID != ""
 	it.Error, it.ErrorKind, it.Reported, it.Paused = "", "", false, false
 	it.advancedAt = time.Now()
@@ -133,14 +136,15 @@ func retry(it *Item) {
 	default:
 		it.Phase = Pending
 		if replan {
-			it.Files = nil // apply the current filters
+			it.Incomplete = true // replan even if the file IDs have not changed
 		}
 	}
 }
 
 func (e *Engine) wakeRetry() {
 	e.mu.Lock()
-	e.nextPoll = time.Time{}
+	e.activityPoll.soon()
+	e.listPoll.soon()
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)
@@ -154,7 +158,7 @@ func (e *Engine) RetryAll() {
 			it.nextTry, it.attempts = time.Time{}, 0
 		}
 	}
-	e.nextPoll, e.pollFails = time.Time{}, 0
+	e.activityPoll, e.listPoll = poll{}, poll{}
 	e.mu.Unlock()
 	kick(e.kickSubmit)
 	kick(e.kickRemote)

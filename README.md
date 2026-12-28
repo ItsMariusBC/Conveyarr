@@ -13,8 +13,9 @@ Radarr / Sonarr / Prowlarr ──▸ Conveyarr ──▸ Debrid-Link ──▸ a
   Conveyarr, qui vérifie aussi que le dossier est bien partagé.
 - **Rapide** : un torrent déjà en cache démarre aussitôt. Pour une saison,
   chaque épisode est rapatrié dès qu'il est prêt, sans attendre les autres.
-- **Se répare tout seul** : un torrent qui échoue passe en liste noire dans
-  Radarr ou Sonarr, qui peut alors chercher une autre version.
+- **Se répare tout seul** : un torrent sans sources, refusé ou sans vidéo passe
+  en liste noire dans Radarr ou Sonarr, qui peut alors chercher une autre
+  version.
 - **Prudent** : Conveyarr ne supprime jamais de ta seedbox un torrent qu'il n'a
   pas ajouté. Un téléchargement coupé reprend où il en était.
 
@@ -160,6 +161,9 @@ Si l’arrêt dépasse neuf secondes, le programme quitte avec une erreur.
   terminés. Un fichier inachevé qui a perdu son `.aria2` repart de zéro.
   Les dossiers sans transfert connu sont conservés et signalés dans le journal.
   Après une panne de courant, vérifie aussi les données sur disque.
+- **Extensions exclues** : si tes réglages écartent la vidéo d'un torrent, il
+  échoue sans passer en liste noire. Corrige les extensions puis clique sur
+  « Réessayer ». Les fichiers déjà rapatriés sont conservés.
 - **Doublons** : un torrent déjà suivi par une application est refusé à une autre.
   Une application peut en revanche reprendre un ajout fait à la main.
 - **Catégories** : Radarr et Sonarr refusent un nom qui contient `\` ou `//`, ou
