@@ -17,7 +17,10 @@ const (
 
 // LibraryFiles checks today's files, even for an old import or a season pack.
 func (i Instance) LibraryFiles(ctx context.Context, hash string) (LibraryState, error) {
-	type media struct{ HasFile *bool }
+	type media struct {
+		HasFile                    *bool
+		MovieFileID, EpisodeFileID *int
+	}
 	type event struct {
 		ID             int
 		DownloadID     string
@@ -31,14 +34,15 @@ func (i Instance) LibraryFiles(ctx context.Context, hash string) (LibraryState, 
 	}
 	state := Unknown
 	err := readPages(ctx, i, "/history", q, func(e event) int {
-		file := e.Movie.HasFile
+		file, id := e.Movie.HasFile, e.Movie.MovieFileID
 		if i.Kind == Sonarr {
-			file = e.Episode.HasFile
+			file, id = e.Episode.HasFile, e.Episode.EpisodeFileID
 		}
-		if !strings.EqualFold(e.DownloadID, hash) || file == nil {
+		// Radarr can omit hasFile in history but includes the current movieFileId.
+		if !strings.EqualFold(e.DownloadID, hash) || file == nil && id == nil {
 			return 0
 		}
-		if *file {
+		if file != nil && *file || id != nil && *id != 0 {
 			state = Present
 		} else if state == Unknown {
 			state = Missing

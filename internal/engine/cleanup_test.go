@@ -89,6 +89,25 @@ func TestCleanupPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	torrents[0].Hash = hash("2")
+	if _, err := e.ConfirmCleanup(t.Context(), preview.ID, []int{pick}); err == nil || len(removed) != 0 {
+		t.Fatal("account ID reused", err, removed)
+	}
+	torrents[0].Hash = hash("a")
+	e.boxes[0].stale()
+	preview, err = e.PreviewCleanup(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.items[hash("a")] = &Item{Hash: hash("a"), Phase: Pending}
+	if _, err := e.ConfirmCleanup(t.Context(), preview.ID, []int{pick}); err == nil || len(removed) != 0 {
+		t.Fatal("transfer added since preview", err, removed)
+	}
+	delete(e.items, hash("a"))
+	preview, err = e.PreviewCleanup(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n, err := e.ConfirmCleanup(t.Context(), preview.ID, []int{pick}); n != 1 || err != nil || len(removed) != 1 || removed[0] != "a" {
 		t.Fatal(n, err, removed)
 	}

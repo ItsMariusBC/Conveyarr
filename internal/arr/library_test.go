@@ -13,6 +13,9 @@ func TestLibraryFiles(t *testing.T) {
 		fail               bool
 	}{
 		{"unknown", Radarr, `{"totalRecords":0,"records":[]}`, Unknown, false},
+		{"movie file removed", Radarr, `{"totalRecords":1,"records":[{"id":1,"downloadId":"AB","movie":{"movieFileId":0}}]}`, Missing, false},
+		{"movie file present", Radarr, `{"totalRecords":1,"records":[{"id":1,"downloadId":"AB","movie":{"movieFileId":12}}]}`, Present, false},
+		{"episode file present", Sonarr, `{"totalRecords":1,"records":[{"id":1,"downloadId":"AB","episode":{"episodeFileId":2,"hasFile":false}}]}`, Present, false},
 		{"gone", Radarr, `{"totalRecords":1,"records":[{"id":1,"downloadId":"AB","movie":{"hasFile":false}}]}`, Missing, false},
 		{"still there", Radarr, `{"totalRecords":1,"records":[{"id":1,"downloadId":"ab","movie":{"hasFile":true}}]}`, Present, false},
 		{"one episode left", Sonarr, `{"totalRecords":2,"records":[{"id":1,"downloadId":"ab","episode":{"hasFile":false}},{"id":2,"downloadId":"ab","episode":{"hasFile":true}}]}`, Present, false},

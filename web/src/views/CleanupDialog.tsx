@@ -75,12 +75,12 @@ export function CleanupDialog({ onClose, refresh }: { onClose: () => void; refre
         <Loading error={error} retry={() => { setError(undefined); setAttempt(attempt + 1) }} />
       ) : confirm ? (
         <>
-          <p className="text-sm">Les torrents sélectionnés seront supprimés de tes comptes. Les fichiers sur ton serveur restent en place.</p>
+          <p className="text-sm">{selection.length === 1 ? 'Le torrent sera supprimé de ton compte.' : 'Les torrents sélectionnés seront supprimés de tes comptes.'} Les fichiers sur ton serveur restent en place.</p>
           <ul className="mt-4 max-h-[45dvh] space-y-2 overflow-y-auto text-sm wrap-anywhere">
             {selection.map((i) => <li key={i}><Name>{rows[i].name}</Name> · {debrids[rows[i].provider].name}</li>)}
           </ul>
           <div className="modal-action">
-            <Button disabled={busy} onClick={() => setConfirm(false)}>Retour</Button>
+            <Button autoFocus disabled={busy} onClick={() => setConfirm(false)}>Retour</Button>
             <Button tone="danger" busy={busy} onClick={remove}>Confirmer le retrait</Button>
           </div>
         </>
