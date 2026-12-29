@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -57,11 +58,19 @@ func TestUpdates(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&journal, nil)))
 	defer slog.SetDefault(log)
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
 		asked, code, body := 0, 200, `{"tag_name":"v1.2.0","html_url":"https://evil.example"}`
+		answer := func(newCode int, newBody string) {
+			mu.Lock()
+			defer mu.Unlock()
+			code, body = newCode, newBody
+		}
 		start := func(version string) (*Server, func()) {
 			web := &Server{Engine: s.Engine, DB: s.DB, Version: version}
 			web.Engine.Aria = &aria2.Client{}
 			web.github = github(func(r *http.Request) (int, string) {
+				mu.Lock()
+				defer mu.Unlock()
 				asked++
 				if r.URL.String() != "https://api.github.com/repos/ItsMariusBC/Conveyarr/releases/latest" || r.Header.Get("User-Agent") != "Conveyarr" || r.Header.Get("Cookie") != "" || r.ContentLength != 0 {
 					t.Errorf("request: %s %v", r.URL, r.Header)
@@ -77,6 +86,8 @@ func TestUpdates(t *testing.T) {
 		check := func(what string, web *Server, wantAsked int, wantUpdate string) {
 			t.Helper()
 			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
 			if got := web.update(); asked != wantAsked || got != wantUpdate {
 				t.Errorf("%s: asked %d times, update %q, want %d and %q", what, asked, got, wantAsked, wantUpdate)
 			}
@@ -95,13 +106,13 @@ func TestUpdates(t *testing.T) {
 		web, stop = start("1.0.0")
 		check("restart", web, 1, "1.2.0")
 
-		code, body = 0, ""
+		answer(0, "")
 		time.Sleep(20 * time.Hour)
 		check("GitHub is down", web, 2, "1.2.0")
-		code, body = 403, `{"message":"API rate limit exceeded"}`
+		answer(403, `{"message":"API rate limit exceeded"}`)
 		time.Sleep(24 * time.Hour)
 		check("GitHub refuses", web, 3, "1.2.0")
-		code, body = 200, `{"tag_name":"latest"}`
+		answer(200, `{"tag_name":"latest"}`)
 		time.Sleep(24 * time.Hour)
 		check("unknown tag", web, 4, "1.2.0")
 
@@ -114,7 +125,7 @@ func TestUpdates(t *testing.T) {
 		time.Sleep(72 * time.Hour)
 		check("turned off", web, 4, "")
 		set(true)
-		body = `{"tag_name":"v1.3.0"}`
+		answer(200, `{"tag_name":"v1.3.0"}`)
 		time.Sleep(2 * time.Hour)
 		check("turned on again", web, 5, "1.3.0")
 		stop()
