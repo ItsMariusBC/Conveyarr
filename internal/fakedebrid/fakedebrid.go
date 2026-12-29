@@ -1,4 +1,4 @@
-// Package fakedebrid imitates the seedbox APIs of Debrid-Link and TorBox, for
+// Package fakedebrid imitates the seedbox APIs supported by Conveyarr, for
 // tests and for development without an account. Its answers copy those of the
 // real APIs. Each has its own torrents.
 //
@@ -58,6 +58,7 @@ type Server struct {
 	mu       sync.Mutex
 	torrents map[string]*entry // by torrent ID
 	box      map[string]*entry // the same for TorBox
+	magnets  map[string]*entry // the same for AllDebrid
 	calls    map[string]int
 	added    int
 }
@@ -117,6 +118,10 @@ func refuse(w http.ResponseWriter, status int, code string) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/v4/") || strings.HasPrefix(r.URL.Path, "/v4.1/") {
+		s.alldebrid(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/api/") {
 		s.torbox(w, r)
 		return
@@ -581,7 +586,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
 	id, _, _ := strings.Cut(rest, "/")
 	s.mu.Lock()
 	var path string
-	for _, torrents := range []map[string]*entry{s.torrents, s.box} {
+	for _, torrents := range []map[string]*entry{s.torrents, s.box, s.magnets} {
 		for _, e := range torrents {
 			if id == e.id+".zip" {
 				defer zipped(w, slices.Clone(e.files), e.name)

@@ -58,6 +58,8 @@ func (p *Plan) Check() error {
 // ends reports whether the torrent leaves one day, whatever the settings say.
 func (p Plan) ends() bool { return p.Mode == PlanRatio || p.Mode == PlanHours }
 
+func (p Plan) needsSharing() bool { return p.Mode == PlanRatio || p.Mode == PlanHours && p.Hours > 0 }
+
 func (p Plan) end(done time.Time) time.Time {
 	if p.From.After(done) {
 		done = p.From
@@ -69,7 +71,7 @@ func (p Plan) end(done time.Time) time.Time {
 }
 
 // due reports whether the torrent may leave its seedbox.
-func (r removal) due(set Settings, ratio float64) bool {
+func (r removal) due(set Settings, ratio float64, shares bool) bool {
 	switch r.Plan.Mode {
 	case PlanKeep:
 		return false
@@ -78,8 +80,8 @@ func (r removal) due(set Settings, ratio float64) bool {
 	case PlanHours:
 		return time.Now().After(r.Plan.end(r.DoneAt))
 	}
-	if !set.RemoveRemote {
-		return false
+	if !set.RemoveRemote || !shares {
+		return set.RemoveRemote
 	}
 	enough := set.SeedRatio > 0 && ratio >= set.SeedRatio && !r.DoneAt.IsZero() && time.Now().After(r.After)
 	return enough || time.Now().After(r.until(set))
@@ -200,12 +202,12 @@ func (e *Engine) SeedCount() int {
 	defer e.mu.Unlock()
 	n := 0
 	for _, it := range e.items {
-		if e.seedbox(it.Account) != nil && it.RemoteID != "" && it.Owned && it.Phase == Done {
+		if b := e.seedbox(it.Account); b != nil && b.canShare() && it.RemoteID != "" && it.Owned && it.Phase == Done {
 			n++
 		}
 	}
 	for _, r := range e.removals {
-		if b := e.seedbox(r.Account); b != nil && !r.DoneAt.IsZero() && !r.due(set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
+		if b := e.seedbox(r.Account); b != nil && b.canShare() && !r.DoneAt.IsZero() && !r.due(set, b.ratio(r), true) && (set.RemoveRemote || r.Plan.Mode != "") {
 			n++
 		}
 	}
@@ -334,6 +336,9 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 		return s
 	}
 	s.Managed, s.Private, s.Plan = true, s.Private || r.Private, r.Plan
+	if !b.canShare() {
+		return s
+	}
 	if r.After.After(time.Now()) {
 		s.Required = r.After.Unix()
 	}
@@ -472,6 +477,9 @@ func (e *Engine) on(ctx context.Context, targets []Target, fn func(f found) erro
 // only leaves its seedbox if the user asks for it here.
 func (e *Engine) SetPlan(ctx context.Context, targets []Target, p Plan) []error {
 	return e.on(ctx, targets, func(f found) error {
+		if !slices.Contains(f.dl.Actions(), debrid.ActionShare) {
+			return debrid.ErrUnsupported
+		}
 		if err := p.Check(); err != nil {
 			return err
 		}
@@ -775,6 +783,13 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		r.Plan.Mode = PlanKeep // the settings would remove it at once
 	}
 	accounts := e.choose(&Item{Hash: meta.Hash, Want: r.Provider}, set, nil)
+	if len(accounts) > 0 {
+		accounts = slices.DeleteFunc(accounts, func(b *seedbox) bool { return !b.canShare() })
+		if len(accounts) == 0 {
+			e.mu.Unlock()
+			return "", debrid.ErrUnsupported
+		}
+	}
 	refused := e.nextFree(nil).Message
 	e.mu.Unlock()
 	if len(accounts) == 0 {

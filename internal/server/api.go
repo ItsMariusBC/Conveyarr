@@ -299,13 +299,14 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	type service struct {
 		engine.DebridStatus
 		Account *accountInfo `json:"account,omitempty"`
+		Actions []string     `json:"actions"`
 	}
 	status, services := s.Engine.Status(), []service{}
 	if set.DebridKey != "" {
 		for _, dl := range s.Engine.DebridClients() {
 			for _, st := range status.Debrids {
 				if st.ID == dl.ID() {
-					services = append(services, service{st, s.accountStatus(dl)})
+					services = append(services, service{st, s.accountStatus(dl), dl.Actions()})
 				}
 			}
 		}

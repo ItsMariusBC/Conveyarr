@@ -39,6 +39,8 @@ type seedbox struct {
 
 func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 
+func (b *seedbox) canShare() bool { return slices.Contains(b.dl.Actions(), debrid.ActionShare) }
+
 // note remembers the last API error for the interface.
 func (b *seedbox) note(err error) {
 	code := debrid.Code(err)
@@ -269,6 +271,9 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 	}
 	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
+		if it.Plan.needsSharing() && !b.canShare() {
+			return true
+		}
 		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
 	})
 	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
