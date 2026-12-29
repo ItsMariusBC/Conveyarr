@@ -102,6 +102,7 @@ type Item struct {
 	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
 	Plan          Plan          `json:"plan,omitzero"`
 	Want          string        `json:"want,omitempty"`     // the only service to use
+	Tried         []string      `json:"tried,omitempty"`    // services already left during this attempt
 	Choosing      bool          `json:"choosing,omitempty"` // until the user has chosen the files
 	Waiting       bool          `json:"waiting,omitempty"`  // the seedbox waits for that choice too
 	Wanted        []string      `json:"wanted,omitempty"`   // the paths chosen, if any
@@ -303,6 +304,8 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	}
 	if b := e.seedbox(it.Account); b != nil {
 		v.Provider = b.dl.ID()
+	} else if it.Phase == Pending && e.Service(it.Want) != nil {
+		v.Provider = it.Want
 	}
 	if it.arrError != "" {
 		v.ArrState = "unknown"

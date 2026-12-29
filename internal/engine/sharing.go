@@ -766,6 +766,10 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		return "", err
 	}
 	set := e.Config.Get()
+	var cached []string
+	if set.Together && r.Provider == "" && !meta.Private {
+		cached = e.cacheHint(ctx, meta.Hash)
+	}
 	e.mu.Lock()
 	if e.items[meta.Hash] != nil {
 		e.mu.Unlock()
@@ -774,8 +778,9 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 	if r.Plan.Mode == "" && set.RemoveRemote && set.SeedHours == 0 {
 		r.Plan.Mode = PlanKeep // the settings would remove it at once
 	}
-	accounts := e.choose(&Item{Hash: meta.Hash, Want: r.Provider}, set, nil)
-	refused := e.nextFree(nil).Message
+	it := &Item{Hash: meta.Hash, Want: r.Provider, Private: meta.Private}
+	accounts := e.choose(it, set, cached)
+	refused := e.nextFree(it, nil).Message
 	e.mu.Unlock()
 	if len(accounts) == 0 {
 		return "", errors.New(cmp.Or(refused, "aucun débrideur configuré"))

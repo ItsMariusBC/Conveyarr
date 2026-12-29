@@ -188,7 +188,7 @@ func (e *Engine) moveFrom(before []*seedbox) {
 		if it.sending != nil && !slices.Contains(e.boxes, it.sending) {
 			it.sending, it.busy = nil, false // its answer will be ignored
 		}
-		if it.Removing == nil && it.sending == nil && e.seedbox(it.Account) == nil {
+		if it.Removing == nil && it.sending == nil && it.Account != "" && e.seedbox(it.Account) == nil {
 			it.resetAccount()
 			e.save(it)
 		}
@@ -201,7 +201,11 @@ func (e *Engine) moveFrom(before []*seedbox) {
 }
 
 func (it *Item) resetAccount() {
-	it.Account, it.RemoteID, it.Owned, it.Submitting = "", "", false, false
+	// A private tracker may still see the previous account after a switch.
+	if !it.Private {
+		it.Account = ""
+	}
+	it.RemoteID, it.Owned, it.Submitting = "", false, false
 	if it.Phase == Done || it.Removing != nil || it.Phase == Local && it.busy {
 		return
 	}
@@ -209,6 +213,7 @@ func (it *Item) resetAccount() {
 		it.Phase = Pending
 	}
 	it.busy, it.Cached, it.maint = false, false, false
+	it.Waiting, it.nextTry = false, time.Time{}
 	it.RemotePercent, it.remoteSpeed, it.peers, it.remoteStatus = 0, 0, 0, 0
 	it.Idle, it.observedAt = 0, time.Time{}
 	it.RemoteDoneAt, it.advancedAt, it.noURLSince = time.Time{}, time.Time{}, time.Time{}
@@ -249,14 +254,15 @@ func (e *Engine) saveRejected(b *seedbox) error {
 	return err
 }
 
-// choose returns the accounts that can take a torrent now, the best first: the
-// one that already has it, then the one with the fewest downloads.
-func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
-	if b := e.seedbox(it.Account); b != nil && it.Submitting {
-		return []*seedbox{b} // the previous request may have succeeded
-	}
+// choose keeps existing transfers on their account. For new ones the app's
+// preference comes first, then the cache and finally the current load.
+func (e *Engine) choose(it *Item, set Settings, cached []string) []*seedbox {
 	order := map[*seedbox]int{}
 	for _, b := range e.boxes {
+		if it.Submitting && it.Account == b.account {
+			order[b] = -2 // check the interrupted request before any other service
+			continue
+		}
 		if it.RemoteID != "" && it.Account == b.account || slices.ContainsFunc(e.removals, func(r removal) bool { return r.Account == b.account && r.Hash == it.Hash }) {
 			order[b] = -1
 			continue
@@ -267,19 +273,35 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 			}
 		}
 	}
-	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
+	app, _ := set.InstanceFor(it.Category)
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
-		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
+		return order[b] != -2 && (!it.accepts(b) || b.full() && !set.cachedOnly(it.Category))
 	})
-	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
+	rank := func(b *seedbox) int {
+		switch {
+		case order[b] < 0:
+			return 0
+		case b.dl.ID() == app.Provider:
+			return 1
+		case slices.Contains(cached, b.dl.ID()):
+			return 2
+		}
+		return 3
+	}
+	slices.SortStableFunc(out, func(a, b *seedbox) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(order[a], order[b]))
+	})
+	if it.Private && len(out) > 1 {
+		return out[:1]
+	}
 	return out
 }
 
 // nextFree returns the quota that ends first, but for that of an account.
-func (e *Engine) nextFree(but *seedbox) rejection {
+func (e *Engine) nextFree(it *Item, but *seedbox) rejection {
 	var first rejection
 	for _, b := range e.boxes {
-		if b != but && b.full() && (first.Until.IsZero() || b.quota.Until.Before(first.Until)) {
+		if b != but && it.accepts(b) && b.full() && (first.Until.IsZero() || b.quota.Until.Before(first.Until)) {
 			first = b.quota
 		}
 	}

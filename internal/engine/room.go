@@ -27,7 +27,7 @@ func (e *Engine) waiting(b *seedbox, set Settings) []string {
 			continue
 		}
 		queued := it.Phase == Remote && it.Account == b.account && it.remoteStatus == debrid.StatusQueued
-		refused := it.Phase == Pending && b.full() && b.quota.Place && (it.Want == "" || it.Want == b.dl.ID()) && len(e.choose(it, set, nil)) == 0
+		refused := it.Phase == Pending && b.full() && b.quota.Place && it.accepts(b) && len(e.choose(it, set, nil)) == 0
 		if queued || refused {
 			out = append(out, it.Hash)
 		}

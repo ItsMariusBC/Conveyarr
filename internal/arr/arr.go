@@ -27,13 +27,15 @@ const ClientName = "Conveyarr"
 
 // Instance is a configured application.
 type Instance struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	APIKey   string `json:"apiKey"`
-	Category string `json:"category"`
-	ClientID int    `json:"clientId,omitempty"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	APIKey     string `json:"apiKey"`
+	Category   string `json:"category"`
+	ClientID   int    `json:"clientId,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	CachedOnly *bool  `json:"cachedOnly,omitempty"` // nil inherits the general setting
 }
 
 // Imports reports whether the application imports files (Prowlarr does not).
