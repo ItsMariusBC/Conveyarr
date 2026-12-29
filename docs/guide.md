@@ -184,11 +184,18 @@ et leur clé API. Donne une catégorie différente à chacune, puis clique sur
   Firefox sur ordinateur, et une adresse en HTTPS ou `localhost`. Sinon, colle le
   magnet n’importe où dans Conveyarr.
 
-## Regarder en streaming avec Jellyfin ou Emby
+## Regarder en streaming avec Jellyfin, Emby ou Plex
 
 Une vidéo peut rester sur ton débrideur. Radarr, Sonarr ou Whisparr range alors un
 petit fichier `.strm` dans ta médiathèque. Jellyfin et Emby s’en servent pour lire
-la vidéo à travers Conveyarr. Plex ne lit pas correctement ces fichiers.
+la vidéo à travers Conveyarr.
+
+Plex passe par un montage WebDAV : rclone affiche tes vidéos en ligne comme un
+dossier de ton serveur. Suis [la page consacrée à Plex](plex.md), écrite pour Docker
+sous Linux. Ce montage n’a encore été essayé ni avec un vrai rclone ni avec un vrai
+Plex.
+
+Pour Jellyfin et Emby :
 
 1. Dans Réglages, « Téléchargement », vérifie « Adresse de Conveyarr pour Jellyfin
    et Emby ». Ton lecteur doit pouvoir l’ouvrir. Au départ, c’est celle que tu as
@@ -210,10 +217,10 @@ la vidéo à travers Conveyarr. Plex ne lit pas correctement ces fichiers.
   n’y arrive pas, le titre devient « Indisponible ».
 - **Garder sur le disque** : le bouton « Streaming » de la page « Transferts »
   affiche tes titres. « Garder sur le disque » télécharge les vidéos, puis demande à
-  l’application de les importer à la place des fichiers `.strm`. Le streaming
-  marche jusqu’à cet import.
-- **Arrêter le streaming** : les fichiers `.strm` restent dans ta médiathèque, mais
-  ne marchent plus.
+  l’application de les importer à la place des fichiers `.strm` ou des liens de
+  Plex. Le streaming marche jusqu’à cet import.
+- **Arrêter le streaming** : les fichiers `.strm` et les liens de Plex restent dans
+  ta médiathèque, mais ne marchent plus.
 - **Usenet** : ces fichiers vont toujours sur le disque.
 
 ## Bon à savoir

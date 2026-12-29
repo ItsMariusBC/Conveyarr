@@ -34,7 +34,7 @@ Lidarr (musique), Readarr (livres) et Whisparr se branchent de la même façon.
 - 🔌 **Se branche en un clic.** « Connecter » règle ton application à ta place et vérifie que le dossier est bien partagé.
 - 🤝 **Combine tes débrideurs.** Choisis un service préféré par application. Si l'un échoue, Conveyarr essaie les autres.
 - 🌱 **Continue le partage.** Avec Debrid-Link et TorBox, tes torrents restent en ligne après l'import, pendant la durée ou jusqu'au ratio de ton choix.
-- 📺 **Lit sans télécharger.** Jellyfin et Emby peuvent lire une vidéo depuis ton débrideur. Garde-la sur le disque quand tu veux.
+- 📺 **Lit sans télécharger.** Jellyfin et Emby peuvent lire une vidéo depuis ton débrideur. Plex aussi, avec un montage à préparer. Garde-la sur le disque quand tu veux.
 - 📰 **Va plus loin que les torrents.** Usenet avec TorBox, liens d'hébergeurs avec TorBox ou Debrid-Link.
 - 🩹 **Écarte les torrents morts.** Sans sources, refusés ou sans vidéo, ils passent en liste noire dans Radarr ou Sonarr.
 - 🔔 **Te prévient** sur Discord, ntfy ou un webhook, avec l'affiche du film. Tu choisis chaque alerte.
@@ -44,7 +44,7 @@ Lidarr (musique), Readarr (livres) et Whisparr se branchent de la même façon.
 - 🛟 **Reprend après une coupure** là où il en était, même après un redémarrage.
 
 > [!NOTE]
-> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.1. Ils ont été testés avec de faux services, pas encore avec de vrais comptes. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
+> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.1. Ils ont été testés avec de faux services, pas encore avec de vrais comptes. Le montage pour Plex n'a été essayé ni avec un vrai rclone ni avec un vrai Plex. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
 
 ## 📸 En images
 
@@ -141,6 +141,7 @@ Oui, derrière un proxy en HTTPS. Le [guide](docs/guide.md#bon-à-savoir) expliq
 ## 📚 Pour aller plus loin
 
 - 📖 [Guide complet](docs/guide.md) : variables d'environnement, débrideurs, applications, streaming, partage, alertes et cas particuliers
+- 🎞️ [Streaming dans Plex](docs/plex.md) : préparer le montage WebDAV avec rclone et Docker
 - 📟 [Tableau de bord](docs/api.md) : afficher Conveyarr dans Homepage
 - 🛠️ [Développer Conveyarr](docs/developper.md) : essayer sans Docker, lancer les tests, publier une version
 - 🐛 [Signaler un problème](https://github.com/ItsMariusBC/Conveyarr/issues)
