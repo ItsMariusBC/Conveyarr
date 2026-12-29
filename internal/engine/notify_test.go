@@ -315,7 +315,7 @@ func TestChosenAlerts(t *testing.T) {
 		saved string
 		want  []string
 	}{
-		{`{}`, []string{AlertImported, AlertFailed, AlertShared, AlertExpiry, AlertFull, AlertProblem}},
+		{`{}`, []string{AlertImported, AlertFailed, AlertShared, AlertExpiry, AlertFull, AlertSubscription, AlertProblem}},
 		{`{"alertTo":"ntfy","alertURL":"https://ntfy.sh/x","alertShared":false}`, []string{AlertExpiry, AlertFull}}, // as before the choice existed
 		{`{"alertTo":"ntfy","alertSend":[]}`, []string{}},
 		{`{"alertSend":["problem","mail","added","added"]}`, []string{AlertAdded, AlertProblem}},
@@ -344,6 +344,9 @@ func TestPreview(t *testing.T) {
 		if !ok || m.Event == "" || m.Title == "" || m.Color == "" || m.Message == "" {
 			t.Error("wrong example:", k.id, m)
 		}
+	}
+	if m, _ := Preview(AlertSubscription, everything); len(m.Details) != 0 || m.Poster != "" || len(m.Names) != 0 {
+		t.Error("subscription preview includes a movie", m)
 	}
 	if _, ok := Preview("other", everything); ok {
 		t.Error("example of nothing")

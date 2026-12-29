@@ -2,7 +2,7 @@ import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react'
 import { api, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
 import { StatusBadge } from '../Belt'
-import { bytes, clock, count } from '../format'
+import { bytes, clock, cooldown, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { MagnetLinks } from './MagnetLinks'
@@ -24,9 +24,9 @@ function sharing({ removeRemote, seedHours: h, seedRatio }: Settings, noSharing:
   return `Pendant ${h % 24 ? `${h} h` : count(h / 24, 'jour')}${seedRatio ? `, ou ratio ${seedRatio.toLocaleString('fr-FR')}` : ''}`
 }
 
-function alerting({ alertShared, alertExpiry, alertFull, alertTo, alertSend }: Settings) {
+function alerting({ alertShared, alertExpiry, alertFull, alertSubscription, alertTo, alertSend }: Settings) {
   const sent = alertTo && alertSend.length ? places[alertTo] : ''
-  if (alertShared || alertExpiry || alertFull) return `Dans Conveyarr${sent && ` et ${sent}`}`
+  if (alertShared || alertExpiry || alertFull || alertSubscription) return `Dans Conveyarr${sent && ` et ${sent}`}`
   return sent ? `Vers ${sent}` : 'Aucune alerte'
 }
 
@@ -319,7 +319,8 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   const { name, site, keys } = debrids[id]
   const account = debrid?.account
   const { dayCount, daySize, usagePercent } = account?.limits ?? {}
-  const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : debrid?.error
+  const resume = cooldown(account?.cooldownUntil)
+  const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : resume && debrid?.full ? undefined : debrid?.error
   const open = value !== undefined || !saved || retry || !!problem || !!error
   const replace = useRef<HTMLButtonElement>(null)
   const wasOpen = useRef(open)
@@ -335,9 +336,9 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
         <div className="flex items-center justify-between gap-6 text-sm">
           <div className="min-w-0">
             <p className="font-medium">{premium(account)}</p>
-            <p className="mt-0.5 text-muted tabular-nums">{account.limitsAt ? `Quotas relevés à ${clock(account.limitsAt)}` : 'Aucun quota indiqué.'}</p>
+            <p className="mt-0.5 text-muted tabular-nums">{resume ? `Reprise le ${resume}` : account.limitsAt ? `Quotas relevés à ${clock(account.limitsAt)}` : 'Aucun quota indiqué.'}</p>
           </div>
-          <StatusBadge status={debrid?.full ? { label: 'Plein', tone: 'warn' } : { label: 'Connecté', tone: 'good' }} />
+          <StatusBadge status={resume ? { label: 'En pause', tone: 'warn' } : debrid?.full ? { label: 'Plein', tone: 'warn' } : { label: 'Connecté', tone: 'good' }} />
         </div>
       ) : checking && !problem && small}
       {account?.ok && usagePercent && !dayCount && !daySize && (

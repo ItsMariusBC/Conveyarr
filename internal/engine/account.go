@@ -32,6 +32,7 @@ type seedbox struct {
 	roomFor      []string  // the transfers that waited for it
 	nextExpiry   time.Time
 	nextQuota    time.Time
+	nextPlan     time.Time
 
 	mutating bool // only one change at a time, readers never wait on HTTP
 	polling  bool
@@ -318,14 +319,19 @@ func (e *Engine) limited(b *seedbox, err error) time.Duration {
 	if place {
 		wait = 2 * time.Minute
 	}
-	if until := time.Now().Add(wait); until.After(b.quota.Until) {
+	until := time.Now().Add(wait)
+	var de *debrid.Error
+	if errors.As(err, &de) && de.RetryAt.After(time.Now()) {
+		until = de.RetryAt
+	}
+	if until.After(b.quota.Until) {
 		b.quota = rejection{Message: err.Error(), Until: until, Place: place}
 		e.saveQuota(b)
 	}
 	if !place {
 		e.tellOnce("limit:"+b.account, 20*time.Hour, AlertFull, b.dl.Name()+" n’accepte plus de torrent pour l’instant, "+err.Error())
 	}
-	return wait
+	return time.Until(until)
 }
 
 func (e *Engine) saveQuota(b *seedbox) {
