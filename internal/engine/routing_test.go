@@ -216,6 +216,23 @@ func TestRoutingSharingPlan(t *testing.T) {
 	}
 }
 
+func TestRoutingFetchedTransfer(t *testing.T) {
+	e, c := routingEngine(t, "a", "b")
+	hash := accountKey(e.boxes[0].account, "id")
+	if err := e.fetchTorrent(e.boxes[0], debrid.Torrent{ID: "id"}, hash, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SendTo(hash, "b", true); err == nil {
+		t.Fatal("queued a local account key as a torrent")
+	}
+	it := e.item(hash)
+	e.lost(it)
+	e.submitTick()
+	if it.Phase != Failed || len(c[0].adds)+len(c[1].adds) != 0 {
+		t.Fatal("replaced a transfer fetched from an account")
+	}
+}
+
 func TestRoutingPrivateAccountRemoved(t *testing.T) {
 	e, c := routingEngine(t, "a", "b", "c")
 	c[0].result.Private = true

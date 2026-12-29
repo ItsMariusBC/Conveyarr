@@ -59,7 +59,7 @@ func (it *Item) accepts(b *seedbox) bool {
 // state under the same lock, so the next attempt also survives a restart.
 func (e *Engine) tryAnother(it *Item, reason string) bool {
 	current := e.seedbox(it.Account)
-	if current == nil || it.Private || it.Want != "" || !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
+	if current == nil || it.FromAccount || it.Private || it.Want != "" || !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
 		return b != current && it.accepts(b)
 	}) {
 		return false
@@ -79,6 +79,9 @@ func (e *Engine) SendTo(hash, provider string, confirmed bool) error {
 	it := e.items[strings.ToLower(hash)]
 	if it == nil {
 		return ErrNotFound
+	}
+	if it.FromAccount {
+		return debrid.ErrUnsupported // No source file or magnet to send.
 	}
 	if it.Phase == Done || it.Removing != nil || it.busy || e.deleting[it.Hash] {
 		return errors.New("ce transfert ne peut pas changer de débrideur pour l’instant")

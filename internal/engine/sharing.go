@@ -113,6 +113,7 @@ type inventoried struct {
 	torrents []debrid.Torrent
 	err      error
 	at       time.Time
+	fetched  time.Time            // last list checked for new downloads
 	changes  int                  // a list read during a change is already old
 	absent   map[string]time.Time // removals whose torrent was not in the list
 	sent     map[string]int64     // by each torrent, for the statistics
@@ -313,10 +314,13 @@ func unix(t time.Time) int64 {
 // owner returns what Conveyarr knows of a torrent: the transfer that uses it, or
 // its removal. Both are nil for the user's own torrents.
 func (e *Engine) owner(b *seedbox, t debrid.Torrent) (*Item, *removal) {
-	if t.Hash == "" {
-		return nil, nil
-	}
 	hash := strings.ToLower(t.Hash)
+	if hash == "" {
+		if t.ID == "" {
+			return nil, nil
+		}
+		hash = accountKey(b.account, t.ID)
+	}
 	if it := e.items[e.resolveHash(hash)]; it != nil && it.Account == b.account && it.RemoteID != "" {
 		return it, nil
 	}
@@ -585,6 +589,8 @@ func (e *Engine) RemoveShared(ctx context.Context, targets []Target) []error {
 		e.mu.Lock()
 		if it, _ := e.owner(f.b, f.t); it != nil && it.Phase != Done {
 			errs[i] = errors.New("il est encore en cours de transfert, supprime-le depuis Transferts")
+		} else if err := e.ignoreFetch(f.t.Hash, accountKey(f.b.account, f.t.ID)); err != nil {
+			errs[i] = err
 		} else {
 			groups[f.b], clients[f.b] = append(groups[f.b], wanted{i, f.t}), f.dl
 		}
@@ -617,6 +623,10 @@ func (e *Engine) removeNow(ctx context.Context, b *seedbox, dl debrid.Client, id
 		return nil, err
 	}
 	defer release()
+	return removeIDs(ctx, dl, ids, nil)
+}
+
+func removeIDs(ctx context.Context, dl debrid.Client, ids []string, reviewed map[string]CleanupRow) (gone []string, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	gone, err = dl.Remove(ctx, ids...)
@@ -627,8 +637,10 @@ func (e *Engine) removeNow(ctx context.Context, b *seedbox, dl debrid.Client, id
 		}
 		var left []string
 		for _, id := range ids {
-			if _, ok := present[id]; ok {
-				left = append(left, id)
+			if hash, ok := present[id]; ok {
+				if reviewed == nil || strings.EqualFold(hash, reviewed[id].hash) {
+					left = append(left, id)
+				}
 			} else if !slices.Contains(gone, id) {
 				gone = append(gone, id)
 			}
@@ -840,6 +852,10 @@ func (e *Engine) shareOn(ctx context.Context, b *seedbox, r AddRequest, meta tor
 	}
 	if known != "" {
 		return fmt.Errorf("ce torrent est déjà sur %s", dl.Name())
+	}
+	// A timeout may leave a shared torrent behind without a removal record.
+	if err := e.ignoreFetch(meta.Hash, meta.HashV2); err != nil {
+		return err
 	}
 	add, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()

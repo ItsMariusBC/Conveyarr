@@ -100,3 +100,25 @@ func TestIncompleteAlbumKeepsSharing(t *testing.T) {
 		t.Errorf("imported %v, removals %v, error %s", it.Imported, e.removals, it.arrError)
 	}
 }
+
+func TestCategoryFilters(t *testing.T) {
+	e := fileEngine(t)
+	set := defaults()
+	set.Arrs = []arr.Instance{{Kind: arr.Lidarr, Category: "music"}, {Kind: arr.Readarr, Category: "books"}, {Kind: arr.Whisparr, Category: "clips"}}
+	set.MinVideoMB = 100
+	set.AllowExt = []string{"txt", "flac", "mkv"}
+	for _, tc := range []struct {
+		category, name string
+		keep           bool
+	}{
+		{"music", "Song.FLAC", true}, {"music", "Song.mp3", false},
+		{"books", "Novel.txt", true}, {"books", "Novel.epub", false},
+		{"clips", "Clip.mkv", false},
+	} {
+		it := &Item{Category: tc.category, Phase: Remote}
+		e.applyTorrent(it, debrid.Torrent{TotalSize: 10, Nodes: []debrid.Node{{Name: tc.name, Size: 10}}}, set)
+		if it.Files[0].Skip == tc.keep || !tc.keep && it.ErrorKind != FailExcluded {
+			t.Errorf("%s: skip=%t, failure %q", tc.name, it.Files[0].Skip, it.ErrorKind)
+		}
+	}
+}

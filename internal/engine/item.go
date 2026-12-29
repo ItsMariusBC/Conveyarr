@@ -93,9 +93,10 @@ type Item struct {
 	Account       string        `json:"account,omitempty"`
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
-	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"`     // the seedbox already had it
-	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
+	FromAccount   bool          `json:"fromAccount,omitempty"` // follow this ID without submitting a magnet
+	Owned         bool          `json:"owned,omitempty"`       // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"`      // the seedbox already had it
+	Incomplete    bool          `json:"incomplete,omitempty"`  // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`
@@ -230,6 +231,7 @@ type View struct {
 	Category      string     `json:"category"`
 	Provider      string     `json:"provider,omitempty"` // the seedbox service that has it
 	NeedsSharing  bool       `json:"needsSharing,omitempty"`
+	FromAccount   bool       `json:"fromAccount,omitempty"`
 	Tags          []string   `json:"tags"`
 	Private       bool       `json:"private"`
 	Phase         Phase      `json:"phase"`
@@ -299,8 +301,8 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	v := View{
 		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
-		NeedsSharing: it.Plan.needsSharing(),
-		Size:         total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
+		NeedsSharing: it.Plan.needsSharing(), FromAccount: it.FromAccount,
+		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
 		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
 		AppID:      it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),

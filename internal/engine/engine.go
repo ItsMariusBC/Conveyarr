@@ -42,6 +42,7 @@ type Engine struct {
 	items      map[string]*Item
 	deleting   map[string]bool
 	categories map[string]string
+	cleanup    *Cleanup
 	removals   []removal            // remote torrents left to delete
 	arrDown    map[string]time.Time // since when, only used by arrTick
 
@@ -465,10 +466,6 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		}
 		return meta.Hash, nil
 	}
-	if err := e.addCategory(r.Category); err != nil {
-		e.mu.Unlock()
-		return "", err
-	}
 	now := time.Now()
 	it := &Item{
 		Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
@@ -476,16 +473,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose,
 	}
-	if err := e.reservePart(it); err != nil {
+	if err := e.register(it, r.File); err != nil {
 		e.mu.Unlock()
 		return "", err
 	}
-	if err := e.db.CreateItem(it.Hash, it, r.File); err != nil {
-		removeEmpty(e.partDir(it))
-		e.mu.Unlock()
-		return "", err
-	}
-	e.items[it.Hash] = it
 	if r.Paused {
 		e.mu.Unlock()
 		return it.Hash, nil
@@ -506,6 +497,21 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		return "", err
 	}
 	return it.Hash, nil
+}
+
+func (e *Engine) register(it *Item, file []byte) error {
+	if err := e.addCategory(it.Category); err != nil {
+		return err
+	}
+	if err := e.reservePart(it); err != nil {
+		return err
+	}
+	if err := e.db.CreateItem(it.Hash, it, file); err != nil {
+		removeEmpty(e.partDir(it))
+		return err
+	}
+	e.items[it.Hash] = it
+	return nil
 }
 
 // A manual download can be picked up by an application, but a second
@@ -595,6 +601,19 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		if e.items[it.Hash] != it || it.Phase != Pending || it.Paused || it.Removing != nil || e.ctx.Err() != nil {
 			it.busy = false
 			return nil
+		}
+		if it.FromAccount {
+			it.busy = false
+			if it.RemoteID == "" {
+				it.setFailed(FailGone, "ce torrent n’est plus disponible sur le compte")
+			} else {
+				it.Phase = Remote
+				b := e.seedbox(it.Account)
+				if b != nil {
+					b.list.soon()
+				}
+			}
+			return e.save(it)
 		}
 		next := e.choose(it, set, cached)
 		if len(next) == 0 {
@@ -942,6 +961,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 		return
 	}
 	if len(fs) > 0 && !t.IsZip {
+		set.IgnoreExt = set.ignoredExtensions(it.Category)
 		if replan {
 			if t.Name != "" {
 				it.Name = t.Name
@@ -974,7 +994,7 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 	for _, f := range it.Files {
 		old[f.Path] = f
 	}
-	it.Files = planFiles(fs, set.ignoredExtensions(it.Category), set.SkipSamples)
+	it.Files = planFiles(fs, set)
 	if it.Wanted != nil {
 		for _, f := range it.Files {
 			f.Skip = !slices.Contains(it.Wanted, f.Path)
@@ -1142,6 +1162,7 @@ func (e *Engine) pollAccounts() {
 
 // Both endpoints batch their requests and have independent rate limits.
 func (e *Engine) remoteTick(b *seedbox) {
+	e.fetchNew(b)
 	e.runRemovals(b)
 	e.makeRoom(b)
 	e.watch(b)
@@ -1378,7 +1399,7 @@ func (e *Engine) lost(it *Item) {
 	}
 	it.resetAccount()
 	it.Resubmits = attempt
-	if attempt > 2 || len(it.Tried) != 0 {
+	if attempt > 2 || len(it.Tried) != 0 || it.FromAccount {
 		it.setFailed(FailGone, msg)
 	} else {
 		it.Phase, it.nextTry = Pending, time.Time{}

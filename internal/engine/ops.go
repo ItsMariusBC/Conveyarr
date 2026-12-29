@@ -354,6 +354,10 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 		e.mu.Unlock()
 		return ErrNotFound
 	}
+	if err := e.ignoreFetch(hash, it.HashV2, accountKey(it.Account, it.RemoteID)); err != nil {
+		e.mu.Unlock()
+		return err
+	}
 	if it.Private || it.SeedMinutes > 0 {
 		if err := e.db.PutMeta("sharing:"+hash, sharing{it.Private, it.SeedMinutes}); err != nil {
 			e.mu.Unlock()

@@ -137,3 +137,47 @@ func TestPremiumizePrivateSharing(t *testing.T) {
 		t.Fatal("private sharing needs one capable service", err, r.fake.BoxNames())
 	}
 }
+
+func TestPremiumizeFetchNew(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { s.Provider = "premiumize" })
+	r.seed("Ancien.mkv", 200)
+	r.put(0, "Ancien.mkv")
+	at, err := r.eng.PrepareFetch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := r.seed("Nouveau.mkv", 1500)
+	r.put(0, "Nouveau.mkv")
+	// A fresh client sees only the IDs, just like transfers added on the site.
+	r.stop()
+	r.start(func(s *engine.Settings) { s.FetchSince, s.FetchCategory = at, "films" })
+	r.until("new transfer only", 25*time.Second, func() bool {
+		items := r.eng.List()
+		return len(items) == 1 && items[0].Phase == engine.Done
+	})
+	r.same("films/Nouveau/Nouveau.mkv", data)
+	check := func() {
+		t.Helper()
+		s := r.shared("Nouveau.mkv")
+		if !s.Transfer || s.Hash != "" || s.Magnet != "" {
+			t.Errorf("local key must not become an info hash: %+v", s)
+		}
+		p, err := r.eng.PreviewCleanup(t.Context())
+		if err != nil || len(p.Rows) != 1 || p.Rows[0].Name != "Ancien.mkv" || p.Rows[0].Eligible {
+			t.Fatal(p, err)
+		}
+	}
+	check()
+	r.stop()
+	r.start(nil)
+	check()
+	if err := r.eng.Delete(r.eng.List()[0].Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	r.stop()
+	r.start(nil)
+	p, err := r.eng.PreviewCleanup(t.Context())
+	if err != nil || len(p.Rows) != 2 || p.Rows[0].Eligible || p.Rows[1].Eligible || len(r.eng.List()) != 0 || r.fake.Calls()["premiumize/transfer/create"] != 2 {
+		t.Fatal(p, err, r.eng.List(), r.fake.Calls())
+	}
+}
