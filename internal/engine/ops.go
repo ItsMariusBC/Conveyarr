@@ -503,6 +503,9 @@ func (e *Engine) AppFolder(category string) (string, error) {
 
 // The application may change the category just before removing the download.
 func (it *Item) importer(set Settings) (arr.Instance, bool) {
+	if it.Source == Web {
+		return arr.Instance{}, false
+	}
 	for _, inst := range set.Arrs {
 		if inst.ID == it.AppID && inst.Imports() {
 			return inst, true

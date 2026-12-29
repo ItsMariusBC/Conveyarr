@@ -15,6 +15,7 @@ import (
 
 // seedbox is an account in use, with what the engine knows of it.
 type seedbox struct {
+	hosts    hostCache
 	source   string // services can reuse IDs across inventories
 	dl       debrid.Client
 	account  string // on every item and removal that belongs to it
@@ -140,6 +141,9 @@ func (e *Engine) openAccounts() error {
 		}
 		account := dl.Endpoint() + "/" + access.Scope
 		open(dl, "", account)
+		if web, ok := dl.(debrid.WebProvider); ok {
+			open(web.Web(), Web, account+"/web")
+		}
 		// Keep following accepted NZBs even after the user disables new ones.
 		if u, ok := dl.(interface{ Usenet() debrid.Client }); ok {
 			open(u.Usenet(), Usenet, account+"/usenet")
@@ -322,6 +326,9 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 	}
 	inUse := slices.ContainsFunc(boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
 	out := slices.DeleteFunc(boxes, func(b *seedbox) bool {
+		if it.Source == Web && hostStatus(b.hosts.domains, webDomain(it.Link)) != debrid.Online {
+			return true
+		}
 		if it.Plan.needsSharing() && !b.canShare() {
 			return true
 		}
@@ -375,7 +382,7 @@ func (e *Engine) saveQuota(b *seedbox) {
 func anotherMayAccept(err error) bool {
 	switch debrid.Code(err) {
 	case "maxTorrent", "maxData", "maxTransfer", "notAddTorrent", "torrentTooBig",
-		"badToken", "access_denied", "unverifiedEmail", "floodDetected":
+		"badToken", "access_denied", "unverifiedEmail", "floodDetected", "hostNotValid", "hostDown", "hostQuota":
 		return true
 	}
 	return false

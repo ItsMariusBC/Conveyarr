@@ -116,6 +116,9 @@ func (e *Engine) localTick() {
 			f.GID, f.speed, f.conns = "", 0, 0
 			forget = append(forget, gid)
 			f.badLength = st.Total > 0 && st.Total != f.Size && f.Completed == 0 && !f.resumed
+			if it.Source == Web {
+				st.ErrorText = ""
+			} // aria2 may quote the URL
 			e.fileFailed(it, f, st.ErrorCode, st.ErrorText)
 		case st.State != "paused":
 			if it.Paused {
@@ -316,6 +319,11 @@ func (e *Engine) start(r ref, set Settings) {
 	if f.empty {
 		f.SourceID = partial
 		e.fileComplete(it, f)
+		return
+	}
+	if it.Source == Web && url == it.Link {
+		it.setFailed(FailRejected, "le débrideur n’a pas donné de lien direct")
+		e.save(it)
 		return
 	}
 	if linkErr != nil {
