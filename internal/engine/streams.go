@@ -218,3 +218,9 @@ func (e *Engine) checkStreams(b *seedbox) {
 		return
 	}
 }
+
+func (e *Engine) StreamCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.streams)
+}

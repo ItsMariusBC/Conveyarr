@@ -1,4 +1,4 @@
-import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlayCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
 import { api, debrids, message, serviceOf, type AppRef, type RefreshState, type State, type Transfer } from '../api'
@@ -102,6 +102,13 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
             <Icon icon={PlusSignIcon} size={17} />
             <span className="max-md:sr-only">Ajouter</span>
           </Button>
+          {state.streams > 0 && (
+            <a href="#/transferts/streaming" className="btn btn-sm" aria-label={`Streaming · ${count(state.streams, 'titre')}`}>
+              <Icon icon={PlayCircleIcon} size={17} />
+              <span className={items.length ? 'max-md:sr-only' : undefined}>Streaming</span>
+              {state.streams}
+            </a>
+          )}
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>

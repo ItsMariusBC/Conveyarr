@@ -89,6 +89,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	s.streamRoutes(private)
 	s.speedTestRoutes(private)
 	s.applicationRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
@@ -293,10 +294,11 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		Name      string `json:"name"`
 		Category  string `json:"category"`
 		Connected bool   `json:"connected"`
+		Streaming bool   `json:"streaming"`
 	}
 	apps := []app{}
 	for _, i := range set.Arrs {
-		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0})
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0, i.Streaming})
 	}
 	type service struct {
 		engine.DebridStatus
@@ -313,7 +315,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
+		"streams": s.Engine.StreamCount(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
 		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo,
 	})
@@ -427,6 +429,7 @@ type publicSettings struct {
 	IgnoreExt     []string `json:"ignoreExt"`
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
+	StreamURL     string   `json:"streamURL"`
 	Username      string   `json:"username"`
 	DownloadDir   string   `json:"downloadDir"`
 
@@ -436,12 +439,13 @@ type publicSettings struct {
 }
 
 type publicArr struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	APIKey   string `json:"apiKey,omitempty"`
-	Category string `json:"category"`
+	Streaming bool   `json:"streaming"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	APIKey    string `json:"apiKey,omitempty"`
+	Category  string `json:"category"`
 }
 
 // alertAddress returns the address typed by the user, or the saved one as long
@@ -474,7 +478,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		BlockedMinutes: set.BlockedMinutes, StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		AutoFetch: !set.FetchSince.IsZero(), FetchCategory: set.FetchCategory,
 		MinVideoMB: set.MinVideoMB, AllowExt: append([]string{}, set.AllowExt...),
-		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
+		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL, StreamURL: set.StreamURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
@@ -486,7 +490,7 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	out := s.publicSettings(set)
 	for _, i := range set.Arrs {
-		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category})
+		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category, Streaming: i.Streaming})
 	}
 	writeJSON(w, 200, out)
 }
@@ -538,6 +542,10 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
 		set.AlertSubscription = in.AlertSubscription
+		set.StreamURL = appURL(in.StreamURL)
+		if strings.TrimSpace(in.StreamURL) != "" && set.StreamURL == "" {
+			return errors.New("adresse de streaming invalide")
+		}
 		set.MakeRoom = in.MakeRoom
 		set.BlockedMinutes = in.BlockedMinutes
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
@@ -633,7 +641,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inst := arr.Instance{
-		ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
+		Streaming: in.Streaming, ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
 		APIKey: strings.TrimSpace(in.APIKey), Category: strings.TrimSpace(in.Category),
 	}
 	if old, found := s.instance(in.ID); found && appURL(old.URL) == inst.URL && old.Kind == inst.Kind && inst.APIKey == "" {
@@ -641,6 +649,8 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch {
+	case inst.Streaming && !inst.CanStream():
+		err = errors.New("cette application ne gère pas le streaming")
 	case !inst.Imports() && inst.Kind != arr.Prowlarr:
 		err = errors.New("application inconnue")
 	case inst.URL == "":
@@ -889,8 +899,9 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	in, ok := decode[struct {
-		Token    string `json:"token"`
-		Category string `json:"category"`
+		Token     string `json:"token"`
+		Streaming *bool  `json:"streaming"`
+		Category  string `json:"category"`
 	}](w, r)
 	if !ok {
 		return
@@ -902,7 +913,7 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "résultat expiré, relance la recherche")
 		return
 	}
-	req := engine.AddRequest{Category: in.Category}
+	req := engine.AddRequest{Category: in.Category, Streaming: in.Streaming}
 	var err error
 	// Only the file can carry the private flag. Fall back before submission.
 	if c.download != "" {
