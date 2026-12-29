@@ -13,13 +13,14 @@ func TestStreamCopies(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			current := 30
+			ext := ".strm"
 			size := 1000
 			endpoint := "moviefile"
 			if kind == Sonarr {
 				endpoint = "episodefile"
 			}
 			file := func(w http.ResponseWriter, r *http.Request) {
-				name := "New name.strm"
+				name := "New name" + ext
 				if current != 30 {
 					name = "New name.mkv"
 				}
@@ -35,7 +36,7 @@ func TestStreamCopies(t *testing.T) {
 						if kind == Sonarr {
 							target = fmt.Sprintf(`"seriesId":2,"episodeId":%d,"episode":{"episodeFileId":%d}`, id, current)
 						}
-						return fmt.Sprintf(`{"id":%d,"date":%q,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"30","droppedPath":"/mapped/Pack/Film.strm"},%s}`, id, time.Now().UTC().Format(time.RFC3339), target)
+						return fmt.Sprintf(`{"id":%d,"date":%q,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"30","droppedPath":"/mapped/Pack/Film%s"},%s}`, id, time.Now().UTC().Format(time.RFC3339), ext, target)
 					}
 					if kind == Sonarr {
 						fmt.Fprintf(w, `{"totalRecords":2,"records":[%s,%s]}`, event(10), event(11))
@@ -54,6 +55,16 @@ func TestStreamCopies(t *testing.T) {
 			if _, err := app.StreamCopies(t.Context(), "ab", time.Now(), "Pack", "Pack 2", src, true); err == nil {
 				t.Fatal("old import counted")
 			}
+			ext = ".mkv"
+			src[0].Strm = ""
+			if _, err := app.StreamCopies(t.Context(), "ab", time.Now(), "Pack", "Pack 2", src, false); err != nil {
+				t.Fatal("Plex link not recognized", err)
+			}
+			size = 999
+			if _, err := app.StreamCopies(t.Context(), "ab", time.Now(), "Pack", "Pack 2", src, false); err == nil {
+				t.Fatal("wrong link size accepted")
+			}
+			size = 1000
 			current = 31
 			if _, err := app.StreamCopies(t.Context(), "ab", time.Now(), "Pack", "Pack 2", src, false); err == nil {
 				t.Fatal("replacement would overwrite another video")

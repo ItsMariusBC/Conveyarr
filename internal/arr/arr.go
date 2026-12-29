@@ -41,6 +41,7 @@ type Instance struct {
 	SABID      int    `json:"sabId,omitempty"`
 	Provider   string `json:"provider,omitempty"`
 	CachedOnly *bool  `json:"cachedOnly,omitempty"` // nil inherits the general setting
+	Plex       bool   `json:"plex,omitempty"`
 	Streaming  bool   `json:"streaming,omitempty"`
 }
 

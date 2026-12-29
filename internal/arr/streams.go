@@ -22,7 +22,7 @@ type StreamFile struct {
 // The download can be long gone from the queue. History gives both the
 // application-side mount point and the exact targets, even after a rename.
 func (i Instance) StreamCopies(ctx context.Context, hash string, created time.Time, folder, dst string, src []StreamFile, confirm bool) ([]ImportFile, error) {
-	failed := fmt.Errorf("vérifie l’import de chaque fichier .strm dans %s", i.Name)
+	failed := fmt.Errorf("vérifie l’import de chaque vidéo dans %s", i.Name)
 	if confirm {
 		failed = fmt.Errorf("%s n’a pas encore confirmé toutes les vidéos", i.Name)
 	}
@@ -66,7 +66,8 @@ func (i Instance) StreamCopies(ctx context.Context, hash string, created time.Ti
 	var files []ImportFile
 	seen := map[int]bool{}
 	for _, f := range src {
-		events := byPath[f.Strm]
+		published := cmp.Or(f.Strm, f.Path)
+		events := byPath[published]
 		if len(events) == 0 {
 			return nil, failed
 		}
@@ -107,11 +108,11 @@ func (i Instance) StreamCopies(ctx context.Context, hash string, created time.Ti
 			}
 			continue
 		}
-		if !strings.EqualFold(ext, ".strm") || len(current.Quality) == 0 || string(current.Quality) == "null" {
+		if !strings.EqualFold(ext, path.Ext(published)) || f.Strm == "" && current.Size != f.Size || len(current.Quality) == 0 || string(current.Quality) == "null" {
 			return nil, failed
 		}
 		original := strings.ReplaceAll(first.Data.DroppedPath, `\`, "/")
-		prefix := strings.TrimSuffix(original, "/"+folder+"/"+f.Strm)
+		prefix := strings.TrimSuffix(original, "/"+folder+"/"+published)
 		file := ImportFile{Target: target, Path: prefix + "/" + dst + "/" + f.Path, FolderName: dst, ReleaseGroup: current.ReleaseGroup, Quality: current.Quality, Languages: current.Languages}
 		if strings.Contains(first.Data.DroppedPath, `\`) {
 			file.Path = strings.ReplaceAll(file.Path, "/", `\`)

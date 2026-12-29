@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
+	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 )
 
 func TestWebDAV(t *testing.T) {
@@ -113,4 +114,35 @@ func TestWebDAV(t *testing.T) {
 	request("GET", "/", "", "", 429)
 	edit("DELETE", "", "", 200)
 	request("GET", "/.conveyarr", "", "", 404)
+}
+
+func TestPlexSettings(t *testing.T) {
+	t.Parallel()
+	s := appServer(t)
+	s.Engine.Aria = &aria2.Client{}
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/system/status" {
+			t.Error("wrong endpoint", r.URL.Path)
+		}
+		w.Write([]byte(`{"appName":"Radarr","version":"7.1"}`))
+	}))
+	defer app.Close()
+	h := s.Handler()
+	payload, _ := json.Marshal(map[string]any{"kind": "radarr", "url": app.URL, "apiKey": "test", "name": "Films", "category": "films", "streaming": true, "plex": true})
+	req := httptest.NewRequest("POST", "/api/arrs", strings.NewReader(string(payload)))
+	w := httptest.NewRecorder()
+	s.apiSaveArr(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	for _, path := range []string{"/api/settings", "/api/state"} {
+		if !strings.Contains(visit(t, s, h, "GET", path, "").Body.String(), `"plex":true`) {
+			t.Errorf("missing Plex setting in %s", path)
+		}
+	}
+	var add engine.AddRequest
+	err := addOptions(httptest.NewRequest("POST", "/api/add?streaming=true&plex=true", nil), &add)
+	if err != nil || !add.Plex {
+		t.Fatal("lost Plex override", err)
+	}
 }

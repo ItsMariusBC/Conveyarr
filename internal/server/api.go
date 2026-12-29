@@ -300,10 +300,11 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		Category  string `json:"category"`
 		Connected bool   `json:"connected"`
 		Streaming bool   `json:"streaming"`
+		Plex      bool   `json:"plex,omitempty"`
 	}
 	apps := []app{}
 	for _, i := range set.Arrs {
-		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0 && (!i.Imports() || !set.UsenetEnabled() || i.SABID > 0), i.Streaming})
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0 && (!i.Imports() || !set.UsenetEnabled() || i.SABID > 0), i.Streaming, i.Plex})
 	}
 	type service struct {
 		engine.DebridStatus
@@ -320,7 +321,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"usenet": set.UsenetEnabled(), "streams": s.Engine.StreamCount(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
+		"webdav": set.WebDAVMount != "", "usenet": set.UsenetEnabled(), "streams": s.Engine.StreamCount(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
 		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo, "update": s.update(),
 	})
@@ -458,6 +459,7 @@ type publicArr struct {
 	Provider   string `json:"provider,omitempty"`
 	CachedOnly *bool  `json:"cachedOnly,omitempty"`
 	Streaming  bool   `json:"streaming"`
+	Plex       bool   `json:"plex,omitempty"`
 }
 
 // alertAddress returns the address typed by the user, or the saved one as long
@@ -503,7 +505,7 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	out := s.publicSettings(set)
 	for _, i := range set.Arrs {
-		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category, Streaming: i.Streaming, Provider: i.Provider, CachedOnly: i.CachedOnly})
+		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category, Streaming: i.Streaming, Plex: i.Plex, Provider: i.Provider, CachedOnly: i.CachedOnly})
 	}
 	writeJSON(w, 200, out)
 }
@@ -655,7 +657,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inst := arr.Instance{
-		Streaming: in.Streaming, ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
+		Streaming: in.Streaming, Plex: in.Streaming && in.Plex, ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
 		APIKey: strings.TrimSpace(in.APIKey), Category: strings.TrimSpace(in.Category),
 	}
 	if inst.Imports() {
@@ -949,6 +951,7 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	in, ok := decode[struct {
 		Token     string `json:"token"`
 		Streaming *bool  `json:"streaming"`
+		Plex      bool   `json:"plex"`
 		Category  string `json:"category"`
 	}](w, r)
 	if !ok {
@@ -961,7 +964,7 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "résultat expiré, relance la recherche")
 		return
 	}
-	req := engine.AddRequest{Category: in.Category, Streaming: in.Streaming}
+	req := engine.AddRequest{Category: in.Category, Streaming: in.Streaming, Plex: in.Plex}
 	var err error
 	if c.nzb != "" {
 		if !s.Engine.Config.Get().UsenetEnabled() {

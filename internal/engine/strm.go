@@ -25,14 +25,20 @@ func (s Settings) streamBase() string {
 func (it *Item) setStreaming(set Settings, override *bool) error {
 	app, _ := set.InstanceFor(it.Category)
 	if it.Source != "" || override != nil && !*override || override == nil && !app.Streaming {
+		it.Plex = false
 		return nil
 	}
 	if !app.CanStream() {
 		return errors.New("choisis une catégorie Radarr, Sonarr ou Whisparr pour le streaming")
 	}
-	u, err := url.Parse(set.streamBase())
-	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("renseigne l’adresse de Conveyarr pour Jellyfin ou Emby dans les réglages")
+	if override == nil {
+		it.Plex = app.Plex
+	}
+	if !it.Plex {
+		u, err := url.Parse(set.streamBase())
+		if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("renseigne l’adresse de Conveyarr pour Jellyfin ou Emby dans les réglages")
+		}
 	}
 	it.StreamID = RandomToken(16)
 	return nil
@@ -55,7 +61,7 @@ func (e *Engine) publishStreams() {
 	defer e.mu.Unlock()
 	var next *Item
 	for _, it := range e.items {
-		if it.StreamID != "" && it.Phase == Local && it.canStart() && !it.needsURL() && (next == nil || byPriority(it, next) < 0) {
+		if it.StreamID != "" && it.Phase == Local && it.canStart() && !time.Now().Before(it.nextTry) && !it.needsURL() && (next == nil || byPriority(it, next) < 0) {
 			next = it
 		}
 	}
@@ -71,7 +77,7 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 	set := e.Config.Get()
 	app, _ := set.InstanceFor(it.Category)
 	b := e.seedbox(it.Account)
-	if b == nil || !app.CanStream() || set.streamBase() == "" {
+	if b == nil || !app.CanStream() || !it.Plex && set.streamBase() == "" {
 		return errors.New("vérifie l’application et le compte de streaming")
 	}
 	s := &stream{Folder: it.Folder, ID: it.StreamID, Name: it.Name, Category: it.Category, AppID: app.ID, Hash: it.Hash, Magnet: it.Magnet, Account: it.Account, Provider: b.dl.ID(), RemoteID: it.RemoteID, Created: time.Now()}
@@ -92,6 +98,14 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 		if f.Size <= 0 {
 			return errors.New("taille vidéo inconnue")
 		}
+		if it.Plex {
+			i := len(s.Files)
+			s.Files = append(s.Files, streamFile{Path: f.Path, Size: f.Size})
+			if set.WebDAVMount != "" {
+				f.Link = filepath.Join(set.WebDAVMount, s.ID, s.davName(i))
+			}
+			continue
+		}
 		base := strings.TrimSuffix(f.Path, path.Ext(f.Path))
 		f.Strm = base + ".strm"
 		for n := 2; used[fold(f.Strm)]; n++ {
@@ -105,14 +119,28 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 	if len(s.Files) == 0 {
 		return errors.New("aucune vidéo sélectionnée pour le streaming")
 	}
+	dl, plan := b.dl, slices.Clone(it.Files)
+	if it.Plex {
+		if err := e.checkMount(it, s, set, plan); err != nil {
+			return err
+		}
+	}
 	if err := e.save(it); err != nil {
 		return err
 	}
-	dl, plan := b.dl, slices.Clone(it.Files)
+	sidecars := false
 	for _, f := range plan {
 		if f.Skip {
 			continue
 		}
+		if f.Link != "" {
+			if err := stageLink(tmp, f); err != nil {
+				return err
+			}
+			f.FinalID, f.Done = ownStamp(tmp, f), true
+			continue
+		}
+		sidecars = true
 		out := *f.output()
 		remote := f.url
 		e.mu.Unlock()
@@ -134,8 +162,13 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 		}
 		f.FinalID, f.Done = ownStamp(tmp, &out), true
 	}
+	if it.Plex && sidecars {
+		if err := e.checkMount(it, s, set, plan); err != nil {
+			return err
+		}
+	}
 	for _, f := range plan {
-		if !f.Skip && (f.FinalID == "" || !matches(tmp, f.output(), f.FinalID)) {
+		if !f.Skip && (f.FinalID == "" || !f.matchesOutput(tmp)) {
 			return fmt.Errorf("copie incomplète : %s", f.output().Path)
 		}
 	}
