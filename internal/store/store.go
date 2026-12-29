@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	bStreams = []byte("streams")
 	bItems   = []byte("items")
 	bFiles   = []byte("torrents")
 	bMeta    = []byte("meta")
@@ -33,7 +34,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bItems, bFiles, bMeta, bHistory, bStats, bLogs} {
+		for _, b := range [][]byte{bStreams, bItems, bFiles, bMeta, bHistory, bStats, bLogs} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -217,17 +218,24 @@ func (s *Store) UpdateHistory(seq uint64, record any) error {
 // History returns the records, newest first.
 func (s *Store) History() []json.RawMessage {
 	out := []json.RawMessage{}
+	s.EachHistory(func(_ uint64, raw []byte) {
+		out = append(out, append([]byte(nil), raw...))
+	})
+	return out
+}
+
+// EachHistory visits the records with their stable IDs, newest first.
+func (s *Store) EachHistory(visit func(uint64, []byte)) {
 	err := s.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bHistory).Cursor()
 		for k, v := c.Last(); k != nil; k, v = c.Prev() {
-			out = append(out, append([]byte(nil), v...))
+			visit(binary.BigEndian.Uint64(k), v)
 		}
 		return nil
 	})
 	if err != nil {
 		slog.Error("lecture de l’historique impossible", "err", err)
 	}
-	return out
 }
 
 // AddLogs saves lines in a row, the first one under this number, and forgets

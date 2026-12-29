@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import { api, inUse, message, names, type Settings } from '../api'
+import { useId, useState } from 'react'
+import { api, inUse, message, names, type Provider, type Settings } from '../api'
 import { useToast } from '../ui'
+import { WebDAV } from './WebDAV'
 import { Group, SectionForm, Setting, TextSetting, Toggle } from './SettingsParts'
 
-type Values = Omit<Settings, 'ignoreExt'> & { ignoreExt: string }
+type Values = Omit<Settings, 'ignoreExt' | 'allowExt'> & { ignoreExt: string; allowExt: string }
 export type Changes = Partial<Values>
 
 interface Props {
@@ -16,7 +17,7 @@ interface Props {
 
 /** The values of a section, saved together. */
 function useValues({ settings, reload, changes, setChanges }: Props) {
-  const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
+  const values: Values = { ...settings, streamURL: settings.streamURL || settings.publicURL, ignoreExt: settings.ignoreExt.join(', '), allowExt: settings.allowExt.join(', ') }
   const [original, setOriginal] = useState(values)
   const s = { ...values, ...changes }
   const changed = Object.keys(changes) as (keyof Values)[]
@@ -36,10 +37,11 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
     setBusy(true)
     setError(undefined)
     try {
-      const { ignoreExt, ...others } = changes
+      const { ignoreExt, allowExt, ...others } = changes
       const { applied } = await api<{ applied: boolean }>('PUT', '/settings', {
         ...others,
-        ...(ignoreExt !== undefined && { ignoreExt: ignoreExt.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) }),
+        ignoreExt: ignoreExt?.split(/[\s,;]+/),
+        allowExt: allowExt?.split(/[\s,;]+/),
       })
       if (applied) toast('Réglages enregistrés')
       else setError('Réglages enregistrés. Les limites restent en attente sur aria2, Conveyarr réessaie automatiquement.')
@@ -56,7 +58,7 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
     setError(undefined)
   }
 
-  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
+  const amount = (k: 'minVideoMB' | 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'blockedMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
     <Setting label={label} hint={hint}>
       {(id, hintId) => (
         <div className="input w-26 sm:w-32">
@@ -78,13 +80,14 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
       )}
     </Setting>
   )
-  const toggle = (k: 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples' | 'makeRoom', label: string, hint: string) => (
+  const toggle = (k: 'autoFetch' | 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples' | 'makeRoom', label: string, hint: string) => (
     <Toggle label={label} hint={hint} checked={s[k]} onChange={(checked) => set(k, checked)} />
   )
   return { s, set, amount, toggle, form: { onSave: save, onCancel: cancel, changed: changed.length > 0, busy, conflict, error } }
 }
 
-export function Downloads(props: Props) {
+export function Downloads(props: Props & { categories: string[] }) {
+  const list = useId()
   const { s, set, amount, toggle, form } = useValues(props)
   return (
     <SectionForm id="telechargement" hidden={props.hidden} {...form}>
@@ -97,26 +100,44 @@ export function Downloads(props: Props) {
       <Group title="Torrents">
         {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
         {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${names(inUse(props.settings))}. 0 pour ne jamais abandonner.` })}
-        {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Ils passent en liste noire, et l’application peut relancer une recherche.')}
+        {toggle('autoBlocklist', 'Signaler les échecs à l’application', 'L’application peut mettre le torrent en liste noire et relancer une recherche.')}
+        {amount('blockedMinutes', 'Refuser un import bloqué après', 10080, { unit: 'min', hint: 'Supprime les fichiers et relance la recherche dans Radarr ou Sonarr. 0 pour ne jamais refuser automatiquement.' })}
       </Group>
+      <Group title="Streaming">
+        <TextSetting label="Adresse de Conveyarr pour Jellyfin et Emby" type="url" hint="Utilise une adresse accessible depuis ton lecteur. Ce changement ne modifie pas les fichiers .strm déjà importés." value={s.streamURL} placeholder={s.publicURL} onChange={(e) => set('streamURL', e.target.value)} />
+        {!props.hidden && <WebDAV settings={props.settings} reload={props.reload} />}
+      </Group>
+      <Group title="Ajouts sur le compte">
+        {toggle('autoFetch', 'Télécharger les nouveaux torrents du compte', `Uniquement ceux que tu ajoutes directement sur ${names(inUse(props.settings))} après l’activation. Les torrents retirés ici ne reviennent pas.`)}
+        {s.autoFetch && (
+          <TextSetting label="Catégorie de destination" hint="Choisis une catégorie ou saisis un nouveau nom. Laisse vide pour le dossier principal." list={list} value={s.fetchCategory} onChange={(e) => set('fetchCategory', e.target.value)} />
+        )}
+      </Group>
+      <datalist id={list}>{props.categories.map((name) => <option key={name} value={name} />)}</datalist>
       <Group title="Fichiers">
         {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
-        <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
+        {amount('minVideoMB', 'Taille minimale par vidéo', undefined, { unit: 'Mio', hint: '0 pour tout garder. Les sous-titres ne sont pas concernés.' })}
+        <TextSetting label="Extensions autorisées" hint="Sépare-les par des virgules. Laisse vide pour tout autoriser." placeholder="mkv, mp4, srt" value={s.allowExt} onChange={(e) => set('allowExt', e.target.value)} />
+        <TextSetting label="Extensions à ne pas télécharger" hint={s.arrs.some((a) => a.kind === 'readarr') ? 'Cette liste passe avant les extensions autorisées. Avec la liste par défaut, Readarr garde aussi les fichiers txt, html et htm.' : 'Cette liste passe avant les extensions autorisées.'} value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
       </Group>
     </SectionForm>
   )
 }
 
-export function Seeding(props: Props) {
+export function Seeding(props: Props & { unmanaged: Provider[] }) {
+  const { unmanaged } = props
+  const canShare = unmanaged.length < inUse(props.settings).length
+  const hint = unmanaged.length ? `Sur ${names(unmanaged)}, le partage n’est pas réglable. Les transferts ajoutés par Conveyarr sont retirés dès l’import.`
+    : `De ${names(inUse(props.settings))}. Seuls ceux que Conveyarr a ajoutés sont concernés.`
   const { s, amount, toggle, form } = useValues(props)
   return (
     <SectionForm id="partage" hidden={props.hidden} {...form}>
       <Group title="Fin du partage">
-        {toggle('removeRemote', 'Retirer les torrents à la fin de leur partage', `De ${names(inUse(props.settings))}. Seuls ceux que Conveyarr a ajoutés sont concernés.`)}
-        {s.removeRemote && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
-        {s.removeRemote && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
+        {toggle('removeRemote', canShare ? 'Retirer les torrents à la fin de leur partage' : 'Retirer les torrents après l’import', hint)}
+        {s.removeRemote && canShare && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
+        {s.removeRemote && canShare && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
       </Group>
-      {s.removeRemote && (
+      {s.removeRemote && canShare && (
         <Group title="Cas particuliers">
           {amount('seedPrivateHours', 'Durée minimale pour les trackers privés', 1440, { unit: 'h', hint: 'Elle passe avant le ratio. La plus longue des deux durées compte.' })}
           {toggle('makeRoom', 'Faire de la place quand un compte est plein', 'Arrête le partage au meilleur ratio, sans écourter un minimum ni une fin choisie.')}

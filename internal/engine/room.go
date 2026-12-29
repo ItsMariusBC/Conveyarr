@@ -23,11 +23,11 @@ const (
 func (e *Engine) waiting(b *seedbox, set Settings) []string {
 	var out []string
 	for _, it := range e.items {
-		if it.Paused || it.busy || it.Removing != nil {
+		if it.Paused || it.busy || it.Removing != nil || !it.accepts(b) {
 			continue
 		}
 		queued := it.Phase == Remote && it.Account == b.account && it.remoteStatus == debrid.StatusQueued
-		refused := it.Phase == Pending && b.full() && b.quota.Place && (it.Want == "" || it.Want == b.dl.ID()) && len(e.choose(it, set, nil)) == 0
+		refused := it.Phase == Pending && b.full() && b.quota.Place && len(e.choose(it, set, nil)) == 0
 		if queued || refused {
 			out = append(out, it.Hash)
 		}
@@ -52,7 +52,7 @@ func (e *Engine) makeRoom(b *seedbox) {
 	helped := slices.ContainsFunc(b.roomFor, func(hash string) bool { return !slices.Contains(waiting, hash) })
 	patient, dl := time.Since(b.waitingSince) < roomPatience, b.dl
 	coming := b.roomFor != nil && !helped && time.Until(b.nextRoom) > roomPause-3*time.Minute
-	try := set.MakeRoom && set.RemoveRemote && !b.mutating && (helped || time.Now().After(b.nextRoom))
+	try := set.MakeRoom && set.RemoveRemote && b.canShare() && !b.mutating && (helped || time.Now().After(b.nextRoom))
 	e.mu.Unlock()
 	if patient || coming {
 		return
@@ -152,7 +152,7 @@ func (e *Engine) freePlace(b *seedbox, dl debrid.Client, set Settings) string {
 func (e *Engine) mostShared(b *seedbox, rows []debrid.Torrent, set Settings, stop bool) (best debrid.Torrent, ok bool) {
 	var since time.Time
 	for _, t := range rows {
-		if state(t) != sharedSharing {
+		if state(t) != sharedSharing || e.streaming(b.account, t.ID, t.Hash) {
 			continue
 		}
 		it, r := e.owner(b, t)

@@ -1,14 +1,19 @@
 import { ArrowDown01Icon, Download04Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, message, type Addition, type RefreshState, type Release, type State } from '../api'
+import { api, message, names, type Addition, type Provider, type RefreshState, type Release, type State } from '../api'
 import { CategorySelect, useDestination } from '../AddDialog'
 import { bytes, count, day, when } from '../format'
+import { Playback } from '../Playback'
 import { Segment } from '../Segment'
 import { Button, cx, Empty, Icon, Name, Note, Page, useToast } from '../ui'
 
 const kinds = [
   { id: '2000', label: 'Films', app: 'radarr' },
   { id: '5000', label: 'Séries', app: 'sonarr' },
+  { id: '3000', label: 'Musique', app: 'lidarr' },
+  { id: '7000', label: 'Livres', app: 'readarr' },
+  { id: '3030', label: 'Livres audio', app: 'readarr' },
+  { id: '6000', label: 'Adultes', app: 'whisparr' },
   { id: '', label: 'Tout', app: undefined },
 ] as const
 const actions = { busy: 'Ajout…', added: 'Accepté', duplicate: 'Déjà présent', queued: 'En file' }
@@ -21,6 +26,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   const destination = select.value
   const request = useRef<AbortController | null>(null)
   const [results, setResults] = useState<Release[]>()
+  const [cached, setCached] = useState<Record<string, Provider[]>>({})
   const [sort, setSort] = useState<keyof typeof sorts>('seeders')
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -34,13 +40,29 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     request.current?.abort()
     setBusy(false)
     setResults(undefined)
+    setCached({})
     setSent({})
     setError(undefined)
   }
   useEffect(() => {
     reset()
     return () => request.current?.abort()
-  }, [prowlarr?.id, destination?.category])
+  }, [prowlarr?.id, destination?.category, state.usenet])
+
+  useEffect(() => {
+    if (!results?.length) return
+    const controller = new AbortController()
+    const check = async () => {
+      const tokens = results.filter((r) => !r.source).map((r) => r.token)
+      for (let i = 0; i < tokens.length; i += 100) {
+        const hits = await api<Record<string, Provider[]>>('POST', '/search/cache', tokens.slice(i, i + 100), controller.signal)
+        if (controller.signal.aborted) return
+        if (Object.keys(hits).length) setCached((prev) => ({ ...prev, ...hits }))
+      }
+    }
+    check().catch(() => {}) // Cache availability is optional.
+    return () => controller.abort()
+  }, [results])
 
   if (!prowlarr) {
     return (
@@ -75,10 +97,10 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
-      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category })
+      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category, streaming: r.source ? undefined : select.streaming, plex: !r.source && select.streaming && select.plex })
       setSent((s) => ({ ...s, [r.token]: result }))
       const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
-      toast(result.status === 'added' ? 'Torrent accepté' : actions[result.status] + retry)
+      toast(result.status === 'added' ? (r.source === 'usenet' ? 'NZB accepté' : 'Torrent accepté') : actions[result.status] + retry)
       refresh()
     } catch (e) {
       setSent(({ [r.token]: _, ...rest }) => rest)
@@ -98,7 +120,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   return (
     <Page title="Recherche" flush>
       <form
-        className="grid grid-cols-2 gap-2 border-b border-base-300 p-4 md:px-5 lg:grid-cols-[1fr_8rem_15rem_auto]"
+        className="grid grid-cols-2 gap-2 border-b border-base-300 p-4 md:px-5 lg:grid-cols-[1fr_9rem_15rem_auto]"
         onSubmit={(e) => {
           e.preventDefault()
           search()
@@ -128,6 +150,12 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
         <Button type="submit" tone="strong" busy={busy} disabled={!destination} className="max-lg:col-span-2">
           {busy ? 'Recherche…' : 'Chercher'}
         </Button>
+        {select.streaming !== undefined && (!results || results.some((r) => !r.source)) && (
+          <div className="col-span-full">
+            <Playback streaming={select.streaming} onChange={select.setStreaming} plex={select.plex} setPlex={select.setPlex} webdav={state.webdav} />
+            {select.streaming && results?.some((r) => r.source === 'usenet') && <p className="mt-1 text-sm text-muted">Les fichiers Usenet restent sur le disque.</p>}
+          </div>
+        )}
       </form>
 
       <p className="sr-only" role="status">{results && (results.length ? count(results.length, 'résultat') : 'Aucun résultat')}</p>
@@ -139,7 +167,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
           </div>
         )}
         {!results && !error && destination && (
-          <Empty title={busy ? 'Recherche en cours…' : 'Cherche un film ou une série'}>
+          <Empty title={busy ? 'Recherche en cours…' : 'Cherche un titre'}>
             {busy ? 'Prowlarr interroge tes indexeurs.' : 'Les résultats de tous tes indexeurs Prowlarr s’affichent ici.'}
           </Empty>
         )}
@@ -152,7 +180,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
                 <Segment label="Trier par" value={sort} onChange={setSort} items={(Object.keys(sorts) as (keyof typeof sorts)[]).map((value) => ({ value, label: sorts[value] }))} />
               </div>
             </div>
-            <table className="table table-pin-rows table-sm md:table-fixed">
+            <table className="table table-pin-rows table-sm table-fixed">
               <thead className="max-md:hidden">
                 <tr>
                   <th className="pl-5 font-medium text-muted">Titre</th>
@@ -168,26 +196,30 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
                   const result = sent[r.token]
                   let status = result === 'busy' ? result : result?.status
                   if (result !== 'busy' && status === 'queued' && ['remote', 'local', 'done'].includes(queued.get(result.hash) ?? '')) status = 'added'
-                  const label = status ? actions[status] : 'Télécharger'
+                  const label = status ? actions[status] : !r.source && select.streaming ? 'Ajouter' : 'Télécharger'
+                  const hit = !r.source && cached[r.token] && `En cache chez ${names(cached[r.token])}`
                   return (
                     <tr key={r.token} className="hover:bg-base-200">
                       <td className="pl-4 wrap-anywhere md:pl-5">
-                        {r.infoUrl ? (
-                          <a href={r.infoUrl} target="_blank" rel="noreferrer" className="link-hover font-medium">
-                            <Name>{r.title}</Name>
-                          </a>
-                        ) : (
-                          <p className="font-medium"><Name>{r.title}</Name></p>
-                        )}
-                        <p className="text-xs text-muted tabular-nums md:hidden">
-                          {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
-                        </p>
+                        <div className="flex min-h-18 flex-col justify-center md:min-h-9">
+                          <div className="line-clamp-2 font-medium leading-5 md:line-clamp-1" title={r.title}>
+                            {r.infoUrl ? (
+                              <a href={r.infoUrl} target="_blank" rel="noreferrer" className="link-hover">
+                                <Name>{r.title}</Name>
+                              </a>
+                            ) : <Name>{r.title}</Name>}
+                          </div>
+                          <p className="truncate text-xs text-muted tabular-nums md:hidden">
+                            {[bytes(r.size), r.source === 'usenet' ? 'Usenet' : r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
+                          </p>
+                          {hit && <p className="truncate text-xs font-medium text-success" title={hit}>{hit}</p>}
+                        </div>
                       </td>
                       <td className="text-right tabular-nums max-md:hidden">{bytes(r.size)}</td>
-                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.seeders > 0 ? r.seeders : 'Aucune'}</td>
+                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.source === 'usenet' ? 'Usenet' : r.seeders > 0 ? r.seeders : 'Aucune'}</td>
                       <td className="truncate max-lg:hidden">{r.indexer}</td>
                       <td className="text-muted tabular-nums max-xl:hidden">{r.date > 0 && day(r.date)}</td>
-                      <td className="pr-4 text-right md:pr-5">
+                      <td className="pr-4 text-right max-md:w-28 md:pr-5">
                         <Button onClick={() => grab(r)} busy={status === 'busy'} disabled={!!status} aria-label={`${label} · ${r.title}`} className="btn-sm">
                           {!status && <Icon icon={Download04Icon} size={16} />}
                           <span className={status ? undefined : 'max-md:hidden'}>{label}</span>

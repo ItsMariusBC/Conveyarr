@@ -13,10 +13,15 @@ export interface TransferFile {
 }
 
 export interface Transfer {
+  streaming?: boolean
+  webProviders?: Provider[]
+  source?: 'usenet' | 'web'
   hash: string
   name: string
   category: string
   provider?: Provider
+  needsSharing?: boolean
+  fromAccount?: boolean
   tags: string[] | null
   private: boolean
   phase: Phase
@@ -41,6 +46,7 @@ export interface Transfer {
   /** Waits for its files to be chosen. */
   choosing?: boolean
   appId?: string
+  canResolve?: boolean
   arrState: string
   arrReasons: string[] | null
   contentPath: string
@@ -51,30 +57,36 @@ export interface Transfer {
   wanted: number
 }
 
-export type AppKind = 'radarr' | 'sonarr' | 'prowlarr'
+export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
+  plex?: boolean
+  streaming?: boolean
   id: string
   kind: AppKind
   name: string
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox'
+export type Provider = 'debridlink' | 'torbox' | 'alldebrid' | 'realdebrid' | 'premiumize'
 
-export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
+export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
+  realdebrid: { name: 'Real-Debrid', site: 'real-debrid.com', keys: 'https://real-debrid.com/apitoken', noZip: true },
+  premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 
-/** « Debrid-Link et TorBox » */
-export const names = (ids: Provider[]) => ids.map((id) => debrids[id].name).join(' et ')
+const list = new Intl.ListFormat('fr-FR')
+export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
   error?: string
   type: number
   premiumDays: number
+  cooldownUntil?: number
   limitsAt?: number
   limits?: Record<string, { current: number; value: number }>
 }
@@ -86,9 +98,13 @@ export interface Debrid {
   error?: string
   /** It takes no other torrent for now. */
   full: boolean
+  noSharing?: boolean
 }
 
 export interface State {
+  webdav: boolean
+  streams: number
+  usenet: boolean
   items: Transfer[]
   status: { ariaReady: boolean; diskFree: number; diskTotal: number }
   apps: (AppRef & { connected: boolean })[]
@@ -99,10 +115,15 @@ export interface State {
   /** Those the user has not seen. */
   alerts: number
   alertTo: AlertTo
+  /** The version to install, empty if there is none. */
+  update: string
 }
+
+export const release = (version: string) => `https://github.com/ItsMariusBC/Conveyarr/releases/tag/v${version}`
 
 /** The service of a transfer, if one already has it. */
 export const serviceOf = (t: Transfer, { debrids: used }: State) => {
+  if (t.source === 'usenet') return debrids.torbox.name
   const id = t.provider ?? (used.length === 1 ? used[0].id : undefined)
   return id ? debrids[id].name : 'Débrideur'
 }
@@ -150,7 +171,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export' | 'share'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -196,7 +217,7 @@ export interface Stats extends StatsTotals {
   seconds: number
   flows: { provider: Provider | ''; app: string; received: number; done: number; failed: number }[]
   bySent: Partial<Record<Provider, number>>
-  biggest: { at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
+  biggest: { source?: 'usenet' | 'web'; at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
   /** The period of the same length just before, if it was measured. */
   before?: StatsTotals
 }
@@ -204,6 +225,10 @@ export interface Stats extends StatsTotals {
 export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
+  source?: 'usenet' | 'web'
+  id?: number
+  replacement?: 'searching' | 'downloading' | 'importing' | 'replaced' | 'empty' | 'failed'
+  replacementError?: string
   name: string
   category: string
   /** Unknown for the oldest entries, as `app`. */
@@ -227,12 +252,12 @@ export interface LogLine {
   details?: [string, string][]
 }
 
-export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'problem'
+export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'subscription' | 'problem'
 
 export interface Alert {
   id: number
   at: number
-  kind: 'shared' | 'expiry' | 'full'
+  kind: 'shared' | 'expiry' | 'full' | 'subscription'
   text: string
   /** Of the torrents. */
   names?: string[]
@@ -260,9 +285,12 @@ export interface AlertMessage {
 export interface AppConfig extends AppRef {
   url: string
   apiKey?: string
+  provider?: Provider
+  cachedOnly?: boolean
 }
 
 export interface Settings {
+  usenet: boolean
   provider: Provider
   savedKeys: Provider[]
   /** Uses all the services that have a key. */
@@ -280,6 +308,7 @@ export interface Settings {
   alertShared: boolean
   alertExpiry: boolean
   alertFull: boolean
+  alertSubscription: boolean
   alertTo: AlertTo
   hasAlertURL: boolean
   /** What alertTo receives, among alertKinds. */
@@ -290,15 +319,26 @@ export interface Settings {
   alertDetails: boolean
   alertPoster: boolean
   autoBlocklist: boolean
+  blockedMinutes: number
   stallMinutes: number
   maxConcurrent: number
   connections: number
   minSplitMB: number
   limitKB: number
+  autoFetch: boolean
+  fetchCategory: string
+  minVideoMB: number
+  allowExt: string[]
   ignoreExt: string[]
   skipSamples: boolean
   publicURL: string
+  streamURL: string
+  webdavUser: string
+  webdavMount: string
   username: string
+  /** A dashboard can read the summary. */
+  hasToken: boolean
+  checkUpdates: boolean
   downloadDir: string
   arrs: AppConfig[]
 }
@@ -314,6 +354,7 @@ export interface Addition {
 export type AddResult = Addition | { status: 'rejected'; error: string }
 
 export interface Release {
+  source?: 'usenet'
   token: string
   title: string
   size: number
@@ -345,9 +386,11 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (method !== 'GET') {
     if (path === '/add') return Array.isArray(data.results) && data.results.every((r) => r?.status === 'rejected' ? typeof r.error === 'string' : isAddition(r))
     if (path === '/grab') return isAddition(data)
+    if (path === '/search/cache') return Object.values(data).every((ids) => Array.isArray(ids) && ids.every((id) => Object.hasOwn(debrids, id)))
     if (path === '/arrs') return typeof data.id === 'string'
     return data.ok === true
   }
+  if (path === '/hosts') return Object.entries(data).every(([id, hosts]) => id in debrids && (hosts === null || typeof hosts === 'object'))
   if (path === '/me') return typeof data.auth === 'boolean' && typeof data.setup === 'boolean' && typeof data.version === 'string'
   if (path === '/state') {
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
@@ -355,15 +398,18 @@ function validResponse(method: string, path: string, data: Record<string, unknow
       && (data.categories === null || Array.isArray(data.categories))
       && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
   }
+  if (path === '/seedbox/cleanup') return typeof data.id === 'string' && Array.isArray(data.rows) && data.rows.every((r) => typeof r?.eligible === 'boolean' && typeof r.name === 'string' && typeof r.reason === 'string' && String(r.provider) in debrids)
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent
-  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
+  if (path === '/speedtest') return !!data.tests && typeof data.tests === 'object'
+  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.allowExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
   if (path.startsWith('/alerts/preview?')) return typeof data.title === 'string' && Array.isArray(data.names) && Array.isArray(data.details)
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
   if (path === '/stats/speed') return data.every((s) => Number.isFinite(s?.at) && Number.isFinite(s.speed))
   if (path === '/alerts') return data.every((a) => Number.isFinite(a?.id) && typeof a.text === 'string')
+  if (path === '/streams') return data.every((s) => typeof s?.id === 'string' && typeof s.name === 'string' && String(s.provider) in debrids)
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.id) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')

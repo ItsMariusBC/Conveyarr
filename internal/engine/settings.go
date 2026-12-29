@@ -24,7 +24,9 @@ type Settings struct {
 	// OtherDebrids keeps the access to the other services.
 	OtherDebrids map[string]DebridAccess `json:"otherDebrids,omitempty"`
 	// Together uses every service that has a key.
-	Together bool `json:"together,omitempty"`
+	Together bool   `json:"together,omitempty"`
+	Usenet   bool   `json:"usenet,omitempty"`
+	SABKey   string `json:"sabKey,omitempty"`
 	// CachedOnly refuses torrents that the seedbox does not already have.
 	CachedOnly bool `json:"cachedOnly"`
 	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
@@ -42,20 +44,28 @@ type Settings struct {
 	MakeRoom bool `json:"makeRoom,omitempty"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
-	AutoBlocklist bool `json:"autoBlocklist"`
-	StallMinutes  int  `json:"stallMinutes"`
+	AutoBlocklist  bool `json:"autoBlocklist"`
+	BlockedMinutes int  `json:"blockedMinutes,omitempty"`
+	StallMinutes   int  `json:"stallMinutes"`
 
 	MaxConcurrent int `json:"maxConcurrent"`
 	Connections   int `json:"connections"`
 	MinSplitMB    int `json:"minSplitMB"`
 	LimitKB       int `json:"limitKB"`
 
+	// FetchSince is zero while new account downloads stay on the service.
+	FetchSince    time.Time `json:"fetchSince,omitzero"`
+	FetchCategory string    `json:"fetchCategory,omitempty"`
+
+	MinVideoMB  int      `json:"minVideoMB"`
+	AllowExt    []string `json:"allowExt"`
 	IgnoreExt   []string `json:"ignoreExt"`
 	SkipSamples bool     `json:"skipSamples"`
 
-	AlertShared bool `json:"alertShared"`
-	AlertExpiry bool `json:"alertExpiry"`
-	AlertFull   bool `json:"alertFull"`
+	AlertShared       bool `json:"alertShared"`
+	AlertExpiry       bool `json:"alertExpiry"`
+	AlertFull         bool `json:"alertFull"`
+	AlertSubscription bool `json:"alertSubscription"`
 	// AlertTo is the kind of service that also receives them, if any. AlertURL
 	// is a secret: it lets anyone write there.
 	AlertTo  string `json:"alertTo,omitempty"`
@@ -67,8 +77,12 @@ type Settings struct {
 	AlertDetails bool `json:"alertDetails"`
 	AlertPoster  bool `json:"alertPoster"`
 
-	Arrs      []arr.Instance `json:"arrs"`
-	PublicURL string         `json:"publicURL"`
+	Arrs        []arr.Instance `json:"arrs"`
+	WebDAVUser  string         `json:"webdavUser,omitempty"`
+	WebDAVHash  string         `json:"webdavHash,omitempty"`
+	WebDAVMount string         `json:"webdavMount,omitempty"`
+	StreamURL   string         `json:"streamURL,omitempty"`
+	PublicURL   string         `json:"publicURL"`
 
 	Username        string           `json:"username"`
 	PasswordHash    string           `json:"passwordHash"`
@@ -78,6 +92,10 @@ type Settings struct {
 	// that the user's own password never leaves Conveyarr.
 	ClientUser string `json:"clientUser"`
 	ClientPass string `json:"clientPass"`
+	// TokenHash recognizes the token of the dashboards, if there is one.
+	TokenHash string `json:"tokenHash,omitempty"`
+	// CheckUpdates asks GitHub for the last version, once a day.
+	CheckUpdates bool `json:"checkUpdates"`
 }
 
 // DebridAccess is what Conveyarr remembers of a seedbox service.
@@ -109,13 +127,18 @@ func defaults() Settings {
 		MinSplitMB:    4,
 		IgnoreExt:     []string{"exe", "lnk", "url", "bat", "cmd", "scr", "msi", "ps1", "vbs", "txt", "html", "htm"},
 		SkipSamples:   true,
-		AlertShared:   true,
-		AlertExpiry:   true,
-		AlertFull:     true,
-		AlertNames:    true,
-		AlertDetails:  true,
-		AlertPoster:   true,
-		ClientUser:    "conveyarr",
+
+		AlertShared:       true,
+		AlertExpiry:       true,
+		AlertFull:         true,
+		AlertSubscription: true,
+		AlertNames:        true,
+		AlertDetails:      true,
+		AlertPoster:       true,
+
+		ClientUser: "conveyarr",
+
+		CheckUpdates: true,
 	}
 }
 
@@ -127,6 +150,16 @@ func RandomToken(n int) string {
 }
 
 func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
+
+func extensions(values []string) []string {
+	var ext []string
+	for _, e := range values {
+		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {
+			ext = append(ext, e)
+		}
+	}
+	return ext
+}
 
 func (s *Settings) normalize() {
 	if s.Provider == "" {
@@ -140,22 +173,19 @@ func (s *Settings) normalize() {
 	s.Connections = clamp(s.Connections, 1, 16) // 16 is aria2's own limit
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
 	s.LimitKB = max(0, s.LimitKB)
+	s.BlockedMinutes = clamp(s.BlockedMinutes, 0, 7*24*60)
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
 	s.SeedHours = clamp(s.SeedHours, 0, 60*24)
 	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
 	s.SeedRatio = round(max(0, min(s.SeedRatio, 1000)))
-	var ext []string
-	for _, e := range s.IgnoreExt {
-		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {
-			ext = append(ext, e)
-		}
-	}
-	s.IgnoreExt = ext
+	s.MinVideoMB = max(0, s.MinVideoMB)
+	s.IgnoreExt = extensions(s.IgnoreExt)
+	s.AllowExt = extensions(s.AllowExt)
 	send := []string{}
 	for _, k := range kinds {
 		chosen := slices.Contains(s.AlertSend, k.id)
 		if s.AlertSend == nil && s.AlertTo != "" {
-			chosen = s.wants(k.id) // nothing new for those who already had a service
+			chosen = k.id != AlertSubscription && s.wants(k.id) // keep the previous selection
 		} else if s.AlertSend == nil {
 			chosen = k.usual
 		}
@@ -168,6 +198,9 @@ func (s *Settings) normalize() {
 	maps.DeleteFunc(s.RevokedSessions, func(_ string, exp int64) bool { return exp <= now })
 	if s.SessionSecret == "" {
 		s.SessionSecret = RandomToken(32)
+	}
+	if s.SABKey == "" {
+		s.SABKey = RandomToken(16)
 	}
 	if s.ClientPass == "" {
 		s.ClientPass = RandomToken(16)
@@ -214,7 +247,8 @@ func (c *Config) Get() Settings {
 	s.RevokedSessions = maps.Clone(s.RevokedSessions)
 	s.OtherDebrids = maps.Clone(s.OtherDebrids)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
-	s.IgnoreExt = append([]string(nil), s.IgnoreExt...)
+	s.IgnoreExt = slices.Clone(s.IgnoreExt)
+	s.AllowExt = slices.Clone(s.AllowExt)
 	s.AlertSend = slices.Clone(s.AlertSend)
 	return s
 }

@@ -30,6 +30,7 @@ type Client interface {
 	// Limits returns the usage counters by name, if the service has any. It
 	// fails when the key does not give access to the seedbox.
 	Limits(ctx context.Context) (map[string]Limit, error)
+	// A refused addition with a nonempty ID still needs to be removed.
 	Add(ctx context.Context, r Request) (Torrent, error)
 	// List returns full details of the given torrents, by the ID asked for.
 	List(ctx context.Context, ids []string) (map[string]Torrent, error)
@@ -44,7 +45,7 @@ type Client interface {
 
 	// Torrents returns every torrent of the account. Its files may be missing.
 	Torrents(ctx context.Context) ([]Torrent, error)
-	// Actions lists what the service offers among the methods below.
+	// Actions lists the controls available for this service.
 	Actions() []string
 	// Do runs Reannounce, Resume, Start or Stop.
 	Do(ctx context.Context, id, action string) error
@@ -58,6 +59,12 @@ type Client interface {
 	Stats(ctx context.Context) (Stats, error)
 }
 
+// CacheChecker is a service that tells which torrents it already has without
+// adding them. The answer has an entry per hash it is sure about.
+type CacheChecker interface {
+	Cached(ctx context.Context, hashes []string) (map[string]bool, error)
+}
+
 // The values of Actions. Every service can remove a torrent and give links.
 const (
 	Reannounce   = "reannounce" // asks the trackers for peers
@@ -67,6 +74,7 @@ const (
 	ActionEdit   = "edit"
 	ActionChoose = "choose"
 	ActionExport = "export"
+	ActionShare  = "share" // can seed after completion
 )
 
 // ErrUnsupported is the answer to an action that is not in Actions.
@@ -235,11 +243,12 @@ func stripURL(err error) error {
 
 // Account is the owner of the key.
 type Account struct {
-	ID          string `json:"-"` // for the services that have one
-	Username    string `json:"username"`
-	Registered  string `json:"registerDate"`
-	AccountType int    `json:"accountType"`
-	PremiumLeft int64  `json:"premiumLeft"`
+	ID            string `json:"-"` // for the services that have one
+	Username      string `json:"username"`
+	Registered    string `json:"registerDate"`
+	AccountType   int    `json:"accountType"`
+	PremiumLeft   int64  `json:"premiumLeft"`
+	CooldownUntil int64  `json:"-"` // Unix time, while new downloads are on hold
 }
 
 // Identity recognizes the account behind another key.
@@ -256,14 +265,18 @@ type Limit struct {
 	Value   float64 `json:"value"`
 }
 
-// Request describes a torrent to add. It has a Magnet or a File.
+// Request describes a download to add. It has a Magnet, a File or a link.
 type Request struct {
-	Hash   string
-	Name   string
-	Magnet string
-	File   []byte
+	Hash     string
+	Name     string
+	Magnet   string
+	Link     string
+	Password string
+	File     []byte
 	// CachedOnly refuses the torrent if the service does not have it yet.
 	CachedOnly bool
+	// Present is the inventory taken just before adding, if known.
+	Present map[string]string
 	// Seed asks to share it, whatever the account's settings say.
 	Seed bool
 	// NoSeed asks not to.
@@ -317,7 +330,13 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
-	// Only TorBox tells the rest.
+	RetryAt    time.Time `json:"-"` // the hoster needs a fresh link
+	Reselected bool      `json:"-"` // already retried after an archive
+
+	// Add found a transfer that may not have appeared in the previous list.
+	Existing bool `json:"-"`
+
+	// Not all services tell the rest.
 	Failed         bool     `json:"-"`
 	Cached         bool     `json:"-"` // from other users, so there is nothing to share
 	Uploaded       int64    `json:"-"`

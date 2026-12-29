@@ -15,6 +15,8 @@ import (
 
 // seedbox is an account in use, with what the engine knows of it.
 type seedbox struct {
+	hosts    hostCache
+	source   string // services can reuse IDs across inventories
 	dl       debrid.Client
 	account  string // on every item and removal that belongs to it
 	rejected map[string]rejection
@@ -32,10 +34,13 @@ type seedbox struct {
 	roomFor      []string  // the transfers that waited for it
 	nextExpiry   time.Time
 	nextQuota    time.Time
+	nextPlan     time.Time
 
 	mutating bool // only one change at a time, readers never wait on HTTP
 	polling  bool
 }
+
+func (b *seedbox) canShare() bool { return slices.Contains(b.dl.Actions(), debrid.ActionShare) }
 
 func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 
@@ -89,13 +94,24 @@ func (e *Engine) Service(id string) debrid.Client {
 // Services returns every service the user can choose, without key.
 func (e *Engine) Services() []debrid.Client { return e.services }
 
+func (e *Engine) boxesFor(source string) []*seedbox {
+	var boxes []*seedbox
+	for _, b := range e.boxes {
+		if b.source == source {
+			boxes = append(boxes, b)
+		}
+	}
+	return boxes
+}
+
 // DebridClients returns those in use, the main one first. Even a paginated
 // request uses just one key.
 func (e *Engine) DebridClients() []debrid.Client {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]debrid.Client, len(e.boxes))
-	for i, b := range e.boxes {
+	boxes := e.boxesFor("")
+	out := make([]debrid.Client, len(boxes))
+	for i, b := range boxes {
 		out[i] = b.dl
 	}
 	return out
@@ -113,14 +129,25 @@ func (e *Engine) openAccounts() error {
 			continue
 		}
 		access := set.Debrid(id)
-		b := e.seedbox(dl.Endpoint() + "/" + access.Scope)
-		if b == nil {
-			b = &seedbox{dl: dl.ForAccount(access.Key), account: dl.Endpoint() + "/" + access.Scope, rejected: map[string]rejection{}}
-			errs = errors.Join(errs, e.restoreLimits(b))
-		} else {
-			b.dl = b.dl.WithKey(access.Key)
+		open := func(dl debrid.Client, source, account string) {
+			b := e.seedbox(account)
+			if b == nil {
+				b = &seedbox{dl: dl.ForAccount(access.Key), source: source, account: account, rejected: map[string]rejection{}}
+				errs = errors.Join(errs, e.restoreLimits(b))
+			} else {
+				b.dl = b.dl.WithKey(access.Key)
+			}
+			boxes = append(boxes, b)
 		}
-		boxes = append(boxes, b)
+		account := dl.Endpoint() + "/" + access.Scope
+		open(dl, "", account)
+		if web, ok := dl.(debrid.WebProvider); ok {
+			open(web.Web(), Web, account+"/web")
+		}
+		// Keep following accepted NZBs even after the user disables new ones.
+		if u, ok := dl.(interface{ Usenet() debrid.Client }); ok {
+			open(u.Usenet(), Usenet, account+"/usenet")
+		}
 	}
 	e.boxes = boxes
 	return errs
@@ -134,7 +161,7 @@ func (e *Engine) SetDebrid(ctx context.Context, provider, key, identity string, 
 	saved := old.Debrid(provider)
 	previous := saved.Account
 	e.mu.Lock()
-	known := len(e.items)+len(e.removals) > 0
+	known := len(e.items)+len(e.removals)+len(e.streams) > 0
 	for _, b := range e.boxes {
 		known = known || len(b.rejected) > 0
 	}
@@ -166,19 +193,51 @@ func (e *Engine) SetDebrid(ctx context.Context, provider, key, identity string, 
 	if err := e.openAccounts(); err != nil {
 		slog.Error("lecture des délais de la seedbox impossible", "err", err)
 	}
+	e.restoreHashes()
 	e.moveFrom(before)
 	e.mu.Unlock()
 	e.RetryAll()
 	return nil
 }
 
+// Premiumize lists transfers by ID only. Restore known hashes from this
+// account's own records before polling or checking a removal.
+func (e *Engine) restoreHashes() {
+	for _, b := range e.boxes {
+		c, ok := b.dl.(interface{ RememberHash(id, hash string) })
+		if !ok {
+			continue
+		}
+		// Local keys for transfers without a hash cannot identify a torrent.
+		remember := func(account, id, hash string) {
+			if account == b.account && id != "" && hash != "" && hash != accountKey(account, id) {
+				c.RememberHash(id, hash)
+			}
+		}
+		for _, it := range e.items {
+			remember(it.Account, it.RemoteID, it.Hash)
+		}
+		for _, s := range e.streams {
+			remember(s.Account, s.RemoteID, s.Hash)
+		}
+		for _, r := range e.removals {
+			remember(r.Account, r.ID, r.Hash)
+		}
+	}
+}
+
 // moveFrom frees the transfers of the accounts no longer in use.
 func (e *Engine) moveFrom(before []*seedbox) {
 	var names []string
 	for _, b := range e.boxes {
-		names = append(names, b.dl.Name())
-		if len(e.boxes) > 1 && !slices.Contains(before, b) {
+		if b.source == "" {
+			names = append(names, b.dl.Name())
+		}
+		if len(e.boxesFor(b.source)) > 1 && !slices.Contains(before, b) {
 			for _, o := range e.boxes { // it may accept what the others refused
+				if o.source != b.source {
+					continue
+				}
 				clear(o.rejected)
 				e.saveRejected(o)
 			}
@@ -188,7 +247,7 @@ func (e *Engine) moveFrom(before []*seedbox) {
 		if it.sending != nil && !slices.Contains(e.boxes, it.sending) {
 			it.sending, it.busy = nil, false // its answer will be ignored
 		}
-		if it.Removing == nil && it.sending == nil && e.seedbox(it.Account) == nil {
+		if it.Removing == nil && it.sending == nil && it.Account != "" && e.seedbox(it.Account) == nil {
 			it.resetAccount()
 			e.save(it)
 		}
@@ -201,7 +260,11 @@ func (e *Engine) moveFrom(before []*seedbox) {
 }
 
 func (it *Item) resetAccount() {
-	it.Account, it.RemoteID, it.Owned, it.Submitting = "", "", false, false
+	// A private tracker may still see the previous account after a switch.
+	if !it.Private {
+		it.Account = ""
+	}
+	it.RemoteID, it.RemoteHash, it.Owned, it.Submitting = "", "", false, false
 	if it.Phase == Done || it.Removing != nil || it.Phase == Local && it.busy {
 		return
 	}
@@ -209,6 +272,7 @@ func (it *Item) resetAccount() {
 		it.Phase = Pending
 	}
 	it.busy, it.Cached, it.maint = false, false, false
+	it.Waiting, it.Reselected, it.nextTry = false, false, time.Time{}
 	it.RemotePercent, it.remoteSpeed, it.peers, it.remoteStatus = 0, 0, 0, 0
 	it.Idle, it.observedAt = 0, time.Time{}
 	it.RemoteDoneAt, it.advancedAt, it.noURLSince = time.Time{}, time.Time{}, time.Time{}
@@ -249,14 +313,15 @@ func (e *Engine) saveRejected(b *seedbox) error {
 	return err
 }
 
-// choose returns the accounts that can take a torrent now, the best first: the
-// one that already has it, then the one with the fewest downloads.
-func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
-	if b := e.seedbox(it.Account); b != nil && it.Submitting {
-		return []*seedbox{b} // the previous request may have succeeded
-	}
+// choose keeps existing transfers on their account. For new ones the app's
+// preference comes first, then the cache and finally the current load.
+func (e *Engine) choose(it *Item, set Settings, cached []string) []*seedbox {
 	order := map[*seedbox]int{}
 	for _, b := range e.boxes {
+		if it.Submitting && it.Account == b.account {
+			order[b] = -2 // check the interrupted request before any other service
+			continue
+		}
 		if it.RemoteID != "" && it.Account == b.account || slices.ContainsFunc(e.removals, func(r removal) bool { return r.Account == b.account && r.Hash == it.Hash }) {
 			order[b] = -1
 			continue
@@ -267,19 +332,35 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 			}
 		}
 	}
-	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
+	app, _ := set.InstanceFor(it.Category)
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
-		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
+		return !it.accepts(b) || order[b] != -2 && b.full() && (it.Source == Web || !set.cachedOnly(it.Category))
 	})
-	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
+	rank := func(b *seedbox) int {
+		switch {
+		case order[b] < 0:
+			return 0
+		case b.dl.ID() == app.Provider:
+			return 1
+		case slices.Contains(cached, b.dl.ID()):
+			return 2
+		}
+		return 3
+	}
+	slices.SortStableFunc(out, func(a, b *seedbox) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(order[a], order[b]))
+	})
+	if it.Private && len(out) > 1 {
+		return out[:1]
+	}
 	return out
 }
 
 // nextFree returns the quota that ends first, but for that of an account.
-func (e *Engine) nextFree(but *seedbox) rejection {
+func (e *Engine) nextFree(it *Item, but *seedbox) rejection {
 	var first rejection
 	for _, b := range e.boxes {
-		if b != but && b.full() && (first.Until.IsZero() || b.quota.Until.Before(first.Until)) {
+		if b != but && it.accepts(b) && b.full() && (first.Until.IsZero() || b.quota.Until.Before(first.Until)) {
 			first = b.quota
 		}
 	}
@@ -293,14 +374,19 @@ func (e *Engine) limited(b *seedbox, err error) time.Duration {
 	if place {
 		wait = 2 * time.Minute
 	}
-	if until := time.Now().Add(wait); until.After(b.quota.Until) {
+	until := time.Now().Add(wait)
+	var de *debrid.Error
+	if errors.As(err, &de) && de.RetryAt.After(time.Now()) {
+		until = de.RetryAt
+	}
+	if until.After(b.quota.Until) {
 		b.quota = rejection{Message: err.Error(), Until: until, Place: place}
 		e.saveQuota(b)
 	}
 	if !place {
 		e.tellOnce("limit:"+b.account, 20*time.Hour, AlertFull, b.dl.Name()+" n’accepte plus de torrent pour l’instant, "+err.Error())
 	}
-	return wait
+	return time.Until(until)
 }
 
 func (e *Engine) saveQuota(b *seedbox) {
@@ -314,7 +400,7 @@ func (e *Engine) saveQuota(b *seedbox) {
 func anotherMayAccept(err error) bool {
 	switch debrid.Code(err) {
 	case "maxTorrent", "maxData", "maxTransfer", "notAddTorrent", "torrentTooBig",
-		"badToken", "access_denied", "unverifiedEmail", "floodDetected":
+		"badToken", "access_denied", "unverifiedEmail", "floodDetected", "hostNotValid", "hostDown", "hostQuota":
 		return true
 	}
 	return false
@@ -322,9 +408,10 @@ func anotherMayAccept(err error) bool {
 
 // DebridStatus is the state of an account in use.
 type DebridStatus struct {
-	ID    string `json:"id"`
-	Error string `json:"error,omitempty"`
-	Full  bool   `json:"full"` // takes no other torrent for now
+	ID        string `json:"id"`
+	Error     string `json:"error,omitempty"`
+	Full      bool   `json:"full"` // takes no other torrent for now
+	NoSharing bool   `json:"noSharing,omitempty"`
 }
 
 // Providers returns the services in use, the main one first.

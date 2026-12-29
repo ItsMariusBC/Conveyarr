@@ -64,11 +64,13 @@ type Server struct {
 	tuningMu      sync.Mutex
 	tuningPending bool
 	lastReady     time.Time
+	release       lastRelease
+	github        http.RoundTripper // nil but in tests
 }
 
 type loginClient struct {
-	ip   netip.Addr
-	qbit bool
+	ip                       netip.Addr
+	qbit, sab, token, webdav bool
 }
 
 type loginFails struct {
@@ -77,9 +79,10 @@ type loginFails struct {
 }
 
 type cachedRelease struct {
-	download, magnet string
-	source           arr.Instance
-	at               time.Time
+	download, magnet, hash string
+	nzb                    string
+	source                 arr.Instance
+	at                     time.Time
 }
 
 // Handler returns the routes.
@@ -89,7 +92,10 @@ func (s *Server) Handler() http.Handler {
 	s.releases = map[string]cachedRelease{}
 	s.accounts = map[string]*accountCheck{}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stream/", s.Engine.ServeStream)
 	s.qbitRoutes(mux)
+	mux.HandleFunc("GET /api", s.sab)
+	mux.HandleFunc("POST /api", s.sab)
 	s.apiRoutes(mux)
 	web, _ := fs.Sub(webFS, "dist")
 	files := http.FileServerFS(web)
@@ -120,12 +126,17 @@ func (s *Server) Handler() http.Handler {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
+		// ServeMux would redirect unclean paths before the registry sees them.
+		if r.URL.Path == "/webdav" || strings.HasPrefix(r.URL.Path, "/webdav/") {
+			s.webdav(w, r)
+			return
+		}
 		switch r.URL.Path {
 		case "/api/login", "/api/setup", "/api/v2/auth/login":
 			http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
 		}
 		limit := int64(maxRequest)
-		if r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
+		if r.URL.Path == "/api" || r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
 			limit = maxUpload
 		}
 		if r.ContentLength > limit {
@@ -283,14 +294,18 @@ func (s *Server) reserve(client loginClient) *loginFails {
 	return f
 }
 
-func (s *Server) login(r *http.Request, set engine.Settings, user, pass string, qbit bool) (ok, limited bool) {
+func (s *Server) visitor(r *http.Request) netip.Addr {
 	ip := s.clientIP(r)
 	if ip.Is6() {
 		// A subscriber owns a whole /64: one address isn't one visitor.
 		network, _ := ip.Prefix(64)
 		ip = network.Addr()
 	}
-	f := s.reserve(loginClient{ip, qbit})
+	return ip
+}
+
+func (s *Server) login(r *http.Request, set engine.Settings, user, pass string, qbit bool) (ok, limited bool) {
+	f := s.reserve(loginClient{ip: s.visitor(r), qbit: qbit})
 	if f == nil {
 		return false, true
 	}
@@ -415,8 +430,7 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 			continue
 		}
 		req := base
-		var err error
-		if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
+		if err := s.readLink(r, &req, link); err == nil {
 			note(add(req))
 		} else {
 			note("", err)
@@ -429,13 +443,22 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 				note("", err)
 				continue
 			}
-			data, err := io.ReadAll(io.LimitReader(f, maxTorrent+1))
+			req := base
+			var data []byte
+			if !base.Automatic && strings.HasSuffix(strings.ToLower(fh.Filename), ".nzb") {
+				req.NZB = fh.Filename
+				data, err = readNZB(f)
+				if r.FormValue("mode") == "share" {
+					err = errors.New("un NZB ne peut pas être partagé")
+				}
+			} else {
+				data, err = io.ReadAll(io.LimitReader(f, maxTorrent+1))
+			}
 			f.Close()
 			if err == nil && len(data) > maxTorrent {
 				err = &engine.RejectError{Msg: "fichier .torrent trop gros"}
 			}
 			if err == nil {
-				req := base
 				req.File = data
 				note(add(req))
 			} else {
@@ -451,6 +474,7 @@ type accountInfo struct {
 	Error    string                  `json:"error,omitempty"`
 	Type     int                     `json:"type"`
 	Premium  int64                   `json:"premiumDays"`
+	Cooldown int64                   `json:"cooldownUntil,omitempty"`
 	Limits   map[string]debrid.Limit `json:"limits,omitempty"`
 	Username string                  `json:"username,omitempty"`
 	LimitsAt int64                   `json:"limitsAt,omitempty"`
@@ -477,7 +501,7 @@ func readAccount(ctx context.Context, dl debrid.Client) (accountInfo, error) {
 	if err != nil {
 		return accountInfo{Error: err.Error()}, err
 	}
-	info := accountInfo{identity: a.Identity(), OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+	info := accountInfo{identity: a.Identity(), OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username, Cooldown: a.CooldownUntil}
 	if info.Limits, err = dl.Limits(ctx); err != nil {
 		// The key may allow account access but not the seedbox.
 		if keyRejected(err) {

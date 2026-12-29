@@ -28,7 +28,7 @@ const (
 	FailRejected   = "rejected"   // the seedbox refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
 	FailNoFiles    = "nofiles"    // only junk inside
-	FailExcluded   = "excluded"   // the user's settings drop every video
+	FailExcluded   = "excluded"   // the user's settings drop every media file
 	FailGone       = "gone"       // deleted from the seedbox
 	FailLocal      = "local"      // download or disk problem on this side
 )
@@ -40,12 +40,15 @@ func badRelease(kind string) bool {
 
 // File is one file of a torrent.
 type File struct {
-	ID      string  `json:"id"`
-	Path    string  `json:"path"`
-	Size    int64   `json:"size"`
-	Percent float64 `json:"percent"` // on the seedbox
-	Skip    bool    `json:"skip"`
-	Done    bool    `json:"done"`
+	Link     string  `json:"link,omitempty"` // absolute target on the read-only mount
+	Strm     string  `json:"strm,omitempty"`
+	StrmSize int64   `json:"strmSize,omitempty"`
+	ID       string  `json:"id"`
+	Path     string  `json:"path"`
+	Size     int64   `json:"size"`
+	Percent  float64 `json:"percent"` // on the seedbox
+	Skip     bool    `json:"skip"`
+	Done     bool    `json:"done"`
 	// Completed is the number of bytes on this side. aria2 knows better, this
 	// only fills the gap after a restart.
 	Completed int64 `json:"completed,omitempty"`
@@ -58,6 +61,7 @@ type File struct {
 
 	received    string // stamp pending a fresh size from the seedbox
 	sizeRetried bool
+	badLength   bool // the control file has a wrong length and no progress
 	ariaState   string
 	pauseTries  int
 	url         string
@@ -71,13 +75,23 @@ type File struct {
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent >= 100) }
 
-// Item is a torrent handled by Conveyarr.
+// Item is a transfer handled by Conveyarr.
 type Item struct {
+	KeepID        string    `json:"keepId,omitempty"`
+	KeepRequested time.Time `json:"keepRequested,omitzero"`
+	Plex          bool      `json:"plex,omitempty"`
+	StreamID      string    `json:"streamId,omitempty"`
+
+	Link       string `json:"link,omitempty"`
+	Password   string `json:"password,omitempty"`
+	Source     string `json:"source,omitempty"`     // empty for torrents, including older databases
+	RemoteHash string `json:"remoteHash,omitempty"` // TorBox identifies NZBs independently
+
 	Hash     string    `json:"hash"`
 	HashV2   string    `json:"hashV2,omitempty"`
 	Name     string    `json:"name"`
 	Category string    `json:"category"`
-	Manual   bool      `json:"manual,omitempty"` // added outside the qBittorrent API
+	Manual   bool      `json:"manual,omitempty"` // added outside the download client APIs
 	Tags     []string  `json:"tags,omitempty"`
 	Magnet   string    `json:"magnet,omitempty"`
 	Private  bool      `json:"private,omitempty"`
@@ -92,19 +106,22 @@ type Item struct {
 	Account       string        `json:"account,omitempty"`
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
-	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"`     // the seedbox already had it
-	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
+	FromAccount   bool          `json:"fromAccount,omitempty"` // follow this ID without submitting a magnet
+	Owned         bool          `json:"owned,omitempty"`       // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"`      // the seedbox already had it
+	Incomplete    bool          `json:"incomplete,omitempty"`  // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`
 	SeedMinutes   int           `json:"seedMinutes,omitempty"`
 	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
 	Plan          Plan          `json:"plan,omitzero"`
-	Want          string        `json:"want,omitempty"`     // the only service to use
-	Choosing      bool          `json:"choosing,omitempty"` // until the user has chosen the files
-	Waiting       bool          `json:"waiting,omitempty"`  // the seedbox waits for that choice too
-	Wanted        []string      `json:"wanted,omitempty"`   // the paths chosen, if any
+	Want          string        `json:"want,omitempty"`       // the only service to use
+	Tried         []string      `json:"tried,omitempty"`      // services already left during this attempt
+	Choosing      bool          `json:"choosing,omitempty"`   // until the user has chosen the files
+	Waiting       bool          `json:"waiting,omitempty"`    // the seedbox waits for that choice too
+	Reselected    bool          `json:"reselected,omitempty"` // already retried after an archive
+	Wanted        []string      `json:"wanted,omitempty"`     // the paths chosen, if any
 	RemoteDoneAt  time.Time     `json:"remoteDoneAt,omitzero"`
 	LocalStartAt  time.Time     `json:"localStartAt,omitzero"`
 	DoneAt        time.Time     `json:"doneAt,omitzero"`
@@ -122,10 +139,11 @@ type Item struct {
 	Stopping []string `json:"stopping,omitempty"` // wait for aria2 before reusing paths
 	Removing *bool    `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
-	Error     string `json:"error,omitempty"`
-	ErrorKind string `json:"errorKind,omitempty"`
-	Reported  bool   `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
-	Imported  bool   `json:"imported,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	ErrorKind string    `json:"errorKind,omitempty"`
+	BlockedAt time.Time `json:"blockedAt,omitzero"`
+	Reported  bool      `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
+	Imported  bool      `json:"imported,omitempty"`
 
 	diskMu       sync.Mutex // publication and removal of this item
 	lost         bool       // no file left at startup, ask the application why
@@ -146,6 +164,7 @@ type Item struct {
 	addErr       error
 	busy         bool     // a goroutine is submitting or finalizing it
 	sending      *seedbox // the account of the submission in progress
+	canResolve   bool
 	arrState     string
 	arrReasons   []string
 	arrCheckedAt time.Time
@@ -211,7 +230,7 @@ func (it *Item) stuck() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.GID == "" && !f.empty {
+		if !it.streamVideo(f) && f.ready() && f.url == "" && f.GID == "" && !f.empty {
 			return true
 		}
 	}
@@ -220,11 +239,17 @@ func (it *Item) needsURL() bool {
 
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
+	WebProviders  []string   `json:"webProviders,omitempty"`
+	Keeping       bool       `json:"-"`
+	Streaming     bool       `json:"streaming,omitempty"`
+	Source        string     `json:"source,omitempty"`
 	Hash          string     `json:"hash"`
 	HashV2        string     `json:"-"`
 	Name          string     `json:"name"`
 	Category      string     `json:"category"`
 	Provider      string     `json:"provider,omitempty"` // the seedbox service that has it
+	NeedsSharing  bool       `json:"needsSharing,omitempty"`
+	FromAccount   bool       `json:"fromAccount,omitempty"`
 	Tags          []string   `json:"tags"`
 	Private       bool       `json:"private"`
 	Phase         Phase      `json:"phase"`
@@ -249,6 +274,7 @@ type View struct {
 	Imported      bool       `json:"imported"`
 	Choosing      bool       `json:"choosing,omitempty"` // waits for ChooseFiles
 	AppID         string     `json:"appId,omitempty"`
+	CanResolve    bool       `json:"canResolve,omitempty"`
 	ArrState      string     `json:"arrState"`
 	ArrReasons    []string   `json:"arrReasons"`
 	SavePath      string     `json:"savePath"`
@@ -291,18 +317,31 @@ func (e *Engine) view(it *Item) View {
 func (e *Engine) itemView(it *Item, details bool) View {
 	total, have := it.size()
 	v := View{
-		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
+		Keeping:   it.KeepID != "",
+		Streaming: it.StreamID != "",
+		Source:    it.Source, Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
+		NeedsSharing: it.Plan.needsSharing(), FromAccount: it.FromAccount,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
-		AppID: it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
+		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
+		AppID:      it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
 		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files), Choosing: it.Choosing,
+	}
+	if it.Source == Web {
+		for _, b := range e.boxesFor(Web) {
+			if hostStatus(b.hosts.domains, webDomain(it.Link)) == debrid.Online {
+				v.WebProviders = append(v.WebProviders, b.dl.ID())
+			}
+		}
 	}
 	if details {
 		v.Files = make([]FileView, 0, len(it.Files))
 	}
 	if b := e.seedbox(it.Account); b != nil {
 		v.Provider = b.dl.ID()
+	} else if it.Phase == Pending && e.Service(it.Want) != nil {
+		v.Provider = it.Want
 	}
 	if it.arrError != "" {
 		v.ArrState = "unknown"
@@ -331,6 +370,9 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		}
 		if !details {
 			continue
+		}
+		if it.Phase == Done {
+			f = f.output()
 		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {
@@ -387,7 +429,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)
 	} else {
 		v.SavePath = e.categoryPath(it.Category)
-		v.ContentPath = filepath.Join(v.SavePath, folderName(it.Name))
+		v.ContentPath = filepath.Join(v.SavePath, e.folderName(it))
 	}
 	return v
 }

@@ -115,6 +115,10 @@ func (e *Engine) localTick() {
 		case st.State == "error":
 			f.GID, f.speed, f.conns = "", 0, 0
 			forget = append(forget, gid)
+			f.badLength = st.Total > 0 && st.Total != f.Size && f.Completed == 0 && !f.resumed
+			if it.Source == Web {
+				st.ErrorText = ""
+			} // aria2 may quote the URL
 			e.fileFailed(it, f, st.ErrorCode, st.ErrorText)
 		case st.State != "paused":
 			if it.Paused {
@@ -129,7 +133,7 @@ func (e *Engine) localTick() {
 	var finished *Item
 	if !e.publishing {
 		for _, it := range e.items {
-			if it.Phase != Local || !it.canStart() || slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
+			if it.StreamID != "" || it.Phase != Local || !it.canStart() || slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
 				continue
 			}
 			if finished == nil || byPriority(it, finished) < 0 {
@@ -206,7 +210,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 	}
 	var items []*Item
 	for _, it := range e.items {
-		if (it.Phase == Remote || it.Phase == Local) && it.canStart() {
+		if it.StreamID == "" && (it.Phase == Remote || it.Phase == Local) && it.canStart() {
 			items = append(items, it)
 		}
 	}
@@ -317,6 +321,11 @@ func (e *Engine) start(r ref, set Settings) {
 		e.fileComplete(it, f)
 		return
 	}
+	if it.Source == Web && url == it.Link {
+		it.setFailed(FailRejected, "le débrideur n’a pas donné de lien direct")
+		e.save(it)
+		return
+	}
 	if linkErr != nil {
 		e.linkFailed(b, it, f, linkErr)
 		return
@@ -328,8 +337,15 @@ func (e *Engine) start(r ref, set Settings) {
 		it.setFailed(FailLocal, "sauvegarde du téléchargement impossible : "+err.Error())
 		return
 	}
+	tuning := set.Tuning()
+	if b.dl.ID() == "torbox" {
+		// Avoid a full GET before the ranges. Some hosts refuse HEAD or give a wrong length.
+		split := tuning.Connections > 1 && f.Size >= 2*(int64(tuning.MinSplitMB)<<20)
+		tuning.UseHead = split && f.retries == 0 && !f.sizeRetried
+		tuning.RemoveControl, f.badLength = f.badLength, false
+	}
 	e.mu.Unlock()
-	err = e.Aria.Add(e.ctx, gid, url, filepath.Dir(path), filepath.Base(path), set.Tuning())
+	err = e.Aria.Add(e.ctx, gid, url, filepath.Dir(path), filepath.Base(path), tuning)
 	e.mu.Lock()
 	if f.GID != gid {
 		return // already scheduled to stop
@@ -353,7 +369,15 @@ func (e *Engine) start(r ref, set Settings) {
 // linkFailed tells a file without a link from a service that gives none now.
 func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 	switch debrid.Code(err) {
+	case "infringingFile":
+		e.remoteRejected(it, err.Error())
+		e.save(it)
+		return
 	case "badId", "notAddTorrent":
+		if f.retries >= maxRetries && e.tryAnother(it, err.Error()) {
+			e.save(it)
+			return
+		}
 		e.fileFailed(it, f, "", err.Error())
 		return
 	}
@@ -363,13 +387,11 @@ func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 		wait = time.Until(de.RetryAt)
 	} else if debrid.Code(err) == "maxData" {
 		wait = 30 * time.Minute
-		if slices.ContainsFunc(e.boxes, func(o *seedbox) bool { return o != b && !o.full() }) {
-			slog.Warn("torrent repris par un autre service", "nom", it.Name, "raison", err)
+		if e.tryAnother(it, err.Error()) {
 			e.limited(b, err)
-			e.leave(it, e.Config.Get())
-			it.resetAccount()
+			b.nextLink = time.Now().Add(wait)
 			e.save(it)
-			kick(e.kickSubmit)
+			return
 		}
 	}
 	b.nextLink = time.Now().Add(wait)
@@ -500,6 +522,10 @@ func (e *Engine) finalize(it *Item) {
 		return
 	}
 	err := e.publish(it)
+	if e.items[it.Hash] != it || it.Removing != nil {
+		e.mu.Unlock()
+		return
+	}
 	it.busy = false
 	if err != nil {
 		if cleanErr := e.cleanStage(it); cleanErr != nil {
@@ -522,7 +548,11 @@ func (e *Engine) finalize(it *Item) {
 	}
 	e.countFinished(it)
 	total, _ := it.size()
-	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
+	if it.StreamID != "" {
+		slog.Info("streaming prêt", "nom", it.Name)
+	} else {
+		slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
+	}
 	e.tellStep(AlertFinished, it)
 	kick(e.kickArr)
 	e.mu.Unlock()
@@ -551,7 +581,8 @@ func (e *Engine) publish(it *Item) error {
 		return err
 	}
 	src, base := e.partDir(it), e.categoryPath(it.Category)
-	name := folderName(it.Name)
+	original := e.folderName(it)
+	name := original
 	for n := 1; ; n++ {
 		_, err := os.Lstat(filepath.Join(base, name))
 		if err != nil && !os.IsNotExist(err) {
@@ -560,9 +591,9 @@ func (e *Engine) publish(it *Item) error {
 		if os.IsNotExist(err) && !e.reserved(it, base, name) {
 			break
 		}
-		name = fmt.Sprintf("%s [%s]", folderName(it.Name), it.Hash[:8])
+		name = fmt.Sprintf("%s [%s]", original, it.Hash[:8])
 		if n > 1 {
-			name = fmt.Sprintf("%s [%s-%d]", folderName(it.Name), it.Hash[:8], n)
+			name = fmt.Sprintf("%s [%s-%d]", original, it.Hash[:8], n)
 		}
 	}
 	it.SavePath, it.Folder, it.Stage = base, name, ".conveyarr-"+RandomToken(16)
@@ -576,6 +607,9 @@ func (e *Engine) publish(it *Item) error {
 		return err
 	}
 
+	if it.StreamID != "" {
+		return e.publishStream(it, tmp, filepath.Join(base, name))
+	}
 	var copies []*File
 	for _, f := range it.Files {
 		if f.Skip {

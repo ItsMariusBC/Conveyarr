@@ -3,8 +3,9 @@ import { api, message, useApi, type AppRef, type RefreshState, type Transfer, ty
 import { Belt, eta } from '../Belt'
 import { bytes, count, percent, speed, when } from '../format'
 import { Button, cx, Loading, Name, Note } from '../ui'
+import { ImportActions } from './AppActions'
 
-export function General({ transfer: t, app, service }: { transfer: Transfer; app?: AppRef; service: string }) {
+export function General({ transfer: t, app, service, refresh }: { transfer: Transfer; app?: AppRef; service: string; refresh: RefreshState }) {
   const active = t.phase === 'local' || t.phase === 'pending' || t.phase === 'remote'
   const reason = t.choosing ? `Rien n’arrive sur ton serveur tant que tu n’as pas choisi les fichiers, dans l’onglet Fichiers.` : t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
   const facts: [string, ReactNode][] = [
@@ -12,11 +13,12 @@ export function General({ transfer: t, app, service }: { transfer: Transfer; app
     ['Reçu sur ton serveur', t.size > 0 && bytes(t.completed)],
     ['Vitesse', t.speed > 0 ? `${speed(t.speed)} · ${count(t.conns, 'connexion')}` : t.remoteSpeed > 0 && `${speed(t.remoteSpeed)} sur ${service}`],
     ['Temps restant', eta(t, service)],
-    ['Sources', t.phase === 'remote' && String(t.peers)],
+    ['Protocole', t.source === 'web' ? 'Lien d’hébergeur' : t.source === 'usenet' && 'Usenet'],
+    ['Sources', !t.source && t.phase === 'remote' && String(t.peers)],
     ['Nouvel essai', t.retryAt && when(t.retryAt)],
     ['Catégorie', t.category],
     ['Étiquettes', t.tags?.join(', ')],
-    ['Tracker', t.private && 'Privé'],
+    ['Tracker', !t.source && t.private && 'Privé'],
     ['Ajouté', when(t.addedAt)],
     ['Terminé', t.doneAt > 0 && when(t.doneAt)],
     [t.phase === 'done' ? 'Dossier' : 'Dossier final', t.contentPath],
@@ -26,6 +28,7 @@ export function General({ transfer: t, app, service }: { transfer: Transfer; app
     <div className="space-y-5">
       <Belt transfer={t} app={app} service={service} />
       {reason && <Note tone={active ? 'info' : 'bad'}>{reason}</Note>}
+      {t.canResolve && <ImportActions key={t.hash + t.addedAt} transfer={t} refresh={refresh} />}
       <dl className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-x-6 gap-y-3 text-sm">
         {facts.filter(([, value]) => value).map(([label, value]) => (
           <div key={label} className={cx('min-w-0', (label.startsWith('Dossier') || label === 'Empreinte') && 'max-sm:col-span-full sm:col-span-2')}>

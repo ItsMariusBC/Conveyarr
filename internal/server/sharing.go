@@ -18,6 +18,30 @@ func (s *Server) sharingRoutes(private func(string, http.HandlerFunc)) {
 		torrents, services := s.Engine.Shared(r.Context())
 		writeJSON(w, 200, map[string]any{"torrents": torrents, "services": services})
 	})
+	private("GET /api/seedbox/cleanup", func(w http.ResponseWriter, r *http.Request) {
+		preview, err := s.Engine.PreviewCleanup(r.Context())
+		s.reply(w, err, preview)
+	})
+	private("POST /api/seedbox/cleanup", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := decode[struct {
+			ID        string `json:"id"`
+			Selection []int  `json:"selection"`
+			Confirm   bool   `json:"confirm"`
+		}](w, r)
+		if !ok {
+			return
+		}
+		if !in.Confirm {
+			fail(w, http.StatusBadRequest, "confirme le retrait des torrents choisis")
+			return
+		}
+		n, err := s.Engine.ConfirmCleanup(r.Context(), in.ID, in.Selection)
+		if err != nil && n > 0 {
+			writeJSON(w, 200, map[string]any{"ok": true, "done": n, "error": err.Error()})
+			return
+		}
+		s.reply(w, err, map[string]any{"ok": true, "done": n})
+	})
 	private("POST /api/seedbox/{action}", s.apiSharedAction)
 	private("GET /api/seedbox/{provider}/{hash}/files", func(w http.ResponseWriter, r *http.Request) {
 		files, err := s.Engine.SharedFiles(r.Context(), pathTarget(r))
@@ -54,7 +78,11 @@ func (s *Server) sharingRoutes(private func(string, http.HandlerFunc)) {
 }
 
 func pathTarget(r *http.Request) engine.Target {
-	return engine.Target{Provider: r.PathValue("provider"), Hash: r.PathValue("hash")}
+	target := engine.Target{Provider: r.PathValue("provider"), Hash: r.PathValue("hash")}
+	if id, ok := strings.CutPrefix(target.Hash, "id:"); ok {
+		target.ID, target.Hash = id, ""
+	}
+	return target
 }
 
 // apiSharedAction applies one action to several torrents. It fails only if none
@@ -151,6 +179,14 @@ func checkEdit(e *debrid.Edit, targets int) error {
 
 // addOptions reads what the user chose for one addition.
 func addOptions(r *http.Request, req *engine.AddRequest) error {
+	if raw := r.FormValue("streaming"); raw != "" {
+		if raw != "true" && raw != "false" {
+			return errors.New("choix de lecture invalide")
+		}
+		v := raw == "true"
+		req.Streaming = &v
+		req.Plex = v && r.FormValue("plex") == "true"
+	}
 	req.Provider, req.Choose = r.FormValue("provider"), r.FormValue("choose") == "1"
 	if raw := r.FormValue("plan"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &req.Plan); err != nil {

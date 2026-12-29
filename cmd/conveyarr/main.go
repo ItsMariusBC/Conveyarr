@@ -1,5 +1,5 @@
 // Conveyarr replaces qBittorrent for Radarr, Sonarr and Prowlarr: torrents go
-// through Debrid-Link or TorBox and files come back with aria2.
+// through a debrid service and files come back with aria2.
 package main
 
 import (
@@ -14,13 +14,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/alldebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
+	"github.com/ItsMariusBC/Conveyarr/internal/realdebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/server"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
@@ -164,6 +168,9 @@ func run(port string, logs *server.Logs) error {
 	services := []debrid.Client{
 		debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return "" }),
 		torbox.New(os.Getenv("TORBOX_API_URL")),
+		alldebrid.New(os.Getenv("ALLDEBRID_API_URL")),
+		realdebrid.New(os.Getenv("REALDEBRID_API_URL")),
+		premiumize.New(os.Getenv("PREMIUMIZE_API_URL")),
 	}
 	eng, err := engine.New(db, cfg, services, aria, downloads)
 	if err != nil {
@@ -176,11 +183,9 @@ func run(port string, logs *server.Logs) error {
 	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy}
 	srv := httpServer(signals, web.Handler())
 	serving = true
-	watcherDone := make(chan struct{})
-	go func() {
-		defer close(watcherDone)
-		web.WatchAria(ctx)
-	}()
+	var watchers sync.WaitGroup
+	watchers.Go(func() { web.WatchAria(ctx) })
+	watchers.Go(func() { web.WatchUpdates(ctx) })
 	failed := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
@@ -197,7 +202,7 @@ func run(port string, logs *server.Logs) error {
 	stop()
 	return errors.Join(err, shutdown(srv, func() error {
 		cancel()
-		<-watcherDone
+		watchers.Wait()
 		eng.Wait()
 		saveLogs()
 		return db.Close()

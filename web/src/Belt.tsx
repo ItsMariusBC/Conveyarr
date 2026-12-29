@@ -38,7 +38,7 @@ export function stages(t: Transfer, app?: AppRef, service = seedbox): Stage[] {
     let detail = t.remoteWait
     if (t.paused || failedHere) detail = undefined
     else if (moving) detail = speed(t.remoteSpeed)
-    else if (t.stalled && t.peers === 0) detail = 'aucune source signalée'
+    else if (!t.source && t.stalled && t.peers === 0) detail = 'aucune source signalée'
     else if (t.idleSeconds) detail = `sans progrès depuis ${duration(t.idleSeconds)}`
     remote = { ...remote, fill: r, tone: moving ? 'moving' : 'waiting', text: [percent(r), detail].filter(Boolean).join(' · ') }
   }

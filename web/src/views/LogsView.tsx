@@ -1,4 +1,4 @@
-import { Alert02Icon, AlertCircleIcon, ArrowDown01Icon, Bug01Icon, DashboardSpeed01Icon, InformationCircleIcon, LeftToRightListBulletIcon, Share01Icon, Timer02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, AlertCircleIcon, ArrowDown01Icon, Bug01Icon, Calendar03Icon, DashboardSpeed01Icon, FileDownloadIcon, InformationCircleIcon, LeftToRightListBulletIcon, Share01Icon, Timer02Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { Fragment, memo, useEffect, useState, type ReactNode } from 'react'
 import { api, useApi, type Alert, type LogLine } from '../api'
@@ -24,6 +24,7 @@ const kinds: Record<Alert['kind'], Kind> = {
   shared: { label: 'Partage', filter: 'Partages', icon: Share01Icon, tone: 'text-success' },
   expiry: { label: 'Expiration', filter: 'Expirations', icon: Timer02Icon, tone: 'text-warning' },
   full: { label: 'Limite', filter: 'Limites', icon: DashboardSpeed01Icon, tone: 'text-warning' },
+  subscription: { label: 'Abonnement', filter: 'Abonnements', icon: Calendar03Icon, tone: 'text-info' },
 }
 
 export function LogsView({ section }: { section?: string }) {
@@ -47,6 +48,10 @@ export function LogsView({ section }: { section?: string }) {
             />
           </div>
           {wide && search('ml-auto w-64')}
+          <a href="./api/diagnostic" download title="Télécharger un diagnostic" className="btn border-base-300 max-xl:btn-square">
+            <Icon icon={FileDownloadIcon} />
+            <span className="max-xl:sr-only">Télécharger un diagnostic</span>
+          </a>
         </>
       )}
     >
@@ -96,7 +101,7 @@ function Alerts(search: Search) {
       kind={(a) => a.kind}
       at={(a) => a.at}
       text={(a) => [a.text, ...(a.names ?? [])].join(' ')}
-      empty={<Empty title="Aucune alerte">Conveyarr te prévient ici quand un partage se termine, qu’un torrent va expirer ou qu’un compte est presque plein. <a href="#/reglages/alertes" className="link text-base-content">Régler les alertes</a></Empty>}
+      empty={<Empty title="Aucune alerte">Tu retrouves ici les alertes sur tes partages, les torrents qui expirent, tes quotas et tes abonnements. <a href="#/reglages/alertes" className="link text-base-content">Régler les alertes</a></Empty>}
       row={(a) => (
         <Line key={a.id} at={a.at} kind={kinds[a.kind]} title={a.text} summary={a.names?.join(', ')}>
           {a.names && <ul className="space-y-1 text-sm">{a.names.map((n, i) => <li key={i}><Name>{n}</Name></li>)}</ul>}

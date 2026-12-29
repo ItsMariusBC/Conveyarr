@@ -47,7 +47,7 @@ func removalFor(it *Item, set Settings) removal {
 		return removal{}
 	}
 	total, _ := it.size()
-	r := removal{Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
+	r := removal{RemoteHash: it.RemoteHash, Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
 	r.extend(set)
 	return r
 }
@@ -95,7 +95,7 @@ func (e *Engine) queueRemoval(r removal) bool {
 }
 
 func (e *Engine) releaseRemote(it *Item, set Settings) {
-	if e.items[it.Hash] == it && e.queueRemoval(removalFor(it, set)) {
+	if !e.streaming(it.Account, it.RemoteID, it.Hash) && e.items[it.Hash] == it && e.queueRemoval(removalFor(it, set)) {
 		it.RemoteID, it.Owned = "", false
 	}
 }
@@ -109,6 +109,9 @@ func (e *Engine) saveRemovals() bool {
 }
 
 func (e *Engine) needed(r removal) bool {
+	if e.streaming(r.Account, r.ID, r.Hash) {
+		return true
+	}
 	for _, it := range e.items {
 		if it.RemoteID == r.ID && it.Account == r.Account || it.Hash == r.Hash && !it.Imported && !(it.Phase == Done && r.Plan.ends()) {
 			return true
@@ -118,7 +121,9 @@ func (e *Engine) needed(r removal) bool {
 }
 
 func (e *Engine) runRemovals(b *seedbox) {
-	e.followSharing(b)
+	if b.source == "" {
+		e.followSharing(b)
+	}
 	e.mu.Lock()
 	set := e.Config.Get()
 	if b.mutating || time.Now().Before(b.nextRemoval) {
@@ -135,7 +140,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 		}
 		e.removals[i].extend(set)
 		changed = changed || r != e.removals[i]
-		if e.removals[i].due(set, b.ratio(r)) && !e.needed(r) {
+		if b.due(e.removals[i], set, b.ratio(r)) && !e.needed(r) {
 			ids = append(ids, r.ID)
 			sent[r.ID] = e.removals[i]
 		}
@@ -173,8 +178,12 @@ func (e *Engine) runRemovals(b *seedbox) {
 				continue
 			}
 			t := ts[r.ID]
-			if !strings.EqualFold(t.Hash, r.Hash) || r.Hash == "" {
-				slog.Warn("torrent conservé sur "+dl.Name()+", empreinte non confirmée", "id", r.ID)
+			expected := r.Hash
+			if b.source != "" {
+				expected = r.RemoteHash
+			}
+			if !strings.EqualFold(t.Hash, expected) || expected == "" {
+				slog.Warn("transfert conservé sur "+dl.Name()+", empreinte non confirmée", "id", r.ID)
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -184,10 +193,10 @@ func (e *Engine) runRemovals(b *seedbox) {
 			}
 			r.extend(set)
 			e.removals[i] = r
-			if !r.due(set, t.Ratio) {
+			if !b.due(r, set, t.Ratio) {
 				continue
 			}
-			if r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
+			if b.canShare() && (r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying)) {
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -225,7 +234,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 			return false
 		}
 		delete(sent, r.ID)
-		if r.wasShared(set) {
+		if b.canShare() && r.wasShared(set) {
 			ended = append(ended, withRatio(cmp.Or(r.Name, r.Hash), b.ratio(r)))
 		}
 		return true

@@ -236,7 +236,7 @@ func TestBlocklistAndSearch(t *testing.T) {
 		}
 		fmt.Fprint(w, `[{"title":"a","protocol":"torrent","magnetUrl":"magnet:?"},{"title":"b","protocol":"usenet","downloadUrl":"http://x"},{"title":"c","protocol":"torrent"}]`)
 	}})
-	got, err := p.Search(context.Background(), "le film & co", []string{"2000", "5000"})
+	got, err := p.Search(context.Background(), "le film & co", []string{"2000", "5000"}, false)
 	if err != nil || len(got) != 1 || got[0].Title != "a" {
 		t.Errorf("got %v, %v", got, err)
 	}

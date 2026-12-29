@@ -1,6 +1,6 @@
-import { ArrowUpDoubleIcon, Delete02Icon, PauseIcon, PlayIcon, ReloadIcon } from '@hugeicons/core-free-icons'
+import { ArrowDataTransferHorizontalIcon, ArrowUpDoubleIcon, Delete02Icon, PauseIcon, PlayIcon, ReloadIcon } from '@hugeicons/core-free-icons'
 import { useState } from 'react'
-import { api, message, type RefreshState, type Transfer } from '../api'
+import { api, debrids, message, type Debrid, type Provider, type RefreshState, type Transfer } from '../api'
 import { count } from '../format'
 import { Button, Dialog, Name, Note, useToast } from '../ui'
 import type { MenuItem } from './Menu'
@@ -25,9 +25,39 @@ export function allows(t: Transfer, action: Action) {
 }
 
 /** What can be done with these transfers. Only one can go to the top. */
-export const actionsFor = (targets: Transfer[], act: (targets: Transfer[], action: Action) => void): MenuItem[] => actions
-  .filter((a) => (a.id !== 'top' || targets.length === 1) && targets.some((t) => allows(t, a.id)))
-  .map((a) => ({ ...a, danger: a.id === 'delete', run: () => act(targets, a.id) }))
+export function actionsFor(targets: Transfer[], act: (targets: Transfer[], action: Action) => void, services: Debrid[], send: (t: Transfer, id: Provider) => void): MenuItem[] {
+  const items: MenuItem[] = actions
+    .filter((a) => (a.id !== 'top' || targets.length === 1) && targets.some((t) => allows(t, a.id)))
+    .map((a) => ({ ...a, danger: a.id === 'delete', run: () => act(targets, a.id) }))
+  const [t] = targets
+  if (targets.length === 1 && t.phase !== 'done' && !t.fromAccount && t.source !== 'usenet' && services.length > 1) {
+    const others = services.filter(({ id, noSharing }) => id !== t.provider && (t.source !== 'web' || t.webProviders?.includes(id)) && !(t.needsSharing && noSharing))
+    items.splice(-1, 0, ...others.map(({ id }) => ({
+      id: `send-${id}`, label: `Envoyer sur ${debrids[id].name}`, icon: ArrowDataTransferHorizontalIcon, run: () => send(t, id),
+    })))
+  }
+  return items
+}
+
+export function SendDialog({ transfer, provider, onClose, onSend, busy }: {
+  transfer: Transfer
+  provider: Provider
+  onClose: () => void
+  onSend: () => void
+  busy: boolean
+}) {
+  const label = `Envoyer sur ${debrids[provider].name}`
+  return (
+    <Dialog title={`${label} ?`} onClose={onClose} busy={busy}>
+      <p className="mb-3 text-sm font-medium wrap-anywhere"><Name>{transfer.name || transfer.hash}</Name></p>
+      <Note>Ce torrent vient d’un tracker privé. Si l’ancien débrideur continue de le partager, le tracker peut voir deux adresses IP pour le même torrent. Tu risques une suspension de compte.</Note>
+      <div className="modal-action">
+        <Button onClick={onClose} disabled={busy}>Annuler</Button>
+        <Button tone="strong" busy={busy} onClick={onSend}>{label}</Button>
+      </div>
+    </Dialog>
+  )
+}
 
 const same = (a: Transfer, b: Transfer) => a.hash === b.hash && a.addedAt === b.addedAt
 

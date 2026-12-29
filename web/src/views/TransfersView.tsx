@@ -1,14 +1,16 @@
-import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, Film01Icon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon, Tv01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlayCircleIcon, PlusSignIcon, Search01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
-import { api, debrids, message, serviceOf, type AppRef, type RefreshState, type State, type Transfer } from '../api'
+import { api, debrids, message, serviceOf, type AppRef, type Provider, type RefreshState, type State, type Transfer } from '../api'
+import { applications } from '../applications'
 import { statusOf } from '../Belt'
 import { bytes, count } from '../format'
 import { Segment } from '../Segment'
+import { isReady } from '../setup'
 import { Button, cx, Dialog, Empty, Icon, IconButton, Name, Note, Page, useMedia, useToast } from '../ui'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
-import { actionsFor, allows, DeleteDialog, type Action } from './TransferActions'
+import { actionsFor, allows, DeleteDialog, SendDialog, type Action } from './TransferActions'
 import { Files, General } from './TransferDetails'
 import { columns, TransferCards, type Row } from './TransferTable'
 
@@ -35,12 +37,12 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   const [tab, setTab] = useState<'general' | 'files'>('general')
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; hashes: string[] }>()
   const [deleting, setDeleting] = useState<Transfer[]>()
+  const [sending, setSending] = useState<{ transfer: Transfer; provider: Provider }>()
   const [busy, setBusy] = useState(false)
   const toast = useToast()
 
   const { items } = state
   const importers = state.apps.filter((a) => a.kind !== 'prowlarr')
-  const ready = state.debrids.length > 0 && importers.some((a) => a.connected)
   const all = useMemo(() => items.map((t): Row => {
     const app = importer(t, importers)
     return { id: t.hash, t, app, name: t.name || t.hash, status: statusOf(t, app, serviceOf(t, state)) }
@@ -71,6 +73,21 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
     setBusy(false)
   }
 
+  const send = async (transfer: Transfer, provider: Provider, confirmed = false) => {
+    if (transfer.private && !confirmed) return setSending({ transfer, provider })
+    setBusy(true)
+    try {
+      await api('POST', `/items/${transfer.hash}/send`, { provider, confirmed })
+      toast(`${debrids[provider].name} prendra en charge ce transfert`)
+    } catch (e) {
+      toast(message(e), 'bad')
+    }
+    setSending(undefined)
+    await refresh()
+    setBusy(false)
+  }
+  const menuItems = (list: Transfer[]) => actionsFor(list, act, state.debrids, send)
+
   const counted = (f: (typeof filters)[number]) => all.filter(f.match).length
   const details = current && (
     <>
@@ -86,7 +103,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5">
-        {tab === 'general' ? <General transfer={current.t} app={current.app} service={serviceOf(current.t, state)} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={serviceOf(current.t, state)} refresh={refresh} /> : <p className="text-sm text-muted">La liste des fichiers n’est pas encore connue.</p>}
+        {tab === 'general' ? <General refresh={refresh} transfer={current.t} app={current.app} service={serviceOf(current.t, state)} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={serviceOf(current.t, state)} refresh={refresh} /> : <p className="text-sm text-muted">La liste des fichiers n’est pas encore connue.</p>}
       </div>
     </>
   )
@@ -101,10 +118,17 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
             <Icon icon={PlusSignIcon} size={17} />
             <span className="max-md:sr-only">Ajouter</span>
           </Button>
+          {state.streams > 0 && (
+            <a href="#/transferts/streaming" className="btn btn-sm" aria-label={`Streaming · ${count(state.streams, 'titre')}`}>
+              <Icon icon={PlayCircleIcon} size={17} />
+              <span className={items.length ? 'max-md:sr-only' : undefined}>Streaming</span>
+              {state.streams}
+            </a>
+          )}
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
-              <MenuButtons items={actionsFor(targets, act)} busy={busy} />
+              <MenuButtons items={menuItems(targets)} busy={busy} compact={state.debrids.length > 2} />
               <IconButton label="Vider la sélection" icon={Cancel01Icon} onClick={() => setSelected(new Set())} className="btn-sm" />
             </div>
           )}
@@ -126,7 +150,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
                 title="Application"
                 value={appId}
                 onChange={(id) => setAppId(id === appId ? undefined : id)}
-                items={importers.map((a) => ({ id: a.id, label: a.name, icon: a.kind === 'radarr' ? Film01Icon : Tv01Icon, count: all.filter((r) => r.app?.id === a.id).length }))}
+                items={importers.map((a) => ({ id: a.id, label: a.name, icon: applications[a.kind].icon, count: all.filter((r) => r.app?.id === a.id).length }))}
               />
             )}
           </aside>
@@ -144,7 +168,6 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           )}
           <div className="@container min-h-0 flex-1 overflow-y-auto">
             <Warnings state={state} />
-            {!ready && <FirstSteps state={state} />}
             {shown.length > 0 ? (
               wide ? (
                 <DataTable
@@ -169,18 +192,23 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
               <Empty title="Aucun transfert ne correspond">
                 <Button className="btn-sm mt-3" onClick={() => { setFilter('all'); setAppId(undefined); setQuery('') }}>Effacer les filtres</Button>
               </Empty>
-            ) : ready ? (
+            ) : isReady(state) ? (
               <Empty title="Aucun transfert en cours">
-                <p>Radarr et Sonarr enverront leurs torrents ici. Tu peux aussi en ajouter un toi-même.</p>
-                <Button onClick={onAdd} className="mt-4">Ajouter un torrent</Button>
+                <p>Tes applications enverront leurs {state.usenet ? 'torrents et NZB' : 'torrents'} ici. Tu peux aussi en ajouter toi-même.</p>
+                <Button onClick={onAdd} className="mt-4">{state.usenet ? 'Ajouter un transfert' : 'Ajouter un torrent'}</Button>
               </Empty>
-            ) : null}
+            ) : (
+              <Empty title="Conveyarr n’est pas encore prêt">
+                <p>{state.debrids.length ? 'Il reste à connecter une application, comme Radarr ou Sonarr.' : 'Il reste à connecter ton débrideur et tes applications.'}</p>
+                <a href="#/mise-en-route" className="btn btn-neutral mt-4">Reprendre la mise en route</a>
+              </Empty>
+            )}
           </div>
           {wide && current && (
             <section aria-label={`Détail de ${current.name}`} className="flex h-[44%] min-h-64 shrink-0 flex-col border-t border-base-300">
-              <div className="flex items-center gap-2 px-5 pt-2 pb-1">
-                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
-                <MenuButtons items={actionsFor([current.t], act)} busy={busy} />
+              <div className="flex flex-wrap items-center gap-2 px-5 pt-2 pb-1">
+                <h2 className="min-w-[12ch] flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
+                <MenuButtons items={menuItems([current.t])} busy={busy} />
                 <IconButton label="Fermer le détail" icon={Cancel01Icon} onClick={() => setOpened(undefined)} className="btn-sm" />
               </div>
               {details}
@@ -188,15 +216,16 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           )}
         </div>
       </div>
-      {!wide && current && !doomed?.length && (
+      {!wide && current && !doomed?.length && !sending && (
         <Dialog title={<Name>{current.name}</Name>} onClose={() => setOpened(undefined)}>
           <div className="-mx-4 flex flex-col">
-            <div className="flex flex-wrap px-2 pb-3"><MenuButtons items={actionsFor([current.t], act)} busy={busy} /></div>
+            <div className="flex flex-wrap px-2 pb-3"><MenuButtons items={menuItems([current.t])} busy={busy} /></div>
             {details}
           </div>
         </Dialog>
       )}
-      {menu && <ContextMenu at={menu.at} title={menu.hashes.length > 1 ? count(menu.hashes.length, 'transfert') : undefined} items={actionsFor(items.filter((t) => menu.hashes.includes(t.hash)), act)} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {menu && <ContextMenu at={menu.at} title={menu.hashes.length > 1 ? count(menu.hashes.length, 'transfert') : undefined} items={menuItems(items.filter((t) => menu.hashes.includes(t.hash)))} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {sending && <SendDialog {...sending} busy={busy} onClose={() => setSending(undefined)} onSend={() => send(sending.transfer, sending.provider, true)} />}
       {!!doomed?.length && <DeleteDialog targets={doomed} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
     </Page>
   )
@@ -240,35 +269,5 @@ function Warnings({ state }: { state: State }) {
         </Note>
       ))}
     </div>
-  )
-}
-
-function FirstSteps({ state }: { state: State }) {
-  const steps = [
-    { done: state.debrids.some((d) => d.account?.ok), title: 'Connecte ton débrideur', text: state.debrids.some((d) => !d.account) ? 'Vérification en cours…' : 'Debrid-Link, TorBox ou les deux, avec leur clé API.' },
-    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur «\u00a0Connecter\u00a0».' },
-    { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
-  ]
-  return (
-    <section className="m-4 max-w-2xl rounded-box border border-base-300 p-5 md:m-5">
-      <h2 className="text-lg font-semibold">Mise en route</h2>
-      <ol className="mt-4 space-y-4">
-        {steps.map((s, i) => (
-          <li key={s.title} className="flex gap-3.5">
-            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-success text-success-content' : 'bg-base-300')}>{s.done ? <Icon icon={Tick02Icon} size={16} /> : i + 1}</span>
-            <div>
-              <p className={cx('font-medium', s.done && 'text-muted')}>
-                {s.title}
-                {s.done && <span className="sr-only"> (fait)</span>}
-              </p>
-              <p className="text-sm text-muted">{s.text}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <a href={`#/reglages/${steps[0].done ? 'applications' : 'debrideur'}`} className="btn btn-neutral mt-5">
-        Ouvrir les réglages
-      </a>
-    </section>
   )
 }
