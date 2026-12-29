@@ -31,7 +31,7 @@ export function actionsFor(targets: Transfer[], act: (targets: Transfer[], actio
     .map((a) => ({ ...a, danger: a.id === 'delete', run: () => act(targets, a.id) }))
   const [t] = targets
   if (targets.length === 1 && t.phase !== 'done' && services.length > 1) {
-    const others = services.filter(({ id }) => id !== t.provider)
+    const others = services.filter(({ id, noSharing }) => id !== t.provider && !(t.needsSharing && noSharing))
     items.splice(-1, 0, ...others.map(({ id }) => ({
       id: `send-${id}`, label: `Envoyer sur ${debrids[id].name}`, icon: ArrowDataTransferHorizontalIcon, run: () => send(t, id),
     })))

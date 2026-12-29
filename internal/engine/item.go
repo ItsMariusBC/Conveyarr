@@ -229,6 +229,7 @@ type View struct {
 	Name          string     `json:"name"`
 	Category      string     `json:"category"`
 	Provider      string     `json:"provider,omitempty"` // the seedbox service that has it
+	NeedsSharing  bool       `json:"needsSharing,omitempty"`
 	Tags          []string   `json:"tags"`
 	Private       bool       `json:"private"`
 	Phase         Phase      `json:"phase"`
@@ -298,7 +299,8 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	v := View{
 		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
-		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
+		NeedsSharing: it.Plan.needsSharing(),
+		Size:         total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
 		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
 		AppID:      it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),

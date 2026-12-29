@@ -14,6 +14,7 @@ import (
 type routeClient struct {
 	debrid.Client
 	id                string
+	actions           []string
 	cache             bool
 	cacheErr, refusal error
 	adds              []debrid.Request
@@ -22,6 +23,7 @@ type routeClient struct {
 
 func (c *routeClient) ID() string                                                   { return c.id }
 func (c *routeClient) Name() string                                                 { return c.id }
+func (c *routeClient) Actions() []string                                            { return c.actions }
 func (c *routeClient) Endpoint() string                                             { return c.id }
 func (c *routeClient) ForAccount(string) debrid.Client                              { return c }
 func (c *routeClient) TrackBlocks(map[string]time.Time, func(map[string]time.Time)) {}
@@ -192,6 +194,22 @@ func TestRoutingFailedOnAdd(t *testing.T) {
 	e.submitTick()
 	if e.item(h).RemoteID != "b" || len(e.removals) != 1 || e.removals[0].ID != "a" {
 		t.Fatal("lost the failed transfer or its replacement", e.item(h), e.removals)
+	}
+}
+
+func TestRoutingSharingPlan(t *testing.T) {
+	e, c := routingEngine(t, "a", "b")
+	c[0].actions = []string{debrid.Stop}
+	h, err := e.Add(AddRequest{Magnet: seedMagnet("f"), Plan: Plan{Mode: PlanRatio, Ratio: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stall(e, e.item(h))
+	if e.item(h).Phase != Failed {
+		t.Error("queued despite no compatible service")
+	}
+	if err := e.SendTo(h, "b", true); err == nil {
+		t.Error("dropped the requested ratio")
 	}
 }
 

@@ -32,7 +32,7 @@ export function allows(s: Shared, action: SharingAction, can: ServiceAction[] = 
     case 'fetch': return !!s.magnet && !s.transfer && s.state !== 'failed'
     case 'edit': return can.includes('edit') && !inQueue
     case 'export': return can.includes('export') && !inQueue && !s.cached
-    case 'zip': return s.percent >= 100 && s.state !== 'failed'
+    case 'zip': return !debrids[s.provider].noZip && s.percent >= 100 && s.state !== 'failed'
     case 'magnet': return !!s.magnet && !!navigator.clipboard // absent without HTTPS
     case 'remove': return !s.busy
   }

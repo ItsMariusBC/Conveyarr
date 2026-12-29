@@ -50,6 +50,7 @@ func (s Settings) cachedOnly(category string) bool {
 
 func (it *Item) accepts(b *seedbox) bool {
 	return (it.Want == "" || it.Want == b.dl.ID()) &&
+		(!it.Plan.needsSharing() || b.canShare()) &&
 		(!it.Private || it.Account == "" || it.Account == b.account) &&
 		!slices.Contains(it.Tried, b.dl.ID())
 }
@@ -83,7 +84,7 @@ func (e *Engine) SendTo(hash, provider string, confirmed bool) error {
 		return errors.New("ce transfert ne peut pas changer de débrideur pour l’instant")
 	}
 	if len(e.boxes) < 2 || !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
-		return b.dl.ID() == provider && b.account != it.Account
+		return b.dl.ID() == provider && b.account != it.Account && (!it.Plan.needsSharing() || b.canShare())
 	}) {
 		return errors.New("choisis un autre débrideur en cours d’utilisation")
 	}

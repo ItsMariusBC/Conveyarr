@@ -403,6 +403,12 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		e.mu.Unlock()
 		return "", errors.New("ce débrideur n’est pas utilisé")
 	}
+	if r.Plan.needsSharing() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
+		return b.canShare() && (r.Provider == "" || r.Provider == b.dl.ID())
+	}) {
+		e.mu.Unlock()
+		return "", debrid.ErrUnsupported
+	}
 	if meta.HashV2 != "" {
 		key := e.resolveHash(meta.HashV2)
 		if meta.Hash == meta.HashV2 {
@@ -678,12 +684,16 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: cachedOnly, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: cachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
 	b.mutating = false
 	b.stale()
+	if debrid.Code(err) == "notAddTorrent" && t.ID != "" {
+		// A cache miss needs cleanup even when normal removals are disabled.
+		e.queueRemoval(removal{ID: t.ID, Hash: hash, Account: account, Plan: Plan{Mode: PlanHours}})
+	}
 	if it.sending != b {
 		slog.Warn("ajout à vérifier sur l’ancien compte "+dl.Name(), "nom", name)
 		return false, nil
