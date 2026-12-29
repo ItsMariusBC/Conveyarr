@@ -340,3 +340,48 @@ func TestChooseFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestNewTorrentsFromBothAccounts(t *testing.T) {
+	r := newRig(t, together)
+	r.seed("Ancien.mkv", 1024)
+	r.put(0, "Ancien.mkv")
+	at, err := r.eng.PrepareFetch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.Config.Update(func(s *engine.Settings) error {
+		s.FetchSince, s.FetchCategory = at, "Ailleurs"
+		s.MinVideoMB = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	link := r.seed("Film/Film.mkv", 1<<20)
+	r.seed("Film/Bonus.mkv", 500)
+	sub := r.seed("Film/Film.srt", 10)
+	box := r.seed("Autre.mkv", 1<<20)
+	r.put(0, "Film")
+	r.put(1, "Autre.mkv")
+	r.stop()
+	r.start(together)
+	for _, name := range []string{"Film", "Autre.mkv"} {
+		_, hash := magnet(name)
+		r.until("recovered "+name, 30*time.Second, r.phase(hash, engine.Done))
+	}
+	if len(r.eng.List()) != 2 {
+		t.Fatal("old download recovered", r.eng.List())
+	}
+	r.same("Ailleurs/Film/Film.mkv", link)
+	r.same("Ailleurs/Film/Film.srt", sub)
+	r.same("Ailleurs/Autre/Autre.mkv", box)
+	_, hash := magnet("Film")
+	if err := r.eng.Delete(hash, true); err != nil {
+		t.Fatal(err)
+	}
+	r.stop()
+	r.start(together)
+	time.Sleep(4 * time.Second)
+	if _, ok := r.eng.Item(hash); ok || r.shared("Film").ID == "" {
+		t.Fatal("deletion changed the account or the transfer came back")
+	}
+}
