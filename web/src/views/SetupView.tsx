@@ -3,12 +3,13 @@ import { useReducedMotion } from 'motion/react'
 import * as m from 'motion/react-m'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, message, names, useApi, type RefreshState, type Settings, type State } from '../api'
+import { applications } from '../applications'
 import { StatusBadge, type Status } from '../Belt'
 import { Logo } from '../Logo'
 import { importersOf, isReady, resumeAt, type Step } from '../setup'
 import { Bone, Button, cx, Empty, Icon, Loading, Note } from '../ui'
 import { MagnetLinks } from './MagnetLinks'
-import { AppBones, Apps, kinds, type ConnectResult } from './SettingsApps'
+import { AppBones, Apps, type ConnectResult } from './SettingsApps'
 import { Group } from './SettingsParts'
 import { Debrids, SectionBones } from './SettingsView'
 
@@ -194,7 +195,7 @@ function Folder({ apps, checks, downloadDir, retry }: { apps: State['apps']; che
             : failed(c) ? { label: 'Introuvable', tone: 'bad' } : { label: 'Vérification…', tone: 'idle' }
           return (
             <div key={a.id} className="flex items-center gap-4 text-sm">
-              <Icon icon={kinds[a.kind].icon} size={20} className="text-muted @max-xl:hidden" />
+              <Icon icon={applications[a.kind].icon} size={20} className="text-muted @max-xl:hidden" />
               <div className="min-w-0 flex-1">
                 <p role="status" className="flex flex-wrap items-center gap-x-2.5 gap-y-1"><span className="font-medium wrap-anywhere">{a.name}</span><StatusBadge status={status} /></p>
                 <p className="mt-0.5 text-pretty text-muted wrap-anywhere">

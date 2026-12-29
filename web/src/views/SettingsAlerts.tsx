@@ -24,7 +24,7 @@ const accounts = [
 const steps = [
   { kind: 'added', label: 'Transfert ajouté', hint: 'Ton débrideur vient de l’accepter.' },
   { kind: 'finished', label: 'Téléchargement terminé', hint: 'Les fichiers sont sur ton serveur.' },
-  { kind: 'imported', label: 'Import réussi', hint: 'Radarr ou Sonarr a rangé les fichiers.' },
+  { kind: 'imported', label: 'Import réussi', hint: 'Ton application a rangé les fichiers.' },
   { kind: 'failed', label: 'Échec', hint: 'Avec la raison, et la suite donnée.' },
   { kind: 'problem', label: 'Problème à régler', hint: 'Clé refusée, disque plein, application muette.' },
 ] as const
@@ -128,8 +128,8 @@ export function Alerts({ settings, reload, hidden }: { settings: Settings; reloa
             {steps.map(({ kind, label, hint }) => <Toggle key={kind} label={label} hint={hint} checked={s.alertSend.includes(kind)} onChange={(on) => send(kind, on)} />)}
           </Group>
           <Group title="Contenu du message">
-            <Toggle label="Nom" hint="Du film, de la série et du torrent. À masquer si d’autres personnes lisent tes alertes." checked={s.alertNames} onChange={(on) => set('alertNames', on)} />
-            <Toggle label="Affiche" hint="Celle que Radarr ou Sonarr connaît. Elle accompagne le nom." disabled={!s.alertNames} checked={s.alertNames && s.alertPoster} onChange={(on) => set('alertPoster', on)} />
+            <Toggle label="Nom" hint="Le titre et le nom du torrent. À masquer si d’autres personnes lisent tes alertes." checked={s.alertNames} onChange={(on) => set('alertNames', on)} />
+            <Toggle label="Affiche ou couverture" hint="Elle accompagne le titre si ton application la fournit." disabled={!s.alertNames} checked={s.alertNames && s.alertPoster} onChange={(on) => set('alertPoster', on)} />
             <Toggle label="Détails" hint="La qualité, la taille, la durée ou le débrideur, selon l’alerte." checked={s.alertDetails} onChange={(on) => set('alertDetails', on)} />
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-3">

@@ -28,7 +28,7 @@ export function LoginView({ setup, onDone }: { setup: boolean; onDone: () => voi
       <div className="w-full max-w-sm rounded-box border border-base-300 bg-base-100 p-6">
         <Logo />
         <h1 className="mt-6 text-2xl font-semibold tracking-tight">{setup ? 'Crée ton compte' : 'Connexion'}</h1>
-        {setup && <p className="mt-2 text-pretty text-muted">Il protège l'accès à cette interface. Radarr, Sonarr et Prowlarr recevront leurs propres identifiants.</p>}
+        {setup && <p className="mt-2 text-pretty text-muted">Il protège l’accès à cette interface. Tes applications recevront leurs propres identifiants.</p>}
         {!setup && magnetIn(location.hash) && <p className="mt-2 text-pretty text-muted">Ton lien magnet s’ouvrira juste après.</p>}
         <form
           className="mt-6 space-y-4"

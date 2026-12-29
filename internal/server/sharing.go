@@ -54,7 +54,11 @@ func (s *Server) sharingRoutes(private func(string, http.HandlerFunc)) {
 }
 
 func pathTarget(r *http.Request) engine.Target {
-	return engine.Target{Provider: r.PathValue("provider"), Hash: r.PathValue("hash")}
+	target := engine.Target{Provider: r.PathValue("provider"), Hash: r.PathValue("hash")}
+	if id, ok := strings.CutPrefix(target.Hash, "id:"); ok {
+		target.ID, target.Hash = id, ""
+	}
+	return target
 }
 
 // apiSharedAction applies one action to several torrents. It fails only if none

@@ -596,7 +596,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch {
-	case inst.Kind != arr.Radarr && inst.Kind != arr.Sonarr && inst.Kind != arr.Prowlarr:
+	case !inst.Imports() && inst.Kind != arr.Prowlarr:
 		err = errors.New("application inconnue")
 	case inst.URL == "":
 		err = errors.New("adresse invalide, exemple : http://radarr:7878")

@@ -9,6 +9,10 @@ import { Button, cx, Empty, Icon, Name, Note, Page, useToast } from '../ui'
 const kinds = [
   { id: '2000', label: 'Films', app: 'radarr' },
   { id: '5000', label: 'Séries', app: 'sonarr' },
+  { id: '3000', label: 'Musique', app: 'lidarr' },
+  { id: '7000', label: 'Livres', app: 'readarr' },
+  { id: '3030', label: 'Livres audio', app: 'readarr' },
+  { id: '6000', label: 'Adultes', app: 'whisparr' },
   { id: '', label: 'Tout', app: undefined },
 ] as const
 const actions = { busy: 'Ajout…', added: 'Accepté', duplicate: 'Déjà présent', queued: 'En file' }
@@ -98,7 +102,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   return (
     <Page title="Recherche" flush>
       <form
-        className="grid grid-cols-2 gap-2 border-b border-base-300 p-4 md:px-5 lg:grid-cols-[1fr_8rem_15rem_auto]"
+        className="grid grid-cols-2 gap-2 border-b border-base-300 p-4 md:px-5 lg:grid-cols-[1fr_9rem_15rem_auto]"
         onSubmit={(e) => {
           e.preventDefault()
           search()
@@ -139,7 +143,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
           </div>
         )}
         {!results && !error && destination && (
-          <Empty title={busy ? 'Recherche en cours…' : 'Cherche un film ou une série'}>
+          <Empty title={busy ? 'Recherche en cours…' : 'Cherche un titre'}>
             {busy ? 'Prowlarr interroge tes indexeurs.' : 'Les résultats de tous tes indexeurs Prowlarr s’affichent ici.'}
           </Empty>
         )}
