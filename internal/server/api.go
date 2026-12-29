@@ -314,7 +314,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
-		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo,
+		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo, "update": s.update(),
 	})
 }
 
@@ -421,6 +421,7 @@ type publicSettings struct {
 	PublicURL     string   `json:"publicURL"`
 	Username      string   `json:"username"`
 	HasToken      bool     `json:"hasToken"`
+	CheckUpdates  bool     `json:"checkUpdates"`
 	DownloadDir   string   `json:"downloadDir"`
 
 	Arrs []publicArr `json:"arrs"`
@@ -466,7 +467,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
-		Username: set.Username, HasToken: set.TokenHash != "", DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
+		Username: set.Username, HasToken: set.TokenHash != "", CheckUpdates: set.CheckUpdates, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
 }
 
@@ -506,7 +507,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		set.AlertTo, set.AlertURL, set.AlertSend = in.AlertTo, address, in.AlertSend
 		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
-		set.MakeRoom = in.MakeRoom
+		set.MakeRoom, set.CheckUpdates = in.MakeRoom, in.CheckUpdates
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections

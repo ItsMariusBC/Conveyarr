@@ -64,6 +64,8 @@ type Server struct {
 	tuningMu      sync.Mutex
 	tuningPending bool
 	lastReady     time.Time
+	release       lastRelease
+	github        http.RoundTripper // nil but in tests
 }
 
 type loginClient struct {

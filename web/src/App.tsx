@@ -1,6 +1,6 @@
 import { Analytics01Icon, ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Share01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { api, LOGGED_OUT, message, names, useApi, type State } from './api'
+import { api, LOGGED_OUT, message, names, release, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
 import { Logo } from './Logo'
@@ -198,7 +198,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
           {tab === 'stats' && state && <Suspense><StatsView state={state} section={section} /></Suspense>}
           {tab === 'historique' && <HistoryView state={state} />}
-          {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} />}
+          {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} version={version} />}
           {tab === 'journal' && <LogsView section={section} />}
         </main>
         {state && <StatusBar state={state} rate={rate} version={version} />}
@@ -252,7 +252,10 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
       {seeds > 0 && <a href="#/partage" className="link-hover max-md:hidden">Partage : {count(seeds, 'torrent')}</a>}
       <span className="ml-auto">{rate > 0 ? <strong className="font-semibold text-primary">{speed(rate)}</strong> : 'À l’arrêt'}</span>
       {status.diskTotal > 0 && <span>{bytes(status.diskFree)} libres</span>}
-      <span className="max-lg:hidden">Conveyarr {version}</span>
+      <span className="max-lg:hidden">
+        Conveyarr {version}
+        {state.update && <> · <a href={release(state.update)} target="_blank" rel="noreferrer" title="Voir les nouveautés" className="link">{state.update} disponible</a></>}
+      </span>
     </footer>
   )
 }

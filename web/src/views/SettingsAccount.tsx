@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { api, message } from '../api'
+import { api, message, release } from '../api'
 import { KeyField } from '../KeyField'
 import { Button, Dialog, Note, useToast } from '../ui'
-import { Group } from './SettingsParts'
+import { Group, Toggle } from './SettingsParts'
 
 async function copy(text: string) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text)
@@ -77,5 +77,40 @@ export function Token({ exists, reload }: { exists: boolean; reload: () => Promi
         </Dialog>
       )}
     </>
+  )
+}
+
+export function Version({ version, update, checks, reload }: { version: string; update?: string; checks: boolean; reload: () => Promise<void> }) {
+  // The choice, until the server has saved it.
+  const [choice, setChoice] = useState<boolean>()
+  const toast = useToast()
+  const save = async (checkUpdates: boolean) => {
+    setChoice(checkUpdates)
+    try {
+      await api('PUT', '/settings', { checkUpdates })
+      await reload()
+    } catch (e) {
+      toast(message(e), 'bad')
+    } finally {
+      setChoice(undefined)
+    }
+  }
+  return (
+    <Group title="Version">
+      <div className="flex items-center justify-between gap-6 text-sm">
+        <div className="min-w-0">
+          <p className="font-medium wrap-anywhere">Conveyarr {version}</p>
+          {update && <p className="mt-0.5 text-muted">La version {update} est disponible.</p>}
+        </div>
+        {update && <a href={release(update)} target="_blank" rel="noreferrer" className="btn border-base-300">Voir les nouveautés</a>}
+      </div>
+      <Toggle
+        label="Signaler les nouvelles versions"
+        hint="Conveyarr demande la dernière à GitHub une fois par jour, sans rien lui dire de ton installation."
+        checked={choice ?? checks}
+        disabled={choice !== undefined}
+        onChange={save}
+      />
+    </Group>
   )
 }
