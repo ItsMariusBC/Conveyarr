@@ -18,3 +18,16 @@ test('domains match on DNS boundaries and distinguish a quota from an outage', (
   assert.match(matchHosts(hosts, 'rg.to').reason, /quota/i)
   assert.match(matchHosts(hosts, 'file.example', 'debridlink').reason, /indisponible/i)
 })
+
+test('only unknown domains fall back to torrent downloads', () => {
+  const hosts = { torbox: { 'file.example': 'online', 'rg.to': 'quota' }, debridlink: { 'down.example': 'offline' } }
+  const result = matchHosts(hosts, 'tracker.example')
+  assert.equal(result.torrent, true)
+  assert.match(result.reason, /\.torrent/)
+  assert.ok(!matchHosts(hosts, 'file.example', 'debridlink').torrent)
+  assert.ok(!matchHosts(hosts, 'down.example').torrent)
+  assert.ok(!matchHosts(hosts, 'rg.to').torrent)
+  const missing = matchHosts({ ...hosts, torbox: null }, 'tracker.example')
+  assert.ok(!missing.torrent)
+  assert.match(missing.reason, /indisponible/)
+})

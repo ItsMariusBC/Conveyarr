@@ -17,17 +17,20 @@ export function linksIn(text: string) {
 export function matchHosts(hosts: Hosts, domain: string, preferred = '') {
   const providers: Provider[] = []
   const limited: Provider[] = []
+  let torrent = true
   let reason = 'Aucun service n’accepte ce lien.'
   for (const id of Object.keys(hosts) as Provider[]) {
-    if (preferred && preferred !== id) continue
     const list = hosts[id]
     if (!list) {
+      torrent = false
       reason = 'Liste des hébergeurs indisponible.'
       continue
     }
     const parts = domain.split('.')
     while (parts.length) {
       const status = list[parts.join('.')]
+      if (status) torrent = false
+      if (status && preferred && preferred !== id) break
       if (status === 'online') providers.push(id)
       if (status === 'quota') limited.push(id)
       if (status === 'offline') reason = 'Hébergeur temporairement indisponible.'
@@ -35,7 +38,7 @@ export function matchHosts(hosts: Hosts, domain: string, preferred = '') {
       parts.shift()
     }
   }
-  if (providers.length) return { providers, reason: '' }
-  if (limited.length) return { providers: limited, reason: 'Quota atteint, le transfert attendra.' }
-  return { providers, reason }
+  if (providers.length) return { providers, reason: '', torrent }
+  if (limited.length) return { providers: limited, reason: 'Quota atteint, le transfert attendra.', torrent }
+  return { providers, reason: torrent ? 'Lu comme un fichier .torrent' : reason, torrent }
 }

@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
@@ -25,19 +24,13 @@ type hostCache struct {
 // A missing list never authorizes sending a link.
 func (e *Engine) WebHosts(ctx context.Context) map[string]debrid.Hosts {
 	e.mu.Lock()
-	boxes := e.boxesFor(Web)
-	var wg sync.WaitGroup
-	for _, b := range boxes {
+	var waiting []chan struct{}
+	for _, b := range e.boxesFor(Web) {
 		if time.Now().Before(b.hosts.next) {
 			continue
 		}
 		if loading := b.hosts.loading; loading != nil {
-			wg.Go(func() {
-				select {
-				case <-loading:
-				case <-ctx.Done():
-				}
-			})
+			waiting = append(waiting, loading)
 			continue
 		}
 		dl, ok := b.dl.(debrid.WebProvider)
@@ -45,8 +38,9 @@ func (e *Engine) WebHosts(ctx context.Context) map[string]debrid.Hosts {
 			continue
 		}
 		b.hosts.loading = make(chan struct{})
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		waiting = append(waiting, b.hosts.loading)
+		e.wg.Go(func() {
+			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 			defer cancel()
 			hosts, err := dl.Hosts(ctx)
 			e.mu.Lock()
@@ -61,7 +55,13 @@ func (e *Engine) WebHosts(ctx context.Context) map[string]debrid.Hosts {
 		})
 	}
 	e.mu.Unlock()
-	wg.Wait()
+	for _, loading := range waiting {
+		select {
+		case <-loading:
+		case <-ctx.Done():
+			return nil
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	result := map[string]debrid.Hosts{}
@@ -69,6 +69,20 @@ func (e *Engine) WebHosts(ctx context.Context) map[string]debrid.Hosts {
 		result[b.dl.ID()] = b.hosts.domains
 	}
 	return result
+}
+
+// Opaque tracker URLs are safe to treat as torrents only after checking every service.
+func (e *Engine) UnknownWebHost(ctx context.Context, link string) bool {
+	domain := webDomain(link)
+	if domain == "" {
+		return false
+	}
+	for _, hosts := range e.WebHosts(ctx) {
+		if hosts == nil || hostStatus(hosts, domain) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func hostStatus(hosts debrid.Hosts, domain string) string {
@@ -128,7 +142,7 @@ func (it *Item) webFile(t debrid.Torrent) bool {
 	}
 	if len(t.Nodes) == 1 {
 		name := t.Nodes[0].Name
-		if strings.Contains(name, "://") || strings.ContainsAny(name, "?#") || it.Password != "" && strings.Contains(name, it.Password) {
+		if strings.Contains(name, "://") {
 			it.setFailed(FailRejected, "nom du fichier invalide")
 			return false
 		}

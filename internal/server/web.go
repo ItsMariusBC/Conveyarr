@@ -10,8 +10,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 )
 
-// Only explicit torrent and NZB addresses in the dialog are fetched locally.
-// Applications still send opaque indexer URLs that resolve to torrents.
+// Trackers and Prowlarr also serve torrents without a .torrent extension.
 func (s *Server) readLink(r *http.Request, req *engine.AddRequest, link string) error {
 	u, err := url.Parse(link)
 	if !req.Automatic && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
@@ -27,6 +26,9 @@ func (s *Server) readLink(r *http.Request, req *engine.AddRequest, link string) 
 			req.File, req.NZB, err = fetchNZB(r.Context(), link, path.Base(u.Path))
 			return err
 		default:
+			if s.Engine.UnknownWebHost(r.Context(), link) {
+				break
+			}
 			if r.FormValue("mode") == "share" {
 				return errors.New("un lien d’hébergeur ne peut pas être partagé")
 			}

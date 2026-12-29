@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,12 +11,47 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
+
+func TestWebFileName(t *testing.T) {
+	for _, name := range []string{"Album #1.flac", "Qui a tué ? .mkv", "Film.site.mkv"} {
+		it := Item{Password: "site"}
+		if !it.webFile(debrid.Torrent{Nodes: []debrid.Node{{Name: name}}}) || it.Name != CleanName(name) {
+			t.Error(name, it.Phase)
+		}
+	}
+	if new(Item).webFile(debrid.Torrent{Nodes: []debrid.Node{{Name: "https://file.example/token"}}}) {
+		t.Fatal("accepted a URL as a file name")
+	}
+}
+
+func TestWebHostsSurviveDialogClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-release
+		fmt.Fprint(w, `{"success":true,"value":[{"domains":["file.example"],"status":1}]}`)
+	})
+	done := make(chan struct{})
+	go func() { e.WebHosts(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("still waiting after the dialog closed")
+	}
+	close(release)
+	if e.WebHosts(t.Context())["debridlink"]["file.example"] != debrid.Online {
+		t.Fatal("closing the dialog invalidated the shared list")
+	}
+}
 
 func TestWebLostCreation(t *testing.T) {
 	for id, domain := range map[string]string{"debridlink": "1fichier.com", "torbox": "rg.to"} {

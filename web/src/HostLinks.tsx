@@ -4,22 +4,26 @@ import { matchHosts, type Hosts, type linksIn } from './links'
 import { Bone, cx } from './ui'
 
 export function useLinks(lines: ReturnType<typeof linksIn>, provider: string) {
-  const web = lines.some((line) => line.kind === 'web')
+  const checkHosts = lines.some((line) => line.kind === 'web')
   const [hosts, setHosts] = useState<Hosts>()
   const [failed, setFailed] = useState(false)
   useEffect(() => {
-    if (web && !hosts) api<Hosts>('GET', '/hosts').then(setHosts).catch(() => setFailed(true))
-  }, [web, hosts])
+    if (checkHosts && !hosts) api<Hosts>('GET', '/hosts').then(setHosts).catch(() => setFailed(true))
+  }, [checkHosts, hosts])
+  const matches = lines.map(({ domain }) => domain && hosts ? matchHosts(hosts, domain, provider) : undefined)
+  const resolved = lines.map((line, i) => matches[i]?.torrent ? { ...line, kind: 'torrent' } : line)
+  const web = resolved.some((line) => line.kind === 'web')
   const hints = lines.flatMap(({ kind, domain }, i) => {
     const number = i + 1
     if (kind === 'invalid') return [{ number, accepted: false, text: 'Lien invalide.' }]
     if (!domain) return []
-    if (!hosts) return [{ number, accepted: false, text: failed ? 'Liste des hébergeurs indisponible.' : '' }]
-    const { providers, reason } = matchHosts(hosts, domain, provider)
-    return [{ number, accepted: !!providers.length, text: [names(providers), reason].filter(Boolean).join(' · ') }]
+    const match = matches[i]
+    if (!match) return [{ number, accepted: false, text: failed ? 'Liste des hébergeurs indisponible.' : '' }]
+    const { providers, reason, torrent } = match
+    return [{ number, accepted: torrent || !!providers.length, text: [names(providers), reason].filter(Boolean).join(' · ') }]
   })
   const rejected = new Map(hints.filter((h) => !h.accepted).map((h) => [h.number - 1, h.text]))
-  const accepted = lines.filter((_, i) => !rejected.has(i))
+  const accepted = resolved.filter((_, i) => !rejected.has(i))
   return { hints, web, rejected, accepted, checking: web && !hosts && !failed }
 }
 
