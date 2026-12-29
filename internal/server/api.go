@@ -89,6 +89,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	s.speedTestRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
 	private("POST /api/alerts/seen", func(w http.ResponseWriter, r *http.Request) {
 		if in, ok := decode[struct {
