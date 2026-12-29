@@ -57,6 +57,7 @@ export function SettingsView({ section, state, refreshState, session }: {
   const summary: Record<SectionId, { text: string; tone?: string }> | undefined = data && {
     debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
       : refused.length ? { text: `${names(refused)} à vérifier`, tone: 'text-error' }
+      : services.length > 2 && services.every((d) => d.account) ? { text: `${services.length} débrideurs connectés` }
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' }
       : { text: apps.length > 2 ? `${apps.length} applications connectées` : apps.map((a) => a.name).join(', ') || 'Aucune application' },

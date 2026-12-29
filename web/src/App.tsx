@@ -231,9 +231,11 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
   const problem = !status.ariaReady ? 'aria2 ne répond pas' : !debrids.length ? 'Débrideur à connecter'
     : bad.length ? `${named(bad)} à vérifier`
     : !resume && full.length && !free.length ? limit : undefined
+  const connected = debrids.every((d) => d.account)
+  const compact = !problem && !resume && !full.length && connected && debrids.length > 2
   const text = resume ? `TorBox en pause · ${resume}`
     : full.length ? `${limit}, ${named(free)} ${free.length > 1 ? 'prennent' : 'prend'} le relais`
-    : debrids.every((d) => d.account) ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
+    : connected ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
   const account = debrids.find((d) => d.id === 'debridlink')?.account // TorBox gives no counter
   const { dayCount, daySize } = account?.limits ?? {}
   const quota = debrids.length > 1 ? `Quota ${names(['debridlink'])}` : 'Quota du jour'
@@ -245,7 +247,7 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
     <footer className="flex h-8 shrink-0 items-center gap-x-3 overflow-hidden border-t border-base-300 bg-base-200 px-4 text-xs whitespace-nowrap text-muted tabular-nums sm:gap-x-5 md:px-5">
       <span className="flex min-w-0 items-center gap-2">
         <span aria-hidden className={cx('status', problem ? 'status-error' : resume || full.length ? 'status-warning' : 'status-success')} />
-        <span className="truncate" title={problem ?? text}>{problem ?? text}</span>
+        <span className="truncate" title={problem ?? text}>{compact ? `${debrids.length} débrideurs connectés` : problem ?? text}</span>
       </span>
       {account?.ok && (
         <span className="max-lg:hidden">
