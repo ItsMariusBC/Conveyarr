@@ -24,6 +24,7 @@ export type SharingAction = (typeof actions)[number]['id']
 export function allows(s: Shared, action: SharingAction, can: ServiceAction[] = []) {
   const inQueue = s.id.startsWith('q') // of TorBox, whose other actions need a real torrent
   switch (action) {
+    case 'plan': return can.includes('share')
     case 'start': return can.includes('start') && inQueue
     case 'resume': return can.includes('resume') && !inQueue && s.state === 'paused'
     case 'stop': return can.includes('stop') && s.state === 'sharing' && !s.busy
@@ -31,11 +32,10 @@ export function allows(s: Shared, action: SharingAction, can: ServiceAction[] = 
     case 'fetch': return !s.transfer && s.state !== 'failed'
     case 'edit': return can.includes('edit') && !inQueue
     case 'export': return can.includes('export') && !inQueue && !s.cached
-    case 'zip': return s.percent >= 100 && s.state !== 'failed'
+    case 'zip': return can.includes('zip') && s.percent >= 100 && s.state !== 'failed'
     case 'magnet': return !!navigator.clipboard // absent without HTTPS
     case 'remove': return !s.busy
   }
-  return true
 }
 
 /** The torrents that an action would change, and what to call for each action. */

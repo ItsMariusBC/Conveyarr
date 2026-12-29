@@ -60,15 +60,16 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox'
+export type Provider = 'debridlink' | 'torbox' | 'alldebrid'
 
 export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys' },
 }
 
-/** « Debrid-Link et TorBox » */
-export const names = (ids: Provider[]) => ids.map((id) => debrids[id].name).join(' et ')
+const list = new Intl.ListFormat('fr-FR')
+export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
@@ -82,6 +83,7 @@ export interface Account {
 /** A service in use. */
 export interface Debrid {
   id: Provider
+  actions: ServiceAction[]
   account?: Account
   error?: string
   /** It takes no other torrent for now. */
@@ -150,7 +152,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export' | 'share' | 'zip'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -353,7 +355,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
       && Array.isArray(data.apps) && data.apps.every((a) => typeof a?.id === 'string')
       && (data.categories === null || Array.isArray(data.categories))
-      && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
+      && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids && Array.isArray(d.actions))
   }
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent

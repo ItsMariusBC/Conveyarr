@@ -245,7 +245,7 @@ function Warnings({ state }: { state: State }) {
 
 function FirstSteps({ state }: { state: State }) {
   const steps = [
-    { done: state.debrids.some((d) => d.account?.ok), title: 'Connecte ton débrideur', text: state.debrids.some((d) => !d.account) ? 'Vérification en cours…' : 'Debrid-Link, TorBox ou les deux, avec leur clé API.' },
+    { done: state.debrids.some((d) => d.account?.ok), title: 'Connecte ton débrideur', text: state.debrids.some((d) => !d.account) ? 'Vérification en cours…' : 'Ajoute une clé API pour chaque service à utiliser.' },
     { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur «\u00a0Connecter\u00a0».' },
     { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
   ]

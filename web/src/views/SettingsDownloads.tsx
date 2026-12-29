@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, inUse, message, names, type Settings } from '../api'
+import { api, inUse, message, names, type Provider, type Settings } from '../api'
 import { useToast } from '../ui'
 import { Group, SectionForm, Setting, TextSetting, Toggle } from './SettingsParts'
 
@@ -107,16 +107,21 @@ export function Downloads(props: Props) {
   )
 }
 
-export function Seeding(props: Props) {
+export function Seeding(props: Props & { withoutSharing: Provider[] }) {
   const { s, amount, toggle, form } = useValues(props)
+  const providers = inUse(props.settings)
+  const share = s.removeRemote && providers.some((id) => !props.withoutSharing.includes(id))
+  const when = props.withoutSharing.length
+    ? `Sur ${names(props.withoutSharing)}, le retrait se fait dès l’import ou la suppression du transfert, sans partage.`
+    : `Sur ${names(providers)}, le retrait attend la fin du partage.`
   return (
     <SectionForm id="partage" hidden={props.hidden} {...form}>
-      <Group title="Fin du partage">
-        {toggle('removeRemote', 'Retirer les torrents à la fin de leur partage', `De ${names(inUse(props.settings))}. Seuls ceux que Conveyarr a ajoutés sont concernés.`)}
-        {s.removeRemote && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
-        {s.removeRemote && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
+      <Group title="Retrait des torrents">
+        {toggle('removeRemote', 'Retirer les torrents du débrideur', `Seuls ceux que Conveyarr a ajoutés sont concernés. ${when}`)}
+        {share && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
+        {share && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
       </Group>
-      {s.removeRemote && (
+      {share && (
         <Group title="Cas particuliers">
           {amount('seedPrivateHours', 'Durée minimale pour les trackers privés', 1440, { unit: 'h', hint: 'Elle passe avant le ratio. La plus longue des deux durées compte.' })}
           {toggle('makeRoom', 'Faire de la place quand un compte est plein', 'Arrête le partage au meilleur ratio, sans écourter un minimum ni une fin choisie.')}

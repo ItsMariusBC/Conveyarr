@@ -4,7 +4,6 @@ import { api, debrids, inUse, message, names, useApi, type Account, type Debrid,
 import { StatusBadge } from '../Belt'
 import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
-import { Segment } from '../Segment'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, Apps, SearchOnly } from './SettingsApps'
@@ -17,7 +16,8 @@ function premium(a: Account) {
   return `Premium, encore ${a.premiumDays > 0 ? count(a.premiumDays, 'jour') : 'moins d’un jour'}`
 }
 
-function sharing({ removeRemote, seedHours: h, seedRatio }: Settings) {
+function sharing({ removeRemote, seedHours: h, seedRatio }: Settings, noSharing: boolean) {
+  if (noSharing) return removeRemote ? 'Retrait après l’import' : 'Torrents conservés'
   if (!removeRemote) return 'Sans fin prévue'
   if (!h) return 'Jusqu’à l’import'
   return `Pendant ${h % 24 ? `${h} h` : count(h / 24, 'jour')}${seedRatio ? `, ou ratio ${seedRatio.toLocaleString('fr-FR')}` : ''}`
@@ -46,6 +46,8 @@ export function SettingsView({ section, state, refreshState, session }: {
   const asked = sections.find((s) => s.id === section)
   const current = asked ?? (wide ? sections[0] : undefined)
   const services = state?.debrids ?? []
+  const withoutSharing = services.filter((d) => !d.actions.includes('share')).map((d) => d.id)
+  const noSharing = services.length > 0 && withoutSharing.length === services.length
   const refused = services.filter((d) => d.account && !d.account.ok).map((d) => d.id)
   const apps = state?.apps ?? []
   const missing = apps.filter((a) => !a.connected).length
@@ -59,7 +61,7 @@ export function SettingsView({ section, state, refreshState, session }: {
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
     telechargement: Object.keys(changes).length ? unsaved : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
-    partage: Object.keys(seeding).length ? unsaved : { text: sharing(data) },
+    partage: Object.keys(seeding).length ? unsaved : { text: sharing(data, noSharing) },
     alertes: { text: alerting(data) },
     compte: { text: data.username },
   }
@@ -104,7 +106,7 @@ export function SettingsView({ section, state, refreshState, session }: {
               <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
             </Section>
             <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
-            <Seeding settings={data} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
+            <Seeding settings={data} withoutSharing={withoutSharing} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
             <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
             <Section id="compte" hidden={current?.id !== 'compte'}>
               <Credentials username={data.username} />
@@ -130,7 +132,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
     case 'debrideur':
       return (
         <>
-          <Group><ChoiceBones control="sm:w-78" /></Group>
+          <Group><ChoiceBones control="sm:w-56" /></Group>
           {(state?.debrids.length ? state.debrids : [undefined]).map((d, i) => (
             <Group key={i} title={d ? debrids[d.id].name : <Bone className="my-1 w-24" />}>{small}{d?.account?.limits && small}<LineBones control="h-10! w-26" /></Group>
           ))}
@@ -172,11 +174,11 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
   }
 }
 
-type Use = Provider | 'both'
+type Use = Provider | 'together'
 const providers = Object.keys(debrids) as Provider[]
 
 function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
-  const used: Use = settings.together ? 'both' : settings.provider
+  const used: Use = settings.together ? 'together' : settings.provider
   // Another choice, until the server uses it.
   const [choice, setChoice] = useState<Use>()
   const shown = choice ?? used
@@ -198,8 +200,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
       toast(`Compte ${debrids[provider].name} connecté`)
       setKeys((all) => ({ ...all, [provider]: undefined }))
       await reload()
-      // The choice of both stays until the second key.
-      if (!together || missing.every((id) => id === provider)) setChoice(undefined)
+      setChoice(undefined)
     } catch (e) {
       setError({ provider, text: message(e) })
     } finally {
@@ -208,8 +209,8 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   }
   const start = (provider: Provider, key = '', next = shown) => {
     const moving = state?.items.filter((t) => (t.phase === 'remote' || t.phase === 'local') && t.provider !== provider).length ?? 0
-    if (next !== 'both' && next !== used && moving > 0) setAsking({ provider, key, moving })
-    else save(provider, key, next === 'both')
+    if (next !== 'together' && next !== used && moving > 0) setAsking({ provider, key, moving })
+    else save(provider, key, next === 'together')
   }
   const cancel = () => {
     setAsking(undefined)
@@ -221,18 +222,21 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
     setKeys({})
     setError(undefined)
     if (next === used) return
-    if (next !== 'both') {
+    if (next !== 'together') {
       if (!missing.includes(next)) start(next, '', next)
-    } else if (!missing.length) start(providers.find((id) => id !== settings.provider)!, '', next)
+    } else {
+      const other = settings.savedKeys.find((id) => id !== settings.provider)
+      if (other) start(other, '', next)
+    }
   }
 
   const current = inUse(settings)
-  let status = 'Tu peux aussi utiliser les deux en même temps.'
+  let status = 'Tu peux aussi utiliser plusieurs services ensemble.'
   if (busy) status = 'Vérification…'
-  else if (shown === 'both') {
-    status = !missing.length && used === 'both' ? 'Le moins chargé d’abord, l’autre prend le relais.'
-      : !missing.length ? `${names(current)} reste utilisé seul tant que l’autre compte n’est pas connecté.`
-      : missing.length > 1 ? 'Enregistre tes deux clés pour les utiliser ensemble.' : `Enregistre aussi ta clé ${names(missing)} pour utiliser les deux.`
+  else if (shown === 'together') {
+    status = settings.together && current.length > 1 ? `${names(current)} sont utilisés ensemble. Le moins chargé passe en premier.`
+      : settings.hasKey ? `Ajoute une clé pour utiliser un autre service avec ${debrids[settings.provider].name}.`
+      : 'Enregistre les clés des services à utiliser ensemble.'
   } else if (shown !== used) {
     status = !settings.hasKey ? `Enregistre ta clé ${debrids[shown].name} pour l’utiliser.`
       : `${names(current)} ${current.length > 1 ? 'restent utilisés' : 'reste utilisé'} tant que ${debrids[shown].name} n’est pas connecté.`
@@ -241,13 +245,16 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
     <>
       <Group>
         <Choice label="Service" hint={status}>
-          <Segment label="Service" value={shown} onChange={choose} items={[...providers.map((id) => ({ value: id as Use, label: debrids[id].name })), { value: 'both', label: 'Les deux' }]} />
+          <select aria-label="Service" className="select w-full sm:w-56" value={shown} disabled={!!busy} onChange={(e) => choose(e.target.value as Use)}>
+            {providers.map((id) => <option key={id} value={id}>{debrids[id].name}</option>)}
+            <option value="together">Plusieurs services</option>
+          </select>
         </Choice>
       </Group>
-      {(shown === 'both' ? providers : [shown]).map((id) => {
+      {(shown === 'together' ? providers : [shown]).map((id) => {
         const saved = !missing.includes(id)
         // A saved key that was refused can be tried again.
-        const retry = shown !== used && saved && (shown !== 'both' || !missing.length && id !== settings.provider)
+        const retry = shown !== used && saved && (shown !== 'together' || id !== settings.provider)
         return (
           <Access
             key={id}
@@ -264,7 +271,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
             error={error?.provider === id ? error.text : undefined}
             busy={busy === id}
             disabled={!!busy || !keys[id]?.trim() && !retry}
-            action={shown === used || shown === 'both' && !retry ? 'Enregistrer la clé' : `Utiliser ${shown === 'both' ? 'les deux' : debrids[id].name}`}
+            action={shown === used || shown === 'together' && !retry ? 'Enregistrer la clé' : shown === 'together' ? 'Utiliser ensemble' : `Utiliser ${debrids[id].name}`}
             onSubmit={() => start(id, keys[id])}
           />
         )
