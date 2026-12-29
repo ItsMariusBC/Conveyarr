@@ -196,7 +196,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           {wide && current && (
             <section aria-label={`Détail de ${current.name}`} className="flex h-[44%] min-h-64 shrink-0 flex-col border-t border-base-300">
               <div className="flex flex-wrap items-center gap-2 px-5 pt-2 pb-1">
-                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
+                <h2 className="min-w-[12ch] flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
                 <MenuButtons items={menuItems([current.t])} busy={busy} />
                 <IconButton label="Fermer le détail" icon={Cancel01Icon} onClick={() => setOpened(undefined)} className="btn-sm" />
               </div>
