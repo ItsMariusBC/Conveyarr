@@ -189,8 +189,7 @@ func (s *Server) diagnoseServices(ctx context.Context, set engine.Settings, m ma
 // appLabel replaces the name chosen by the user.
 func appLabel(apps []arr.Instance, i int) string {
 	kind := "application"
-	switch apps[i].Kind {
-	case arr.Radarr, arr.Sonarr, arr.Prowlarr:
+	if apps[i].Imports() || apps[i].Kind == arr.Prowlarr {
 		kind = apps[i].Kind
 	}
 	return fmt.Sprintf("%s %d", kind, i+1)
@@ -220,7 +219,7 @@ var (
 			"i/o timeout", "context deadline exceeded", "context canceled", "TLS handshake timeout", "x509: certificate", "unexpected EOF", "EOF",
 			"no space left on device", "disk quota exceeded", "permission denied", "read-only file system", "no such file or directory",
 			"file exists", "invalid cross-device link", "input/output error", "too many open files", "unsupported protocol scheme",
-			"injoignable", "réponse interrompue", "réponse inattendue", "réponse incomplète", "illisible", "adresse invalide",
+			"injoignable", "réponse interrompue", "réponse inattendue", "incomplète", "import incomplet", "sans identifiant", "aucun fichier disponible", "illisible", "adresse invalide",
 			"clé API refusée", "redirige vers une autre page", "aucune API", "la réponse n'est pas celle d'une API",
 			"aucune progression", "a disparu de", "ne fournit pas de lien", "ne fournit aucun fichier", "aucune vidéo", "excluent tous les fichiers",
 			"fichiers absents", "fichier existant conservé", "dossier remplacé", "source modifiée",

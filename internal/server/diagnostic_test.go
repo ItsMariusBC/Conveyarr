@@ -184,12 +184,15 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 		set.Arrs = []arr.Instance{
 			{ID: "1", Kind: arr.Radarr, Name: "Chez Paul", URL: app.URL, APIKey: "good", Category: "a", ClientID: 3},
 			{ID: "2", Kind: arr.Sonarr, Name: "Chez Paul 2", URL: app.URL, APIKey: "bad", Category: "b"},
+			{ID: "3", Kind: arr.Lidarr, Name: "Chez Paul 3", URL: app.URL, APIKey: "bad", Category: "c"},
+			{ID: "4", Kind: "chez-paul", Name: "Chez Paul 4", URL: app.URL, APIKey: "bad", Category: "d"},
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	slog.New(s.Logs).Warn("client impossible à vérifier", "app", "Chez Paul 2", "err", errors.New("Chez Paul 2 injoignable : connection refused"))
+	slog.New(s.Logs).Warn("liste du compte illisible", "err", errors.New("liste Premiumize incomplète"))
 	h, out := s.Handler(), ""
 	for range 100 { // the account is read in the background
 		if out = diagnose(t, s, h); strings.Contains(out, "badToken") {
@@ -197,12 +200,12 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	for _, shown := range []string{"Debrid-Link : clé API invalide ou expirée, badToken", "radarr 1 : version 5.1.2.3, client enregistré", "sonarr 2 : clé API refusée", "aria2 : ne répond pas", "app=sonarr 2", "Alertes vers : discord"} {
+	for _, shown := range []string{"Debrid-Link : clé API invalide ou expirée, badToken", "radarr 1 : version 5.1.2.3, client enregistré", "sonarr 2 : clé API refusée", "lidarr 3 : clé API refusée", "application 4 : ", "err=incomplète", "aria2 : ne répond pas", "app=sonarr 2", "Alertes vers : discord"} {
 		if !strings.Contains(out, shown) {
 			t.Errorf("%q is missing", shown)
 		}
 	}
-	if strings.Contains(out, "Paul") || strings.Contains(out, "webhooks") || strings.Contains(out, "127.0.0.1") {
+	if strings.Contains(strings.ToLower(out), "paul") || strings.Contains(out, "webhooks") || strings.Contains(out, "127.0.0.1") {
 		t.Error("a name or an address is in the diagnostic")
 	}
 	if t.Failed() {
