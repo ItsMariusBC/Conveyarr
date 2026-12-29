@@ -1,15 +1,20 @@
 package engine_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,10 +259,42 @@ func TestAria2IsStoppedOnReturn(t *testing.T) {
 	}
 }
 
+// Hold every range at the same offset until aria2 drops the connection.
+type partialFile struct {
+	*bytes.Reader
+	ctx      context.Context
+	withheld int
+}
+
+func (f partialFile) Read(p []byte) (int, error) {
+	if n := f.Len() - f.withheld; n > 0 {
+		return f.Reader.Read(p[:min(n, len(p))])
+	}
+	<-f.ctx.Done()
+	return 0, f.ctx.Err()
+}
+
 // ARIA2_RPC_URL: the user already has an aria2.
 func TestExternalAria2(t *testing.T) {
 	r := newRig(t, nil)
 	r.stop()
+
+	// Each restart unlocks another third, even if a whole transfer fits between polls.
+	const part = 8 << 20
+	data := r.seed("Film.mkv", 3*part)
+	var withheld atomic.Int64
+	withheld.Store(2 * part)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if n := int(withheld.Load()); n > 0 && strings.HasPrefix(q.URL.Path, "/dl/") {
+			file := partialFile{bytes.NewReader(data), q.Context(), n}
+			http.ServeContent(w, q, "Film.mkv", time.Time{}, file)
+			return
+		}
+		r.fake.ServeHTTP(w, q)
+	}))
+	t.Cleanup(srv.Close)
+	r.url = srv.URL
+
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -273,22 +310,42 @@ func TestExternalAria2(t *testing.T) {
 	}
 	kill := func() { cmd.Process.Kill(); cmd.Wait() }
 	r.remote = fmt.Sprintf("http://127.0.0.1:%d/jsonrpc", port)
-	r.start(func(s *engine.Settings) { s.LimitKB = 4000 }) // aria2 starts later
+	const limitKB = 4000
+	r.start(func(s *engine.Settings) { s.LimitKB = limitKB }) // aria2 starts later
 	launch()
 	t.Cleanup(func() { kill() })
 	r.until("connection", 10*time.Second, r.eng.Aria.Ready)
-	data := r.seed("Film.mkv", 24<<20)
 	hash := r.add("Film.mkv")
 	r.until("some progress", 20*time.Second, func() bool { v, _ := r.eng.Item(hash); return v.Completed > 2<<20 })
+
+	// Check the limit directly instead of inferring it from an unfinished download.
+	const query = `{"jsonrpc":"2.0","id":"limit","method":"aria2.getGlobalOption","params":["token:secret"]}`
+	resp, err := http.Post(r.remote, "application/json", strings.NewReader(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opts struct{ Result map[string]string }
+	err = json.NewDecoder(resp.Body).Decode(&opts)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprint(limitKB * 1000)
+	if got := opts.Result["max-overall-download-limit"]; got != want {
+		t.Fatalf("external aria2 speed limit: got %q bytes/s, want %s", got, want)
+	}
+
 	// That aria2 goes on alone while Conveyarr restarts, then dies.
 	r.stop()
+	withheld.Store(part)
 	r.start(nil)
-	r.until("more progress", 20*time.Second, func() bool { v, _ := r.eng.Item(hash); return v.Speed > 0 })
+	r.until("more progress", 20*time.Second, func() bool { v, _ := r.eng.Item(hash); return v.Completed > part })
 	kill()
 	r.until("the loss is noticed", 10*time.Second, func() bool { return !r.eng.Aria.Ready() })
-	if v, _ := r.eng.Item(hash); v.Phase != engine.Local {
-		t.Fatalf("aria2 was not limited, nothing is left to resume: %s", v.Phase)
+	if v, _ := r.eng.Item(hash); v.Phase != engine.Local || v.Completed >= v.Size {
+		t.Fatalf("expected a partial download: %s, %d/%d bytes", v.Phase, v.Completed, v.Size)
 	}
+	withheld.Store(0)
 	launch()
 	r.until("done", 30*time.Second, r.phase(hash, engine.Done))
 	r.same("radarr/Film/Film.mkv", data)
