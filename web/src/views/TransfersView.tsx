@@ -1,4 +1,4 @@
-import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
 import { api, debrids, message, serviceOf, type AppRef, type RefreshState, type State, type Transfer } from '../api'
@@ -6,6 +6,7 @@ import { applications } from '../applications'
 import { statusOf } from '../Belt'
 import { bytes, count } from '../format'
 import { Segment } from '../Segment'
+import { isReady } from '../setup'
 import { Button, cx, Dialog, Empty, Icon, IconButton, Name, Note, Page, useMedia, useToast } from '../ui'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
@@ -41,7 +42,6 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
 
   const { items } = state
   const importers = state.apps.filter((a) => a.kind !== 'prowlarr')
-  const ready = state.debrids.length > 0 && importers.some((a) => a.connected)
   const all = useMemo(() => items.map((t): Row => {
     const app = importer(t, importers)
     return { id: t.hash, t, app, name: t.name || t.hash, status: statusOf(t, app, serviceOf(t, state)) }
@@ -145,7 +145,6 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           )}
           <div className="@container min-h-0 flex-1 overflow-y-auto">
             <Warnings state={state} />
-            {!ready && <FirstSteps state={state} />}
             {shown.length > 0 ? (
               wide ? (
                 <DataTable
@@ -170,12 +169,17 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
               <Empty title="Aucun transfert ne correspond">
                 <Button className="btn-sm mt-3" onClick={() => { setFilter('all'); setAppId(undefined); setQuery('') }}>Effacer les filtres</Button>
               </Empty>
-            ) : ready ? (
+            ) : isReady(state) ? (
               <Empty title="Aucun transfert en cours">
                 <p>Les torrents envoyés par tes applications apparaîtront ici. Tu peux aussi en ajouter un toi-même.</p>
                 <Button onClick={onAdd} className="mt-4">Ajouter un torrent</Button>
               </Empty>
-            ) : null}
+            ) : (
+              <Empty title="Conveyarr n’est pas encore prêt">
+                <p>{state.debrids.length ? 'Il reste à connecter une application, comme Radarr ou Sonarr.' : 'Il reste à connecter ton débrideur et tes applications.'}</p>
+                <a href="#/mise-en-route" className="btn btn-neutral mt-4">Reprendre la mise en route</a>
+              </Empty>
+            )}
           </div>
           {wide && current && (
             <section aria-label={`Détail de ${current.name}`} className="flex h-[44%] min-h-64 shrink-0 flex-col border-t border-base-300">
@@ -241,35 +245,5 @@ function Warnings({ state }: { state: State }) {
         </Note>
       ))}
     </div>
-  )
-}
-
-function FirstSteps({ state }: { state: State }) {
-  const steps = [
-    { done: state.debrids.some((d) => d.account?.ok), title: 'Connecte ton débrideur', text: state.debrids.some((d) => !d.account) ? 'Vérification en cours…' : 'Enregistre la clé API de chaque service que tu veux utiliser.' },
-    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte ton application', text: 'Ajoute Radarr, Sonarr, Lidarr, Readarr ou Whisparr, puis clique sur «\u00a0Connecter\u00a0».' },
-    { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
-  ]
-  return (
-    <section className="m-4 max-w-2xl rounded-box border border-base-300 p-5 md:m-5">
-      <h2 className="text-lg font-semibold">Mise en route</h2>
-      <ol className="mt-4 space-y-4">
-        {steps.map((s, i) => (
-          <li key={s.title} className="flex gap-3.5">
-            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-semibold', s.done ? 'bg-success text-success-content' : 'bg-base-300')}>{s.done ? <Icon icon={Tick02Icon} size={16} /> : i + 1}</span>
-            <div>
-              <p className={cx('font-medium', s.done && 'text-muted')}>
-                {s.title}
-                {s.done && <span className="sr-only"> (fait)</span>}
-              </p>
-              <p className="text-sm text-muted">{s.text}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <a href={`#/reglages/${steps[0].done ? 'applications' : 'debrideur'}`} className="btn btn-neutral mt-5">
-        Ouvrir les réglages
-      </a>
-    </section>
   )
 }
