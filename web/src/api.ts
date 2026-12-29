@@ -51,7 +51,7 @@ export interface Transfer {
   wanted: number
 }
 
-export type AppKind = 'radarr' | 'sonarr' | 'prowlarr'
+export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
   id: string
@@ -60,22 +60,24 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox' | 'alldebrid'
+export type Provider = 'debridlink' | 'torbox' | 'premiumize' | 'alldebrid'
 
-export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
+export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
-  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys' },
+  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
+  premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 
-const list = new Intl.ListFormat('fr-FR')
-export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
+/** « Debrid-Link et TorBox » */
+export const names = (ids: Provider[]) => new Intl.ListFormat('fr').format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
   error?: string
   type: number
   premiumDays: number
+  cooldownUntil?: number
   limitsAt?: number
   limits?: Record<string, { current: number; value: number }>
 }
@@ -83,11 +85,11 @@ export interface Account {
 /** A service in use. */
 export interface Debrid {
   id: Provider
-  actions: ServiceAction[]
   account?: Account
   error?: string
   /** It takes no other torrent for now. */
   full: boolean
+  noSharing?: boolean
 }
 
 export interface State {
@@ -152,7 +154,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export' | 'share' | 'zip'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -229,12 +231,12 @@ export interface LogLine {
   details?: [string, string][]
 }
 
-export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'problem'
+export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'subscription' | 'problem'
 
 export interface Alert {
   id: number
   at: number
-  kind: 'shared' | 'expiry' | 'full'
+  kind: 'shared' | 'expiry' | 'full' | 'subscription'
   text: string
   /** Of the torrents. */
   names?: string[]
@@ -282,6 +284,7 @@ export interface Settings {
   alertShared: boolean
   alertExpiry: boolean
   alertFull: boolean
+  alertSubscription: boolean
   alertTo: AlertTo
   hasAlertURL: boolean
   /** What alertTo receives, among alertKinds. */
@@ -355,7 +358,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
       && Array.isArray(data.apps) && data.apps.every((a) => typeof a?.id === 'string')
       && (data.categories === null || Array.isArray(data.categories))
-      && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids && Array.isArray(d.actions))
+      && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
   }
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent

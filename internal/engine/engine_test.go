@@ -25,6 +25,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
@@ -40,7 +41,7 @@ type rig struct {
 	remote string // RPC address of an aria2 that runs elsewhere
 }
 
-// newRig starts an engine with a real aria2 and fake services.
+// newRig starts an engine with a real aria2 and fake debrid services.
 func newRig(t *testing.T, set func(*engine.Settings)) *rig {
 	t.Helper()
 	t.Parallel()
@@ -88,6 +89,7 @@ func (r *rig) start(set func(*engine.Settings)) {
 		debridlink.New(r.url+"/api/v2", func() string { return "" }),
 		torbox.New(r.url),
 		alldebrid.New(r.url),
+		premiumize.New(r.url),
 	}
 	r.eng, err = engine.New(db, cfg, services, aria, root)
 	if err != nil {

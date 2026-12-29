@@ -53,9 +53,10 @@ type Settings struct {
 	IgnoreExt   []string `json:"ignoreExt"`
 	SkipSamples bool     `json:"skipSamples"`
 
-	AlertShared bool `json:"alertShared"`
-	AlertExpiry bool `json:"alertExpiry"`
-	AlertFull   bool `json:"alertFull"`
+	AlertShared       bool `json:"alertShared"`
+	AlertExpiry       bool `json:"alertExpiry"`
+	AlertFull         bool `json:"alertFull"`
+	AlertSubscription bool `json:"alertSubscription"`
 	// AlertTo is the kind of service that also receives them, if any. AlertURL
 	// is a secret: it lets anyone write there.
 	AlertTo  string `json:"alertTo,omitempty"`
@@ -109,13 +110,16 @@ func defaults() Settings {
 		MinSplitMB:    4,
 		IgnoreExt:     []string{"exe", "lnk", "url", "bat", "cmd", "scr", "msi", "ps1", "vbs", "txt", "html", "htm"},
 		SkipSamples:   true,
-		AlertShared:   true,
-		AlertExpiry:   true,
-		AlertFull:     true,
-		AlertNames:    true,
-		AlertDetails:  true,
-		AlertPoster:   true,
-		ClientUser:    "conveyarr",
+
+		AlertShared:       true,
+		AlertExpiry:       true,
+		AlertFull:         true,
+		AlertSubscription: true,
+		AlertNames:        true,
+		AlertDetails:      true,
+		AlertPoster:       true,
+
+		ClientUser: "conveyarr",
 	}
 }
 
@@ -155,7 +159,7 @@ func (s *Settings) normalize() {
 	for _, k := range kinds {
 		chosen := slices.Contains(s.AlertSend, k.id)
 		if s.AlertSend == nil && s.AlertTo != "" {
-			chosen = s.wants(k.id) // nothing new for those who already had a service
+			chosen = k.id != AlertSubscription && s.wants(k.id) // keep the previous selection
 		} else if s.AlertSend == nil {
 			chosen = k.usual
 		}

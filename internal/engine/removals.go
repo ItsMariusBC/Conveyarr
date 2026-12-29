@@ -126,7 +126,6 @@ func (e *Engine) runRemovals(b *seedbox) {
 		return
 	}
 	e.releasePlanned(b, set)
-	shares := b.canShare()
 	var ids []string
 	sent := map[string]removal{}
 	changed := false
@@ -136,7 +135,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 		}
 		e.removals[i].extend(set)
 		changed = changed || r != e.removals[i]
-		if e.removals[i].due(set, b.ratio(r), shares) && !e.needed(r) {
+		if b.due(e.removals[i], set, b.ratio(r)) && !e.needed(r) {
 			ids = append(ids, r.ID)
 			sent[r.ID] = e.removals[i]
 		}
@@ -185,10 +184,10 @@ func (e *Engine) runRemovals(b *seedbox) {
 			}
 			r.extend(set)
 			e.removals[i] = r
-			if !r.due(set, t.Ratio, shares) {
+			if !b.due(r, set, t.Ratio) {
 				continue
 			}
-			if shares && (r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying)) {
+			if b.canShare() && (r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying)) {
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -226,7 +225,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 			return false
 		}
 		delete(sent, r.ID)
-		if shares && r.wasShared(set) {
+		if b.canShare() && r.wasShared(set) {
 			ended = append(ended, withRatio(cmp.Or(r.Name, r.Hash), b.ratio(r)))
 		}
 		return true

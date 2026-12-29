@@ -97,31 +97,30 @@ export function Downloads(props: Props) {
       <Group title="Torrents">
         {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
         {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${names(inUse(props.settings))}. 0 pour ne jamais abandonner.` })}
-        {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Ils passent en liste noire, et l’application peut relancer une recherche.')}
+        {toggle('autoBlocklist', 'Signaler les échecs à l’application', 'L’application peut mettre le torrent en liste noire et relancer une recherche.')}
       </Group>
       <Group title="Fichiers">
         {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
-        <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
+        <TextSetting label="Extensions à ne pas télécharger" hint={s.arrs.some((a) => a.kind === 'readarr') ? 'Sépare les extensions par des virgules. Avec la liste par défaut, Readarr garde aussi les fichiers txt, html et htm.' : 'Séparées par des virgules.'} value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
       </Group>
     </SectionForm>
   )
 }
 
-export function Seeding(props: Props & { withoutSharing: Provider[] }) {
+export function Seeding(props: Props & { unmanaged: Provider[] }) {
+  const { unmanaged } = props
+  const canShare = unmanaged.length < inUse(props.settings).length
+  const hint = unmanaged.length ? `Sur ${names(unmanaged)}, le partage n’est pas réglable. Les transferts ajoutés par Conveyarr sont retirés dès l’import.`
+    : `De ${names(inUse(props.settings))}. Seuls ceux que Conveyarr a ajoutés sont concernés.`
   const { s, amount, toggle, form } = useValues(props)
-  const providers = inUse(props.settings)
-  const share = s.removeRemote && providers.some((id) => !props.withoutSharing.includes(id))
-  const when = props.withoutSharing.length
-    ? `Sur ${names(props.withoutSharing)}, le retrait se fait dès l’import ou la suppression du transfert, sans partage.`
-    : `Sur ${names(providers)}, le retrait attend la fin du partage.`
   return (
     <SectionForm id="partage" hidden={props.hidden} {...form}>
-      <Group title="Retrait des torrents">
-        {toggle('removeRemote', 'Retirer les torrents du débrideur', `Seuls ceux que Conveyarr a ajoutés sont concernés. ${when}`)}
-        {share && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
-        {share && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
+      <Group title="Fin du partage">
+        {toggle('removeRemote', canShare ? 'Retirer les torrents à la fin de leur partage' : 'Retirer les torrents après l’import', hint)}
+        {s.removeRemote && canShare && amount('seedHours', 'Durée du partage', 1440, { unit: 'h', hint: 'Après le téléchargement par le débrideur. 0 pour les retirer dès l’import.' })}
+        {s.removeRemote && canShare && amount('seedRatio', 'Arrêter plus tôt si le ratio atteint', 1000, { decimals: 2, hint: '0 pour ne regarder que la durée.' })}
       </Group>
-      {share && (
+      {s.removeRemote && canShare && (
         <Group title="Cas particuliers">
           {amount('seedPrivateHours', 'Durée minimale pour les trackers privés', 1440, { unit: 'h', hint: 'Elle passe avant le ratio. La plus longue des deux durées compte.' })}
           {toggle('makeRoom', 'Faire de la place quand un compte est plein', 'Arrête le partage au meilleur ratio, sans écourter un minimum ni une fin choisie.')}

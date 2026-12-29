@@ -30,9 +30,8 @@ const ratioFormat = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, m
 export const ratio = (n: number) => ratioFormat.format(n)
 
 /** When Conveyarr removes the torrent from its service. */
-export function ending(s: Shared, canShare: boolean, date = when) {
+export function ending(s: Shared, date = when) {
   if (!s.managed || s.plan.mode === 'keep') return 'Jamais'
-  if (!canShare) return s.transfer ? 'Après l’import ou le retrait du transfert' : 'Bientôt'
   const parts = [s.goal && `ratio ${ratio(s.goal)}`, s.until && (s.until * 1000 > Date.now() ? date(s.until) : s.transfer ? 'après l’import' : 'bientôt')].filter(Boolean)
   if (parts.length) return parts.join(' ou ')
   if (s.plan.mode === 'hours') return s.plan.hours ? `${s.plan.hours} h après réception` : 'Après le transfert'
@@ -48,9 +47,9 @@ export const columns: Column<Row>[] = [
   { id: 'state', label: 'État', className: 'w-40', value: ({ s }) => states[s.state].label, cell: ({ s }) => <StatusBadge status={states[s.state]} /> },
   { id: 'ratio', label: 'Ratio', className: 'w-18 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.ratio, cell: ({ s, canShare }) => canShare && ratio(s.ratio) },
   { id: 'upSpeed', label: 'Envoi', className: 'w-24 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.upSpeed, cell: ({ s }) => s.upSpeed > 0 && speed(s.upSpeed) },
-  { id: 'end', label: 'Retrait', className: 'w-52 hidden @min-[58rem]:table-cell', cellClass: 'truncate tabular-nums', value: ({ s }) => !s.managed || s.plan.mode === 'keep' ? Infinity : s.until ?? 1e12, cell: ({ s, canShare }) => <span title={ending(s, canShare)}>{ending(s, canShare, s.goal ? day : when)}</span> },
+  { id: 'end', label: 'Fin du partage', className: 'w-52 hidden @min-[58rem]:table-cell', cellClass: 'truncate tabular-nums', value: ({ s }) => !s.managed || s.plan.mode === 'keep' ? Infinity : s.until ?? 1e12, cell: ({ s }) => <span title={ending(s)}>{ending(s, s.goal ? day : when)}</span> },
   { id: 'uploaded', label: 'Envoyé', className: 'w-24 text-right hidden @min-[64rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.uploaded, cell: ({ s }) => size(s.uploaded) },
-  { id: 'peers', label: 'Pairs', className: 'w-18 text-right hidden @min-[70rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.peers, cell: ({ s }) => s.peers },
+  { id: 'peers', label: 'Pairs', className: 'w-18 text-right hidden @min-[70rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.peers, cell: ({ s, canShare }) => canShare && s.peers },
   { id: 'service', label: 'Débrideur', className: 'w-28 hidden @min-[78rem]:table-cell', value: ({ s }) => debrids[s.provider].name, cell: ({ s }) => debrids[s.provider].name },
   { id: 'added', label: 'Ajouté', className: 'w-46 hidden @min-[92rem]:table-cell', cellClass: 'text-muted tabular-nums', value: ({ s }) => s.addedAt ?? 0, cell: ({ s }) => s.addedAt && when(s.addedAt) },
 ]
@@ -66,7 +65,7 @@ export function SharingCards({ rows, open }: { rows: Row[]; open: (id: string) =
               <StatusBadge status={states[s.state]} />
               {[canShare && `Ratio ${ratio(s.ratio)}`, size(s.size), s.upSpeed > 0 && speed(s.upSpeed), debrids[s.provider].name].filter(Boolean).join(' · ')}
             </span>
-            <span className="block text-xs text-muted tabular-nums">{canShare ? 'Fin du partage' : 'Retrait'} : {ending(s, canShare).toLowerCase()}</span>
+            <span className="block text-xs text-muted tabular-nums">{canShare ? 'Fin du partage' : 'Retrait'} · {ending(s).toLowerCase()}</span>
           </button>
         </li>
       ))}
@@ -74,7 +73,7 @@ export function SharingCards({ rows, open }: { rows: Row[]; open: (id: string) =
   )
 }
 
-export function SharingGeneral({ s, canShare }: Pick<Row, 's' | 'canShare'>) {
+export function SharingGeneral({ s, canShare }: Row) {
   const service = debrids[s.provider].name
   const facts: [string, ReactNode, boolean?][] = [
     ['État', states[s.state].label],
@@ -82,9 +81,9 @@ export function SharingGeneral({ s, canShare }: Pick<Row, 's' | 'canShare'>) {
     ['Ratio', canShare && ratio(s.ratio)],
     ['Envoyé', size(s.uploaded)],
     ['Vitesse d’envoi', s.upSpeed > 0 && speed(s.upSpeed)],
-    ['Pairs', s.seeds ? `${s.peers}, dont ${count(s.seeds, 'source')}` : String(s.peers)],
+    ['Pairs', !canShare ? null : s.seeds ? `${s.peers}, dont ${count(s.seeds, 'source')}` : String(s.peers)],
     ['Taille', size(s.size)],
-    [canShare ? 'Fin du partage' : 'Retrait', ending(s, canShare)],
+    [canShare ? 'Fin du partage' : 'Retrait', ending(s)],
     ['Minimum demandé', s.required && when(s.required)],
     ['Débrideur', service],
     [`Gardé par ${service}`, s.protected ? 'Sans limite' : s.expires && `Jusqu’au ${when(s.expires)}`],
@@ -93,7 +92,7 @@ export function SharingGeneral({ s, canShare }: Pick<Row, 's' | 'canShare'>) {
     ['Type', s.private && 'Tracker privé'],
     ['Tracker', s.tracker, true],
     ['Message du tracker', s.trackerMessage, true],
-    ['Empreinte', <a href={s.magnet} title="Ouvrir le magnet" className="link font-mono text-xs">{s.hash}</a>, true],
+    ['Empreinte', s.hash && <a href={s.magnet} title="Ouvrir le magnet" className="link font-mono text-xs">{s.hash}</a>, true],
   ]
   return (
     <div className="space-y-5">

@@ -299,14 +299,13 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	type service struct {
 		engine.DebridStatus
 		Account *accountInfo `json:"account,omitempty"`
-		Actions []string     `json:"actions"`
 	}
 	status, services := s.Engine.Status(), []service{}
 	if set.DebridKey != "" {
 		for _, dl := range s.Engine.DebridClients() {
 			for _, st := range status.Debrids {
 				if st.ID == dl.ID() {
-					services = append(services, service{st, s.accountStatus(dl), dl.Actions()})
+					services = append(services, service{st, s.accountStatus(dl)})
 				}
 			}
 		}
@@ -400,9 +399,12 @@ type publicSettings struct {
 	SeedPrivate   int      `json:"seedPrivateHours"`
 	SeedRatio     float64  `json:"seedRatio"`
 	MakeRoom      bool     `json:"makeRoom"`
-	AlertShared   bool     `json:"alertShared"`
-	AlertExpiry   bool     `json:"alertExpiry"`
-	AlertFull     bool     `json:"alertFull"`
+
+	AlertShared       bool `json:"alertShared"`
+	AlertExpiry       bool `json:"alertExpiry"`
+	AlertFull         bool `json:"alertFull"`
+	AlertSubscription bool `json:"alertSubscription"`
+
 	AlertTo       string   `json:"alertTo"`
 	AlertURL      string   `json:"alertURL,omitempty"`
 	HasAlertURL   bool     `json:"hasAlertURL"`
@@ -463,7 +465,8 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
-		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
+		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
+		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
 		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
@@ -505,6 +508,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		set.AlertTo, set.AlertURL, set.AlertSend = in.AlertTo, address, in.AlertSend
 		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
+		set.AlertSubscription = in.AlertSubscription
 		set.MakeRoom = in.MakeRoom
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
@@ -597,7 +601,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch {
-	case inst.Kind != arr.Radarr && inst.Kind != arr.Sonarr && inst.Kind != arr.Prowlarr:
+	case !inst.Imports() && inst.Kind != arr.Prowlarr:
 		err = errors.New("application inconnue")
 	case inst.URL == "":
 		err = errors.New("adresse invalide, exemple : http://radarr:7878")

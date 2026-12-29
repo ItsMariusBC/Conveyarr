@@ -1,7 +1,8 @@
-import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, Film01Icon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon, Tv01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
 import { api, debrids, message, serviceOf, type AppRef, type RefreshState, type State, type Transfer } from '../api'
+import { applications } from '../applications'
 import { statusOf } from '../Belt'
 import { bytes, count } from '../format'
 import { Segment } from '../Segment'
@@ -126,7 +127,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
                 title="Application"
                 value={appId}
                 onChange={(id) => setAppId(id === appId ? undefined : id)}
-                items={importers.map((a) => ({ id: a.id, label: a.name, icon: a.kind === 'radarr' ? Film01Icon : Tv01Icon, count: all.filter((r) => r.app?.id === a.id).length }))}
+                items={importers.map((a) => ({ id: a.id, label: a.name, icon: applications[a.kind].icon, count: all.filter((r) => r.app?.id === a.id).length }))}
               />
             )}
           </aside>
@@ -171,7 +172,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
               </Empty>
             ) : ready ? (
               <Empty title="Aucun transfert en cours">
-                <p>Radarr et Sonarr enverront leurs torrents ici. Tu peux aussi en ajouter un toi-même.</p>
+                <p>Les torrents envoyés par tes applications apparaîtront ici. Tu peux aussi en ajouter un toi-même.</p>
                 <Button onClick={onAdd} className="mt-4">Ajouter un torrent</Button>
               </Empty>
             ) : null}
@@ -245,8 +246,8 @@ function Warnings({ state }: { state: State }) {
 
 function FirstSteps({ state }: { state: State }) {
   const steps = [
-    { done: state.debrids.some((d) => d.account?.ok), title: 'Connecte ton débrideur', text: state.debrids.some((d) => !d.account) ? 'Vérification en cours…' : 'Ajoute une clé API pour chaque service à utiliser.' },
-    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte Radarr ou Sonarr', text: 'Ajoute ton application, puis clique sur «\u00a0Connecter\u00a0».' },
+    { done: state.debrids.some((d) => d.account?.ok), title: 'Connecte ton débrideur', text: state.debrids.some((d) => !d.account) ? 'Vérification en cours…' : 'Enregistre la clé API de chaque service que tu veux utiliser.' },
+    { done: state.apps.some((a) => a.kind !== 'prowlarr' && a.connected), title: 'Connecte ton application', text: 'Ajoute Radarr, Sonarr, Lidarr, Readarr ou Whisparr, puis clique sur «\u00a0Connecter\u00a0».' },
     { done: state.apps.some((a) => a.kind === 'prowlarr' && a.connected), title: 'Connecte Prowlarr', text: 'Facultatif pour les envois directs depuis Prowlarr.' },
   ]
   return (

@@ -7,7 +7,7 @@ import { Segment } from '../Segment'
 import { Button, Dialog, Empty, Icon, IconButton, Loading, Name, Note, Page, useMedia, useToast } from '../ui'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
-import { EditDialog, exportTorrent, FetchDialog, LinkDialog, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
+import { EditDialog, exportTorrent, FetchDialog, LinkDialog, path, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
 import { columns, ratio, SharingCards, SharingFiles, SharingGeneral, type Row } from './SharingDetails'
 import { FilterList } from './TransfersView'
 
@@ -31,8 +31,8 @@ const none: Seedbox = { torrents: [], services: [] }
 export function SharingView({ state, refreshState, onAdd }: { state: State; refreshState: RefreshState; onAdd: () => void }) {
   const { data, error, refresh } = useApi<Seedbox>('/seedbox', 30000)
   const { torrents, services } = data ?? none
-  const canShare = state.debrids.some((d) => d.actions.includes('share'))
-  const states = canShare ? filters : filters.filter((f) => f.id !== 'sharing')
+  const canShare = state.debrids.some((d) => !d.noSharing)
+  const states = canShare || torrents.some((t) => t.state === 'sharing') ? filters : filters.filter((f) => f.id !== 'sharing')
   const wide = useMedia('(min-width: 48rem)')
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
   const [provider, setProvider] = useState<Provider>()
@@ -47,8 +47,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
   const toast = useToast()
 
   const all = useMemo(() => torrents.map((s): Row => ({
-    id: `${s.provider}/${s.hash}`, name: s.name, s,
-    canShare: services.some((b) => b.id === s.provider && b.actions.includes('share')),
+    id: path(s), name: s.name, s, canShare: !!services.find((b) => b.id === s.provider)?.actions.length,
   })), [torrents, services])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const matches = (r: Row, id: (typeof filters)[number]['id']) => filters.find((f) => f.id === id)!.states?.includes(r.s.state) ?? true
@@ -90,7 +89,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
         <Segment label="Détail à afficher" value={tab} onChange={setTab} items={[{ value: 'general', label: 'Général' }, { value: 'files', label: 'Fichiers' }]} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5" tabIndex={0} role="region" aria-label="Contenu du détail">
-        {tab === 'general' ? <SharingGeneral s={current.s} canShare={current.canShare} /> : <SharingFiles key={current.id + current.s.state} s={current.s} refresh={refresh} />}
+        {tab === 'general' ? <SharingGeneral {...current} /> : <SharingFiles key={current.id + current.s.state} s={current.s} refresh={refresh} />}
       </div>
     </>
   )
@@ -160,7 +159,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
               wide ? (
                 <DataTable
                   rows={shown}
-                  columns={canShare ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded'].includes(c.id))}
+                  columns={canShare ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded', 'peers', 'end'].includes(c.id))}
                   opened={opened}
                   open={(id) => setOpened(id === opened ? undefined : id)}
                   sort={sort}

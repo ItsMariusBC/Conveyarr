@@ -1,5 +1,5 @@
 // Conveyarr replaces qBittorrent for Radarr, Sonarr and Prowlarr: torrents go
-// through a seedbox and files come back with aria2.
+// through a debrid service and files come back with aria2.
 package main
 
 import (
@@ -22,6 +22,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
 	"github.com/ItsMariusBC/Conveyarr/internal/server"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
@@ -166,6 +167,7 @@ func run(port string, logs *server.Logs) error {
 		debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return "" }),
 		torbox.New(os.Getenv("TORBOX_API_URL")),
 		alldebrid.New(os.Getenv("ALLDEBRID_API_URL")),
+		premiumize.New(os.Getenv("PREMIUMIZE_API_URL")),
 	}
 	eng, err := engine.New(db, cfg, services, aria, downloads)
 	if err != nil {

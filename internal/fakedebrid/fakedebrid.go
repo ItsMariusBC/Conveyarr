@@ -1,4 +1,4 @@
-// Package fakedebrid imitates the seedbox APIs supported by Conveyarr, for
+// Package fakedebrid imitates the seedbox APIs for
 // tests and for development without an account. Its answers copy those of the
 // real APIs. Each has its own torrents.
 //
@@ -7,6 +7,7 @@
 //
 //	SLOW    not cached: progresses during Delay, one file after the other
 //	DEAD    not cached: never progresses
+//	FAILED  transfer failed (Premiumize and AllDebrid)
 //	BANNED  refused with infringingFile
 //	META    its files are unknown for the first three seconds
 //	PARTIAL only the first file is known at addition
@@ -58,7 +59,8 @@ type Server struct {
 	mu       sync.Mutex
 	torrents map[string]*entry // by torrent ID
 	box      map[string]*entry // the same for TorBox
-	magnets  map[string]*entry // the same for AllDebrid
+	pm       map[string]*entry // Premiumize
+	magnets  map[string]*entry // AllDebrid
 	calls    map[string]int
 	added    int
 }
@@ -68,7 +70,7 @@ type entry struct {
 	added          time.Time
 	created        time.Time
 	files          []file
-	links          int  // asked for, TorBox only
+	links          int  // asked for
 	started        bool // out of TorBox's queue
 	waits          bool // for a slot, TorBox only
 	stopped        bool // no longer seeds, TorBox only
@@ -124,6 +126,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/api/") {
 		s.torbox(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/v2/") {
+		s.premiumize(w, r)
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v2")
@@ -586,7 +592,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
 	id, _, _ := strings.Cut(rest, "/")
 	s.mu.Lock()
 	var path string
-	for _, torrents := range []map[string]*entry{s.torrents, s.box, s.magnets} {
+	for _, torrents := range []map[string]*entry{s.torrents, s.box, s.pm, s.magnets} {
 		for _, e := range torrents {
 			if id == e.id+".zip" {
 				defer zipped(w, slices.Clone(e.files), e.name)

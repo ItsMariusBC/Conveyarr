@@ -35,7 +35,7 @@ func TestAllDebridDownload(t *testing.T) {
 		t.Error(n, "links for two files")
 	}
 	s := r.shared("SLOW")
-	if s.State != "kept" || s.Goal != 0 || s.Required != 0 || s.Until != 0 || r.eng.SeedCount() != 0 {
+	if s.State != "kept" || s.Goal != 0 || s.Required != 0 || s.Until > time.Now().Unix() || r.eng.SeedCount() != 0 {
 		t.Error("unexpected sharing", s)
 	}
 	if err := r.eng.SetPlan(t.Context(), on(s), engine.Plan{Mode: engine.PlanRatio, Ratio: 1})[0]; !errors.Is(err, debrid.ErrUnsupported) {
@@ -116,6 +116,16 @@ func TestAllDebridWithTorBox(t *testing.T) {
 	link, _ := magnet("Partage.mkv")
 	if _, err := r.eng.Share(t.Context(), engine.AddRequest{Magnet: link}); err != nil || r.shared("Partage.mkv").Provider != "torbox" {
 		t.Error("sharing requires a service that can seed", err)
+	}
+	r.seed("Ratio.mkv", 1024)
+	link, _ = magnet("Ratio.mkv")
+	req := engine.AddRequest{Magnet: link, Provider: "alldebrid", Plan: engine.Plan{Mode: engine.PlanRatio, Ratio: 2}}
+	if _, err := r.eng.Add(req); !errors.Is(err, debrid.ErrUnsupported) {
+		t.Error("accepted a ratio on AllDebrid", err)
+	}
+	req.Provider = ""
+	if hash, err := r.eng.Add(req); err != nil || r.where(hash) != "torbox" {
+		t.Error("explicit sharing plan ignored", err)
 	}
 	r.seed("Autre.mkv", 1024)
 	if other := r.add("Autre.mkv"); r.where(other) != "torbox" {

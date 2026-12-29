@@ -2,13 +2,13 @@ import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react'
 import { api, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
 import { StatusBadge } from '../Belt'
-import { bytes, clock, count } from '../format'
+import { bytes, clock, cooldown, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { Alerts, places } from './SettingsAlerts'
-import { AppBones, Apps, SearchOnly } from './SettingsApps'
+import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
-import { Choice, ChoiceBones, Group, LineBones, Section, sections, TextSetting, type SectionId } from './SettingsParts'
+import { ChoiceBones, Group, LineBones, Section, sections, Setting, TextSetting, type SectionId } from './SettingsParts'
 
 function premium(a: Account) {
   if (a.type === 2) return 'Premium à vie'
@@ -17,15 +17,15 @@ function premium(a: Account) {
 }
 
 function sharing({ removeRemote, seedHours: h, seedRatio }: Settings, noSharing: boolean) {
-  if (noSharing) return removeRemote ? 'Retrait après l’import' : 'Torrents conservés'
   if (!removeRemote) return 'Sans fin prévue'
+  if (noSharing) return 'Retrait après l’import'
   if (!h) return 'Jusqu’à l’import'
   return `Pendant ${h % 24 ? `${h} h` : count(h / 24, 'jour')}${seedRatio ? `, ou ratio ${seedRatio.toLocaleString('fr-FR')}` : ''}`
 }
 
-function alerting({ alertShared, alertExpiry, alertFull, alertTo, alertSend }: Settings) {
+function alerting({ alertShared, alertExpiry, alertFull, alertSubscription, alertTo, alertSend }: Settings) {
   const sent = alertTo && alertSend.length ? places[alertTo] : ''
-  if (alertShared || alertExpiry || alertFull) return `Dans Conveyarr${sent && ` et ${sent}`}`
+  if (alertShared || alertExpiry || alertFull || alertSubscription) return `Dans Conveyarr${sent && ` et ${sent}`}`
   return sent ? `Vers ${sent}` : 'Aucune alerte'
 }
 
@@ -46,8 +46,7 @@ export function SettingsView({ section, state, refreshState, session }: {
   const asked = sections.find((s) => s.id === section)
   const current = asked ?? (wide ? sections[0] : undefined)
   const services = state?.debrids ?? []
-  const withoutSharing = services.filter((d) => !d.actions.includes('share')).map((d) => d.id)
-  const noSharing = services.length > 0 && withoutSharing.length === services.length
+  const unmanaged = services.filter((d) => d.noSharing).map((d) => d.id)
   const refused = services.filter((d) => d.account && !d.account.ok).map((d) => d.id)
   const apps = state?.apps ?? []
   const missing = apps.filter((a) => !a.connected).length
@@ -59,9 +58,10 @@ export function SettingsView({ section, state, refreshState, session }: {
     debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
       : refused.length ? { text: `${names(refused)} à vérifier`, tone: 'text-error' }
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
-    applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
+    applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' }
+      : { text: apps.length > 2 ? `${apps.length} applications connectées` : apps.map((a) => a.name).join(', ') || 'Aucune application' },
     telechargement: Object.keys(changes).length ? unsaved : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
-    partage: Object.keys(seeding).length ? unsaved : { text: sharing(data, noSharing) },
+    partage: Object.keys(seeding).length ? unsaved : { text: sharing(data, unmanaged.length > 0 && unmanaged.length === services.length) },
     alertes: { text: alerting(data) },
     compte: { text: data.username },
   }
@@ -106,7 +106,7 @@ export function SettingsView({ section, state, refreshState, session }: {
               <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
             </Section>
             <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
-            <Seeding settings={data} withoutSharing={withoutSharing} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
+            <Seeding unmanaged={unmanaged} settings={data} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
             <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
             <Section id="compte" hidden={current?.id !== 'compte'}>
               <Credentials username={data.username} />
@@ -132,7 +132,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
     case 'debrideur':
       return (
         <>
-          <Group><ChoiceBones control="sm:w-56" /></Group>
+          <Group><LineBones control="h-10! w-48 max-w-full" long /></Group>
           {(state?.debrids.length ? state.debrids : [undefined]).map((d, i) => (
             <Group key={i} title={d ? debrids[d.id].name : <Bone className="my-1 w-24" />}>{small}{d?.account?.limits && small}<LineBones control="h-10! w-26" /></Group>
           ))}
@@ -141,7 +141,10 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
     case 'applications':
       return (
         <>
-          <Group>{(state?.apps.length ? state.apps : [0, 0]).map((_, i) => <AppBones key={i} />)}<div className="flex items-center"><Bone className="w-40" /></div></Group>
+          <Group>
+            {state?.apps.map((a) => <AppBones key={a.id} />)}
+            <AppChoices />
+          </Group>
           <SearchOnly apps={state?.apps ?? []} />
           <Group title="Adresse de Conveyarr">{text}</Group>
         </>
@@ -231,12 +234,12 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   }
 
   const current = inUse(settings)
-  let status = 'Tu peux aussi utiliser plusieurs services ensemble.'
+  let status = 'Choisis un débrideur ou utilise plusieurs comptes ensemble.'
   if (busy) status = 'Vérification…'
   else if (shown === 'together') {
-    status = settings.together && current.length > 1 ? `${names(current)} sont utilisés ensemble. Le moins chargé passe en premier.`
-      : settings.hasKey ? `Ajoute une clé pour utiliser un autre service avec ${debrids[settings.provider].name}.`
-      : 'Enregistre les clés des services à utiliser ensemble.'
+    status = settings.savedKeys.length < 2 ? 'Enregistre au moins deux clés pour utiliser plusieurs services.'
+      : used === 'together' ? `${names(current)} sont actifs. Le moins chargé passe en premier.`
+      : `${names(current)} reste utilisé seul jusqu’à la connexion des autres comptes.`
   } else if (shown !== used) {
     status = !settings.hasKey ? `Enregistre ta clé ${debrids[shown].name} pour l’utiliser.`
       : `${names(current)} ${current.length > 1 ? 'restent utilisés' : 'reste utilisé'} tant que ${debrids[shown].name} n’est pas connecté.`
@@ -244,17 +247,19 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   return (
     <>
       <Group>
-        <Choice label="Service" hint={status}>
-          <select aria-label="Service" className="select w-full sm:w-56" value={shown} disabled={!!busy} onChange={(e) => choose(e.target.value as Use)}>
-            {providers.map((id) => <option key={id} value={id}>{debrids[id].name}</option>)}
-            <option value="together">Plusieurs services</option>
-          </select>
-        </Choice>
+        <Setting label="Service" hint={status} long>
+          {(id, hint) => (
+            <select id={id} aria-describedby={hint} value={shown} disabled={!!busy} onChange={(e) => choose(e.target.value as Use)} className="select w-full">
+              {providers.map((id) => <option key={id} value={id}>{debrids[id].name}</option>)}
+              <option value="together">Plusieurs services</option>
+            </select>
+          )}
+        </Setting>
       </Group>
       {(shown === 'together' ? providers : [shown]).map((id) => {
         const saved = !missing.includes(id)
         // A saved key that was refused can be tried again.
-        const retry = shown !== used && saved && (shown !== 'together' || id !== settings.provider)
+        const retry = shown !== used && saved && (shown !== 'together' || error?.provider === id)
         return (
           <Access
             key={id}
@@ -271,7 +276,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
             error={error?.provider === id ? error.text : undefined}
             busy={busy === id}
             disabled={!!busy || !keys[id]?.trim() && !retry}
-            action={shown === used || shown === 'together' && !retry ? 'Enregistrer la clé' : shown === 'together' ? 'Utiliser ensemble' : `Utiliser ${debrids[id].name}`}
+            action={shown === used || shown === 'together' && !retry ? 'Enregistrer la clé' : `Utiliser ${shown === 'together' ? 'les comptes enregistrés' : debrids[id].name}`}
             onSubmit={() => start(id, keys[id])}
           />
         )
@@ -310,8 +315,9 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   const hint = useId()
   const { name, site, keys } = debrids[id]
   const account = debrid?.account
-  const { dayCount, daySize } = account?.limits ?? {}
-  const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : debrid?.error
+  const { dayCount, daySize, usagePercent } = account?.limits ?? {}
+  const resume = cooldown(account?.cooldownUntil)
+  const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : resume && debrid?.full ? undefined : debrid?.error
   const open = value !== undefined || !saved || retry || !!problem || !!error
   const replace = useRef<HTMLButtonElement>(null)
   const wasOpen = useRef(open)
@@ -327,11 +333,14 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
         <div className="flex items-center justify-between gap-6 text-sm">
           <div className="min-w-0">
             <p className="font-medium">{premium(account)}</p>
-            <p className="mt-0.5 text-muted tabular-nums">{account.limitsAt ? `Quotas relevés à ${clock(account.limitsAt)}` : 'Aucun quota indiqué.'}</p>
+            <p className="mt-0.5 text-muted tabular-nums">{resume ? `Reprise le ${resume}` : account.limitsAt ? `Quotas relevés à ${clock(account.limitsAt)}` : 'Aucun quota indiqué.'}</p>
           </div>
-          <StatusBadge status={debrid?.full ? { label: 'Plein', tone: 'warn' } : { label: 'Connecté', tone: 'good' }} />
+          <StatusBadge status={resume ? { label: 'En pause', tone: 'warn' } : debrid?.full ? { label: 'Plein', tone: 'warn' } : { label: 'Connecté', tone: 'good' }} />
         </div>
       ) : checking && !problem && small}
+      {account?.ok && usagePercent && !dayCount && !daySize && (
+        <Quota label="Quota utilisé" {...usagePercent} percent />
+      )}
       {account?.ok && (dayCount || daySize) && (
         <div className="grid content-center gap-x-8 gap-y-4 sm:grid-cols-2">
           {dayCount && <Quota label="Torrents du jour" {...dayCount} />}
@@ -375,12 +384,12 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   )
 }
 
-function Quota({ label, current, value, format = (n) => n.toLocaleString('fr-FR') }: { label: string; current: number; value: number; format?: (n: number) => string }) {
+function Quota({ label, current, value, percent, format = (n) => n.toLocaleString('fr-FR') }: { label: string; current: number; value: number; percent?: boolean; format?: (n: number) => string }) {
   return (
     <div className="text-sm">
       <p className="flex justify-between gap-4">
         <span className="text-muted">{label}</span>
-        <span className="tabular-nums">{format(current)} sur {format(value)}</span>
+        <span className="tabular-nums">{percent ? `${format(current)} %` : `${format(current)} sur ${format(value)}`}</span>
       </p>
       <progress aria-label={label} className="progress mt-2 h-1.5" value={current} max={value} />
     </div>

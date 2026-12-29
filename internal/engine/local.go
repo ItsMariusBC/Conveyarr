@@ -115,6 +115,7 @@ func (e *Engine) localTick() {
 		case st.State == "error":
 			f.GID, f.speed, f.conns = "", 0, 0
 			forget = append(forget, gid)
+			f.badLength = st.Total > 0 && st.Total != f.Size && f.Completed == 0 && !f.resumed
 			e.fileFailed(it, f, st.ErrorCode, st.ErrorText)
 		case st.State != "paused":
 			if it.Paused {
@@ -328,8 +329,15 @@ func (e *Engine) start(r ref, set Settings) {
 		it.setFailed(FailLocal, "sauvegarde du téléchargement impossible : "+err.Error())
 		return
 	}
+	tuning := set.Tuning()
+	if b.dl.ID() == "torbox" {
+		// Avoid a full GET before the ranges. Some hosts refuse HEAD or give a wrong length.
+		split := tuning.Connections > 1 && f.Size >= 2*(int64(tuning.MinSplitMB)<<20)
+		tuning.UseHead = split && f.retries == 0 && !f.sizeRetried
+		tuning.RemoveControl, f.badLength = f.badLength, false
+	}
 	e.mu.Unlock()
-	err = e.Aria.Add(e.ctx, gid, url, filepath.Dir(path), filepath.Base(path), set.Tuning())
+	err = e.Aria.Add(e.ctx, gid, url, filepath.Dir(path), filepath.Base(path), tuning)
 	e.mu.Lock()
 	if f.GID != gid {
 		return // already scheduled to stop
@@ -551,7 +559,8 @@ func (e *Engine) publish(it *Item) error {
 		return err
 	}
 	src, base := e.partDir(it), e.categoryPath(it.Category)
-	name := folderName(it.Name)
+	original := e.folderName(it)
+	name := original
 	for n := 1; ; n++ {
 		_, err := os.Lstat(filepath.Join(base, name))
 		if err != nil && !os.IsNotExist(err) {
@@ -560,9 +569,9 @@ func (e *Engine) publish(it *Item) error {
 		if os.IsNotExist(err) && !e.reserved(it, base, name) {
 			break
 		}
-		name = fmt.Sprintf("%s [%s]", folderName(it.Name), it.Hash[:8])
+		name = fmt.Sprintf("%s [%s]", original, it.Hash[:8])
 		if n > 1 {
-			name = fmt.Sprintf("%s [%s-%d]", folderName(it.Name), it.Hash[:8], n)
+			name = fmt.Sprintf("%s [%s-%d]", original, it.Hash[:8], n)
 		}
 	}
 	it.SavePath, it.Folder, it.Stage = base, name, ".conveyarr-"+RandomToken(16)
