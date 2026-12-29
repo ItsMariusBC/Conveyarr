@@ -23,6 +23,10 @@ func TestUsenet(t *testing.T) {
 			if r.FormValue("post_processing") != "-1" || r.FormValue("add_only_if_cached") != "true" || r.FormValue("seed") != "" || r.FormValue("magnet") != "" || r.FormValue("details") != "true" {
 				t.Error("wrong Usenet options")
 			}
+			if r.FormValue("link") == "https://example.org/id.nzb" {
+				fmt.Fprint(w, `{"success":true,"data":[{"id":15,"hash":"abc"}]}`)
+				return
+			}
 			if r.FormValue("link") == "https://example.org/a.nzb" {
 				fmt.Fprint(w, `{"success":true,"data":[{"usenetdownload_id":14,"hash":"abc"}]}`)
 				return
@@ -88,6 +92,12 @@ func TestUsenet(t *testing.T) {
 	linked, err := u.Add(ctx, debrid.Request{Link: "https://example.org/a.nzb", CachedOnly: true})
 	if err != nil || linked.ID != "14" {
 		t.Fatal(linked, err)
+	}
+	if linked, err := u.Add(ctx, debrid.Request{Link: "https://example.org/id.nzb", CachedOnly: true}); err != nil || linked.ID != "15" {
+		t.Error(linked, err)
+	}
+	if len(u.Actions()) != 0 {
+		t.Error("Usenet cannot be shared")
 	}
 	list, err := u.List(ctx, []string{got.ID, "5", "6"})
 	if err != nil || !list["6"].Failed || list["5"].Percent >= 100 || list[got.ID].ID != "14" {

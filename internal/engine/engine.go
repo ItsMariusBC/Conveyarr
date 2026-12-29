@@ -66,7 +66,6 @@ type rejection struct {
 
 // removal is a torrent to delete from the seedbox, not before After.
 type removal struct {
-	Source      string    `json:"source,omitempty"`
 	RemoteHash  string    `json:"remoteHash,omitempty"`
 	Private     bool      `json:"private,omitempty"`
 	SeedMinutes int       `json:"seedMinutes,omitempty"`
@@ -196,6 +195,7 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 			return nil, err
 		}
 	}
+	e.restoreHashes()
 	for _, name := range cats {
 		e.categories[name] = e.freeCategoryDir(name)
 	}
@@ -893,6 +893,10 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			return
 		}
 	}
+	if t.Failed && t.ErrorString != "" {
+		it.setFailed(FailSubmission, e.service(it)+" : "+t.ErrorString)
+		return
+	}
 	switch {
 	case t.ErrorString != "":
 		it.notice = e.service(it) + " : " + t.ErrorString
@@ -941,19 +945,8 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			it.replan(fs, set)
 		}
 		if !it.Incomplete && !it.Choosing && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
-			var excluded []string
-			video := false
-			for _, f := range it.Files {
-				ext := strings.ToLower(filepath.Ext(f.Path))
-				video = video || videoExt[ext]
-				if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
-					excluded = append(excluded, ext)
-				}
-			}
-			if list := strings.Join(excluded, ", "); video {
-				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce transfert ("+list+"). Corrige les extensions, puis réessaie.")
-			} else {
-				it.setFailed(FailNoFiles, "Ce transfert ne contient aucune vidéo, seulement des fichiers exclus ("+list+").")
+			it.excluded(set)
+			if it.ErrorKind == FailNoFiles {
 				kick(e.kickArr)
 			}
 			return
@@ -977,7 +970,7 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 	for _, f := range it.Files {
 		old[f.Path] = f
 	}
-	it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
+	it.Files = planFiles(fs, set.ignoredExtensions(it.Category), set.SkipSamples)
 	if it.Wanted != nil {
 		for _, f := range it.Files {
 			f.Skip = !slices.Contains(it.Wanted, f.Path)
@@ -1163,7 +1156,7 @@ func (e *Engine) remoteTick(b *seedbox) {
 		if id == "" || it.Account != b.account || it.Paused || it.busy || it.Removing != nil {
 			continue
 		}
-		retention := it.Source == "" && (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
+		retention := b.canShare() && (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
 		if it.Phase != Remote && it.Phase != Local && !retention {
 			continue
 		}

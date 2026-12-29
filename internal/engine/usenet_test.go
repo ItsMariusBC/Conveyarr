@@ -3,11 +3,15 @@ package engine_test
 import (
 	"crypto/sha1"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 )
@@ -16,7 +20,14 @@ const nzb = `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nz
 
 func TestUsenetDownload(t *testing.T) {
 	r := newRig(t, func(s *engine.Settings) { together(s); s.Usenet = true; s.SeedHours = 72 })
-	film := r.seed("QUEUED.Film/Film.mkv", 2<<20)
+	var heads atomic.Int32
+	r.fake.Fault = func(q *http.Request) (int, string) {
+		if q.Method == "HEAD" && strings.HasPrefix(q.URL.Path, "/dl/") {
+			heads.Add(1)
+		}
+		return 0, ""
+	}
+	film := r.seed("QUEUED.Film/Film.mkv", 10<<20)
 	r.seed("QUEUED.Film/note.txt", 50)
 	req := engine.AddRequest{File: []byte(nzb), NZB: "QUEUED.Film.nzb", Category: "radarr", Paused: true}
 	hash, err := r.eng.Add(req)
@@ -37,6 +48,9 @@ func TestUsenetDownload(t *testing.T) {
 	}
 	r.until("aria2", 35*time.Second, r.phase(hash, engine.Done))
 	r.same("radarr/QUEUED.Film/Film.mkv", film)
+	if heads.Load() == 0 {
+		t.Error("aria2 did not check the TorBox file size before splitting")
+	}
 	stats := r.stats("all")
 	if stats.Done != 1 || stats.Received != int64(len(film)) || len(stats.Biggest) != 1 || stats.Biggest[0].Source != engine.Usenet || stats.Biggest[0].Provider != "torbox" {
 		t.Error(stats.Biggest, stats.Done, stats.Received)
@@ -136,5 +150,28 @@ func TestUsenetExistingNZB(t *testing.T) {
 	}
 	if len(r.fake.BoxNames()) != 1 || r.fake.Calls()["torbox/usenet/controlusenetdownload"] != 0 {
 		t.Fatal("foreign NZB deleted")
+	}
+}
+
+func TestUsenetMedia(t *testing.T) {
+	for kind, file := range map[string]string{arr.Lidarr: "01 Sample.flac", arr.Readarr: "Volume.txt", arr.Whisparr: "Clip.mkv"} {
+		t.Run(kind, func(t *testing.T) {
+			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+			}))
+			t.Cleanup(app.Close)
+			r := newRig(t, func(s *engine.Settings) {
+				onTorBox(s)
+				s.Usenet = true
+				s.Arrs = []arr.Instance{{ID: "one", Kind: kind, Name: kind, URL: app.URL, Category: "media"}}
+			})
+			data := r.seed("Release/"+file, 200)
+			hash, err := r.eng.Add(engine.AddRequest{File: []byte(nzb), NZB: "Release.nzb", Category: "media"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.until("publication", 20*time.Second, r.phase(hash, engine.Done))
+			r.same("media/Release/"+file, data)
+		})
 	}
 }

@@ -51,6 +51,7 @@ var french = map[string]string{
 	"PLAN_RESTRICTED_FEATURE": "ton abonnement ne donne pas accès à cette fonction",
 	"UPGRADE_REQUIRED":        "ton abonnement ne donne pas accès à cette fonction",
 	"MONTHLY_LIMIT":           "limite mensuelle de téléchargements atteinte",
+	"COOLDOWN_LIMIT":          "ton compte est en pause",
 	"DOWNLOAD_TOO_LARGE":      "torrent trop gros pour ton abonnement",
 	"DOWNLOAD_NOT_CACHED":     "le torrent n'est pas dans le cache",
 	"AIRLOCK_LIMIT_REACHED":   "l'espace protégé (Airlock) de ton abonnement est plein",
@@ -182,16 +183,31 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 	if code == "floodDetected" {
 		e.RetryAt = c.Block(endpoint, debrid.RetryAfter(res.Header.Get("Retry-After"), time.Minute))
 	}
+	if endpoint == "add" && env.Error == "COOLDOWN_LIMIT" {
+		var data struct {
+			Until string `json:"cooldown_until"`
+		}
+		json.Unmarshal(env.Data, &data)
+		until := unix(data.Until)
+		if until <= time.Now().Unix() {
+			a, _ := c.Account(ctx)
+			until = a.CooldownUntil
+		}
+		if until > time.Now().Unix() {
+			e.RetryAt = time.Unix(until, 0)
+		}
+	}
 	return e
 }
 
 // Account returns the user's account.
 func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
 	var u struct {
-		ID      int64  `json:"id"`
-		Email   string `json:"email"`
-		Plan    int    `json:"plan"` // 0 is the free one
-		Expires string `json:"premium_expires_at"`
+		ID       int64  `json:"id"`
+		Email    string `json:"email"`
+		Plan     int    `json:"plan"` // 0 is the free one
+		Expires  string `json:"premium_expires_at"`
+		Cooldown string `json:"cooldown_until"`
 	}
 	if err := c.do(ctx, "GET", "account", "user/me", nil, "", &u); err != nil {
 		return debrid.Account{}, err
@@ -202,6 +218,9 @@ func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
 	a := debrid.Account{ID: strconv.FormatInt(u.ID, 10), Username: cmp.Or(u.Email, "TorBox"), AccountType: min(u.Plan, 1)}
 	if at, err := time.Parse(time.RFC3339, u.Expires); err == nil {
 		a.PremiumLeft = max(0, int64(time.Until(at).Seconds()))
+	}
+	if until := unix(u.Cooldown); until > time.Now().Unix() {
+		a.CooldownUntil = until
 	}
 	return a, nil
 }
@@ -512,11 +531,8 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	w.WriteField("details", "true")
 	w.WriteField("add_only_if_cached", strconv.FormatBool(r.CachedOnly))
 	w.Close()
-	var added creation
-	err := c.do(ctx, "POST", "add", path, &buf, w.FormDataContentType(), &added)
-	if c.usenet {
-		added.ID = added.UsenetID
-	}
+	var data json.RawMessage
+	err := c.do(ctx, "POST", "add", path, &buf, w.FormDataContentType(), &data)
 	if code := debrid.Code(err); code == "DUPLICATE_ITEM" || code == "DIFF_ISSUE" {
 		// The account, or its queue, may already have it.
 		rows, listErr := c.all(ctx)
@@ -536,18 +552,43 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 			return old.torrent(), nil
 		}
 	}
-	hash := added.Hash
-	if !c.usenet && hash == "" {
-		hash = r.Hash
+	if err != nil {
+		return debrid.Torrent{}, err
+	}
+	// TorBox can return a list with id instead of the service-specific field.
+	if data[0] == '{' {
+		data = append(append([]byte{'['}, data...), ']')
+	}
+	type addition struct {
+		Hash      string `json:"hash"`
+		TorrentID int64  `json:"torrent_id"`
+		UsenetID  int64  `json:"usenetdownload_id"`
+		ID        int64  `json:"id"`
+		Queued    int64  `json:"queued_id"`
+		Details   *row   `json:"details"`
+	}
+	var results []addition
+	if err := json.Unmarshal(data, &results); err != nil {
+		return debrid.Torrent{}, errors.New("réponse TorBox illisible")
+	}
+	i := slices.IndexFunc(results, func(a addition) bool {
+		return len(results) == 1 || r.Hash != "" && strings.EqualFold(a.Hash, r.Hash)
+	})
+	if i < 0 {
+		return debrid.Torrent{}, errors.New("téléchargement absent de la réponse TorBox")
+	}
+	added := results[i]
+	hash, id := cmp.Or(added.Hash, r.Hash), cmp.Or(added.TorrentID, added.ID)
+	if c.usenet {
+		// The local SHA-1 cannot stand in for TorBox's hash.
+		hash, id = added.Hash, cmp.Or(added.UsenetID, added.ID)
 	}
 	switch {
-	case err != nil:
-		return debrid.Torrent{}, err
 	case added.Details != nil && added.Details.ID > 0:
 		added.Details.Hash = cmp.Or(added.Details.Hash, hash)
 		return added.Details.torrent(), nil
-	case added.ID > 0:
-		return row{ID: added.ID, Hash: hash}.torrent(), nil
+	case id > 0:
+		return row{ID: id, Hash: hash}.torrent(), nil
 	case added.Queued > 0:
 		t := row{ID: added.Queued, Hash: hash, queued: true}.torrent()
 		if r.NoQueue {
@@ -594,6 +635,9 @@ func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
 
 // Actions implements debrid.Client.
 func (c *Client) Actions() []string {
+	if c.usenet {
+		return nil
+	}
 	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport}
 }
 

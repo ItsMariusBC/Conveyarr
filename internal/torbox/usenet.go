@@ -6,7 +6,6 @@ import (
 	"crypto/md5"
 	"encoding/json"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,31 +18,6 @@ func (c *Client) Usenet() debrid.Client {
 	copy := *c
 	copy.usenet = true
 	return &copy
-}
-
-type creation struct {
-	Hash     string `json:"hash"`
-	ID       int64  `json:"torrent_id"`
-	UsenetID int64  `json:"usenetdownload_id"`
-	Queued   int64  `json:"queued_id"`
-	Details  *row   `json:"details"`
-}
-
-// The schema describes an object, but some responses wrap it in a list.
-func (a *creation) UnmarshalJSON(raw []byte) error {
-	type result creation
-	if raw[0] != '[' {
-		return json.Unmarshal(raw, (*result)(a))
-	}
-	var list []result
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return err
-	}
-	if len(list) != 1 {
-		return errors.New("ajout TorBox sans identifiant unique")
-	}
-	*a = creation(list[0])
-	return nil
 }
 
 // TorBox can identify an NZB by an article ID even when two indexers

@@ -12,6 +12,7 @@ export interface Row {
   id: string
   name: string
   s: Shared
+  canShare: boolean
 }
 
 const states: Record<Shared['state'], Status> = {
@@ -44,11 +45,11 @@ export const columns: Column<Row>[] = [
   { id: 'name', label: 'Nom', className: '', value: (r) => r.name, cell: (r) => r.name },
   { id: 'size', label: 'Taille', className: 'w-22 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.size, cell: ({ s }) => size(s.size) },
   { id: 'state', label: 'État', className: 'w-40', value: ({ s }) => states[s.state].label, cell: ({ s }) => <StatusBadge status={states[s.state]} /> },
-  { id: 'ratio', label: 'Ratio', className: 'w-18 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.ratio, cell: ({ s }) => ratio(s.ratio) },
+  { id: 'ratio', label: 'Ratio', className: 'w-18 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.ratio, cell: ({ s, canShare }) => canShare && ratio(s.ratio) },
   { id: 'upSpeed', label: 'Envoi', className: 'w-24 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.upSpeed, cell: ({ s }) => s.upSpeed > 0 && speed(s.upSpeed) },
   { id: 'end', label: 'Fin du partage', className: 'w-52 hidden @min-[58rem]:table-cell', cellClass: 'truncate tabular-nums', value: ({ s }) => !s.managed || s.plan.mode === 'keep' ? Infinity : s.until ?? 1e12, cell: ({ s }) => <span title={ending(s)}>{ending(s, s.goal ? day : when)}</span> },
   { id: 'uploaded', label: 'Envoyé', className: 'w-24 text-right hidden @min-[64rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.uploaded, cell: ({ s }) => size(s.uploaded) },
-  { id: 'peers', label: 'Pairs', className: 'w-18 text-right hidden @min-[70rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.peers, cell: ({ s }) => s.peers },
+  { id: 'peers', label: 'Pairs', className: 'w-18 text-right hidden @min-[70rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.peers, cell: ({ s, canShare }) => canShare && s.peers },
   { id: 'service', label: 'Débrideur', className: 'w-28 hidden @min-[78rem]:table-cell', value: ({ s }) => debrids[s.provider].name, cell: ({ s }) => debrids[s.provider].name },
   { id: 'added', label: 'Ajouté', className: 'w-46 hidden @min-[92rem]:table-cell', cellClass: 'text-muted tabular-nums', value: ({ s }) => s.addedAt ?? 0, cell: ({ s }) => s.addedAt && when(s.addedAt) },
 ]
@@ -56,15 +57,15 @@ export const columns: Column<Row>[] = [
 export function SharingCards({ rows, open }: { rows: Row[]; open: (id: string) => void }) {
   return (
     <ul className="divide-y divide-base-300">
-      {rows.map(({ id, name, s }) => (
+      {rows.map(({ id, name, s, canShare }) => (
         <li key={id} className="[contain-intrinsic-size:auto_7rem] [content-visibility:auto]">
           <button type="button" aria-haspopup="dialog" onClick={() => open(id)} className="block w-full cursor-pointer space-y-2 px-4 py-3 text-left">
             <span className="block text-sm font-medium wrap-anywhere"><Name>{name}</Name></span>
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
               <StatusBadge status={states[s.state]} />
-              {[`Ratio ${ratio(s.ratio)}`, size(s.size), s.upSpeed > 0 && speed(s.upSpeed), debrids[s.provider].name].filter(Boolean).join(' · ')}
+              {[canShare && `Ratio ${ratio(s.ratio)}`, size(s.size), s.upSpeed > 0 && speed(s.upSpeed), debrids[s.provider].name].filter(Boolean).join(' · ')}
             </span>
-            <span className="block text-xs text-muted tabular-nums">Fin du partage : {ending(s).toLowerCase()}</span>
+            <span className="block text-xs text-muted tabular-nums">{canShare ? 'Fin du partage' : 'Retrait'} · {ending(s).toLowerCase()}</span>
           </button>
         </li>
       ))}
@@ -72,17 +73,17 @@ export function SharingCards({ rows, open }: { rows: Row[]; open: (id: string) =
   )
 }
 
-export function SharingGeneral({ s }: { s: Shared }) {
+export function SharingGeneral({ s, canShare }: Row) {
   const service = debrids[s.provider].name
   const facts: [string, ReactNode, boolean?][] = [
     ['État', states[s.state].label],
     ['Reçu', s.percent < 100 && [percent(s.percent / 100), s.speed > 0 && speed(s.speed)].filter(Boolean).join(' · ')],
-    ['Ratio', ratio(s.ratio)],
+    ['Ratio', canShare && ratio(s.ratio)],
     ['Envoyé', size(s.uploaded)],
     ['Vitesse d’envoi', s.upSpeed > 0 && speed(s.upSpeed)],
-    ['Pairs', s.seeds ? `${s.peers}, dont ${count(s.seeds, 'source')}` : String(s.peers)],
+    ['Pairs', !canShare ? null : s.seeds ? `${s.peers}, dont ${count(s.seeds, 'source')}` : String(s.peers)],
     ['Taille', size(s.size)],
-    ['Fin du partage', ending(s)],
+    [canShare ? 'Fin du partage' : 'Retrait', ending(s)],
     ['Minimum demandé', s.required && when(s.required)],
     ['Débrideur', service],
     [`Gardé par ${service}`, s.protected ? 'Sans limite' : s.expires && `Jusqu’au ${when(s.expires)}`],
@@ -91,7 +92,7 @@ export function SharingGeneral({ s }: { s: Shared }) {
     ['Type', s.private && 'Tracker privé'],
     ['Tracker', s.tracker, true],
     ['Message du tracker', s.trackerMessage, true],
-    ['Empreinte', <a href={s.magnet} title="Ouvrir le magnet" className="link font-mono text-xs">{s.hash}</a>, true],
+    ['Empreinte', s.hash && <a href={s.magnet} title="Ouvrir le magnet" className="link font-mono text-xs">{s.hash}</a>, true],
   ]
   return (
     <div className="space-y-5">

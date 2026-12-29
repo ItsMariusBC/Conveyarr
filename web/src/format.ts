@@ -30,6 +30,8 @@ const dateTime = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'shor
 const dateOnly = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })
 const timeOnly = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 export const when = (unix: number) => dateTime.format(unix * 1000)
+const shortDate = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+export const cooldown = (until?: number, short = false) => until && until * 1000 > Date.now() ? (short ? shortDate : dateTime).format(until * 1000) : undefined
 export const day = (unix: number) => dateOnly.format(unix * 1000)
 const hourOnly = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' })
 export const hour = (unix: number) => hourOnly.format(unix * 1000)

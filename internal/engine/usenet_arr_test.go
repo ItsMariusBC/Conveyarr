@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
 
 func TestReportUsenetFailure(t *testing.T) {
@@ -45,7 +47,19 @@ func TestUsenetImport(t *testing.T) {
 	it.Source, it.RemoteHash, it.Phase, it.DoneAt = Usenet, "remote", Done, time.Unix(200, 0)
 	it.RemoteDoneAt = time.Now()
 	e.arrTick()
-	if !it.Imported || it.RemoteID != "" || len(e.removals) != 1 || !e.removals[0].due(e.Config.Get(), 0) || e.removals[0].wasShared(e.Config.Get()) {
+	box := seedbox{dl: torbox.New("").Usenet()}
+	if !it.Imported || it.RemoteID != "" || len(e.removals) != 1 || !box.due(e.removals[0], e.Config.Get(), 0) || box.canShare() {
 		t.Error("NZB not released after import", e.removals)
+	}
+}
+
+func TestUsenetDoesNotEndSharing(t *testing.T) {
+	e := fileEngine(t)
+	e.use(torbox.New(""))
+	b := e.boxes[0]
+	b.quota = rejection{Place: true, Until: time.Now().Add(time.Hour)}
+	e.items[it40] = &Item{Hash: it40, Source: Usenet, Want: "torbox", Phase: Pending}
+	if len(e.waiting(b, e.Config.Get())) != 0 {
+		t.Error("NZB waiting for a torrent slot")
 	}
 }

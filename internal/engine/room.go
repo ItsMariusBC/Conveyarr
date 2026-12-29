@@ -23,7 +23,7 @@ const (
 func (e *Engine) waiting(b *seedbox, set Settings) []string {
 	var out []string
 	for _, it := range e.items {
-		if it.Paused || it.busy || it.Removing != nil {
+		if it.Source != b.source || it.Paused || it.busy || it.Removing != nil {
 			continue
 		}
 		queued := it.Phase == Remote && it.Account == b.account && it.remoteStatus == debrid.StatusQueued

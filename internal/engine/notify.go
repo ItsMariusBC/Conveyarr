@@ -52,6 +52,7 @@ var kinds = []struct {
 	{AlertShared, "Partage", "#2b9c8f", "seedling", true},
 	{AlertExpiry, "Expiration", "#e8a33d", "hourglass_flowing_sand", true},
 	{AlertFull, "Compte", "#e8a33d", "warning", true},
+	{AlertSubscription, "Abonnement", "#4a90e2", "calendar", true},
 	{AlertProblem, "Problème", "#e5484d", "rotating_light", true},
 }
 
@@ -461,6 +462,9 @@ func Preview(kind string, set Settings) (Message, bool) {
 		n.Title, n.Names = "TorBox va supprimer un torrent d’ici trois jours", []string{release}
 	case AlertFull:
 		n.Title = "TorBox est plein, 2 transferts attendent une place"
+	case AlertSubscription:
+		n.Title = "Ton abonnement TorBox expire d’ici 7 jours"
+		return n.message(set, arr.Media{}), true
 	case AlertProblem:
 		n.Title = "Radarr ne répond plus, les imports attendent"
 	default:

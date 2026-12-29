@@ -6,12 +6,24 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConnectUsenet(t *testing.T) {
-	for _, kind := range []string{Radarr, Sonarr} {
-		t.Run(kind, func(t *testing.T) {
-			category := map[string]string{Radarr: "movieCategory", Sonarr: "tvCategory"}[kind]
+	for _, tc := range []struct{ kind, api, category, protocol string }{
+		{Radarr, "v3", "movieCategory", "usenet"},
+		{Sonarr, "v3", "tvCategory", "usenet"},
+		{Lidarr, "v1", "musicCategory", "UsenetDownloadProtocol"},
+		{Readarr, "v1", "musicCategory", "usenet"},
+		{Whisparr, "v3", "tvCategory", "usenet"},
+		{Whisparr, "v3", "movieCategory", "usenet"},
+	} {
+		t.Run(tc.kind+"/"+tc.category, func(t *testing.T) {
+			category, path := tc.category, "/base/api/"+tc.api+"/downloadclient"
+			q := QueueItem{ID: 1, Client: "Conveyarr Usenet", Protocol: tc.protocol, Added: time.Now()}
+			if !q.Reportable(q.Client, "usenet", q.Added) || q.Reportable(q.Client, "torrent", q.Added) {
+				t.Error("wrong protocol for failure report")
+			}
 			clients := map[string]downloadClient{}
 			save := func(w http.ResponseWriter, r *http.Request) {
 				var c downloadClient
@@ -29,18 +41,18 @@ func TestConnectUsenet(t *testing.T) {
 				clients[impl] = c
 				json.NewEncoder(w).Encode(c)
 			}
-			i := serve(t, kind, map[string]http.HandlerFunc{
-				"GET /base/api/v3/downloadclient": func(w http.ResponseWriter, r *http.Request) {
+			i := serve(t, tc.kind, map[string]http.HandlerFunc{
+				"GET " + path: func(w http.ResponseWriter, r *http.Request) {
 					list := []downloadClient{}
 					for _, c := range clients {
 						list = append(list, c)
 					}
 					json.NewEncoder(w).Encode(list)
 				},
-				"GET /base/api/v3/downloadclient/schema": body(strings.ReplaceAll(strings.TrimSuffix(schema, "]")+`,{"implementation":"Sabnzbd","protocol":"usenet","fields":[{"name":"host"},{"name":"port"},{"name":"useSsl"},{"name":"urlBase"},{"name":"apiKey"},{"name":"username"},{"name":"password"},{"name":"movieCategory"}]}]`, "movieCategory", category)),
-				"POST /base/api/v3/downloadclient":       save,
-				"PUT /base/api/v3/downloadclient/1":      save,
-				"PUT /base/api/v3/downloadclient/2":      save,
+				"GET " + path + "/schema": body(strings.NewReplacer("movieCategory", category, "usenet", tc.protocol).Replace(strings.TrimSuffix(schema, "]") + `,{"implementation":"Sabnzbd","protocol":"usenet","fields":[{"name":"host"},{"name":"port"},{"name":"useSsl"},{"name":"urlBase"},{"name":"apiKey"},{"name":"username"},{"name":"password"},{"name":"movieCategory"}]}]`)),
+				"POST " + path:            save,
+				"PUT " + path + "/1":      save,
+				"PUT " + path + "/2":      save,
 			})
 			ep := Endpoint{URL: "https://conveyarr/base", Username: "qbit", Password: "private", SABKey: "dedicated"}
 			for range 2 {

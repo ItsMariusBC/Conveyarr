@@ -83,9 +83,12 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const destination = useDestination(state)
   const [plan, setPlan] = useState(settingsPlan)
   const [provider, setProvider] = useState('')
-  const [sharing, setShare] = useState(!!prefill.share)
+  const sharing = state.debrids.filter((d) => !d.noSharing)
+  const [shareOnly, setShare] = useState(!!prefill.share && sharing.length > 0)
   const hasNZB = files.some((f) => /\.nzb$/i.test(f.name))
-  const share = sharing && !hasNZB
+  const share = shareOnly && !hasNZB
+  const services = share ? sharing : state.debrids
+  const canPlan = !hasNZB && services.length > 0 && !services.some((d) => d.noSharing && (!provider || d.id === provider))
   const [choose, setChoose] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -110,7 +113,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     form.set('urls', lines.join('\n'))
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
-    if (!hasNZB && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
+    if (canPlan && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
     if (!hasNZB && provider) form.set('provider', provider)
     if (choose && !share) form.set('choose', '1')
     for (const f of files) form.append('torrents', f)
@@ -187,19 +190,23 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
           <details open={prefill.share} className="rounded-field border border-base-300">
             <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
             <div className="space-y-4 px-4 pt-1 pb-4">
-              {!hasNZB && <Check checked={share} onChange={(v) => { setShare(v); if (plan.choice === 'none') setPlan(settingsPlan) }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />}
+              {!hasNZB && sharing.length > 0 && <Check checked={share} onChange={(v) => {
+                setShare(v)
+                if (v && !sharing.some((d) => d.id === provider)) setProvider('')
+                if (plan.choice === 'none') setPlan(settingsPlan)
+              }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />}
               {!share && <Check checked={choose} onChange={setChoose} label="Choisir les fichiers" hint="Le transfert attend ton choix dans son détail." />}
-              {!hasNZB && <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />}
               {!hasNZB && state.debrids.length > 1 && (
                 <Field label="Débrideur">
                   {(id) => (
                     <select id={id} value={provider} onChange={(e) => setProvider(e.target.value)} className="select w-full">
                       <option value="">Le moins chargé</option>
-                      {state.debrids.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
+                      {services.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
                     </select>
                   )}
                 </Field>
               )}
+              {canPlan && <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />}
             </div>
           </details>
         </fieldset>

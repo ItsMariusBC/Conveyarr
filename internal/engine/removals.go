@@ -47,14 +47,14 @@ func removalFor(it *Item, set Settings) removal {
 		return removal{}
 	}
 	total, _ := it.size()
-	r := removal{Source: it.Source, RemoteHash: it.RemoteHash, Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
+	r := removal{RemoteHash: it.RemoteHash, Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
 	r.extend(set)
 	return r
 }
 
 // wasShared leaves out the torrents that leave as soon as they are complete.
 func (r removal) wasShared(set Settings) bool {
-	if r.Source != "" || r.DoneAt.IsZero() || r.Plan.Mode == PlanHours && r.Plan.Hours == 0 {
+	if r.DoneAt.IsZero() || r.Plan.Mode == PlanHours && r.Plan.Hours == 0 {
 		return false
 	}
 	return r.Plan.Mode != "" || set.SeedHours > 0 || r.After.After(r.DoneAt)
@@ -137,7 +137,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 		}
 		e.removals[i].extend(set)
 		changed = changed || r != e.removals[i]
-		if e.removals[i].due(set, b.ratio(r)) && !e.needed(r) {
+		if b.due(e.removals[i], set, b.ratio(r)) && !e.needed(r) {
 			ids = append(ids, r.ID)
 			sent[r.ID] = e.removals[i]
 		}
@@ -176,7 +176,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 			}
 			t := ts[r.ID]
 			expected := r.Hash
-			if r.Source != "" {
+			if b.source != "" {
 				expected = r.RemoteHash
 			}
 			if !strings.EqualFold(t.Hash, expected) || expected == "" {
@@ -190,10 +190,10 @@ func (e *Engine) runRemovals(b *seedbox) {
 			}
 			r.extend(set)
 			e.removals[i] = r
-			if !r.due(set, t.Ratio) {
+			if !b.due(r, set, t.Ratio) {
 				continue
 			}
-			if r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying) {
+			if b.canShare() && (r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying)) {
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -231,7 +231,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 			return false
 		}
 		delete(sent, r.ID)
-		if r.wasShared(set) {
+		if b.canShare() && r.wasShared(set) {
 			ended = append(ended, withRatio(cmp.Or(r.Name, r.Hash), b.ratio(r)))
 		}
 		return true
