@@ -118,7 +118,7 @@ func TestAlertContent(t *testing.T) {
 		t.Error("wrong message:", m)
 	}
 	failed := step(AlertFailed, &Item{Name: "a", ErrorKind: FailStalled, Error: "aucune progression"}, "TorBox", arr.Instance{ID: "r", Name: "Radarr"}, Settings{AutoBlocklist: true})
-	if failed.Text != "Aucune progression.\nRadarr va chercher une autre version." {
+	if failed.Text != "Aucune progression" {
 		t.Error("wrong reason:", failed.Text)
 	}
 }
@@ -190,6 +190,10 @@ func none(t *testing.T, got <-chan Message) {
 
 func TestTransferAlerts(t *testing.T) {
 	e, it := arrEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/config/downloadclient" {
+			fmt.Fprint(w, `{"id":1,"autoRedownloadFailed":false,"autoRedownloadFailedFromInteractiveSearch":true}`)
+			return
+		}
 		if r.URL.Path != "/api/v3/parse" || r.URL.Query().Get("title") != "Movie" {
 			t.Error("unexpected", r.URL)
 		}
@@ -214,7 +218,7 @@ func TestTransferAlerts(t *testing.T) {
 	e.save(it)
 	e.measure()
 	e.mu.Unlock()
-	if m := next(t, got); m.Kind != AlertFailed || !strings.Contains(m.Text, "Aucune progression") {
+	if m := next(t, got); m.Kind != AlertFailed || m.Text != "Aucune progression" {
 		t.Error("wrong alert:", m)
 	}
 	none(t, got)
@@ -350,5 +354,27 @@ func TestPreview(t *testing.T) {
 	}
 	if _, ok := Preview("other", everything); ok {
 		t.Error("example of nothing")
+	}
+}
+
+func TestSearchNoticeDependsOnGrab(t *testing.T) {
+	for _, source := range []string{"InteractiveSearch", "Rss"} {
+		e, it := arrEngine(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v3/config/downloadclient":
+				fmt.Fprint(w, `{"id":1,"autoRedownloadFailed":true,"autoRedownloadFailedFromInteractiveSearch":false}`)
+			case "/api/v3/history":
+				fmt.Fprintf(w, `{"totalRecords":1,"records":[{"id":3,"downloadId":%q,"eventType":"grabbed","date":"1970-01-01T00:02:00Z","data":{"releaseSource":%q}}]}`, it40, source)
+			default:
+				t.Error(r.URL)
+			}
+		})
+		address, got := receiver(t, nil)
+		e.Config.s.AlertTo, e.Config.s.AlertURL = "webhook", address
+		it.setFailed(FailStalled, "aucune progression")
+		e.deliver(step(AlertFailed, it, "TorBox", e.Config.s.Arrs[0], e.Config.s))
+		if msg := next(t, got); strings.Contains(msg.Text, "recherche automatique") != (source == "Rss") {
+			t.Error(source, msg.Text)
+		}
 	}
 }

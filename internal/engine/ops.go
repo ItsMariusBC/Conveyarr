@@ -26,9 +26,14 @@ type Record struct {
 	Result         string `json:"result"` // imported, removed, failed, unverified
 	Error          string `json:"error,omitempty"`
 	Cached         bool   `json:"cached"`
-	DeleteFiles    bool   `json:"deleteFiles"`
+	DeleteFiles    *bool  `json:"deleteFiles,omitempty"`
 	ElapsedSeconds int64  `json:"elapsedSeconds,omitempty"`
 	EndedAt        int64  `json:"endedAt"`
+
+	ID               uint64        `json:"id,omitempty"`
+	Source           *importSource `json:"source,omitempty"`
+	Replacement      string        `json:"replacement,omitempty"`
+	ReplacementError string        `json:"replacementError,omitempty"`
 }
 
 // List returns every item, first in queue first.
@@ -380,6 +385,9 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	}
 	inst, tracked := it.importer(set)
 	rec := record(it, tracked)
+	if tracked && inst.SupportsActions() && (rec.Result == "imported" || rec.Result == "unverified") {
+		rec.Source = &importSource{AppID: inst.ID, Hash: hash, Added: it.AddedAt}
+	}
 	rec.Provider, rec.App = e.origin(it)
 	e.mu.Unlock()
 
@@ -440,7 +448,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 
 func record(it *Item, tracked bool) Record {
 	total, _ := it.size()
-	r := Record{Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: *it.Removing}
+	r := Record{Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: it.Removing}
 	switch {
 	case it.Imported:
 		r.Result = "imported"
@@ -579,17 +587,17 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 	var checked, connected bool
 	var client string
 	for _, j := range jobs {
+		q := queue[j.it.Hash]
+		if !checked && q.ID > 0 && (j.failure != "" || inst.SupportsActions() && blocked(q)) {
+			_, client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+			if err != nil {
+				slog.Warn("client impossible à vérifier", "app", inst.Name)
+			}
+			checked = true
+		}
 		if j.failure == "" {
 			imports = append(imports, j)
 			continue
-		}
-		q := queue[j.it.Hash]
-		if !checked && q.ID > 0 {
-			_, client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
-			if err != nil {
-				slog.Warn("client impossible à vérifier", "app", inst.Name, "err", err)
-			}
-			checked = true
 		}
 		e.reportBad(inst, j, q, connected && q.Reportable(client, j.it.AddedAt), set.PublicURL)
 	}
@@ -612,6 +620,9 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 					err = refreshErr
 				}
 				e.updateImport(inst, j, q, imported, err)
+				if inst.SupportsActions() && !imported {
+					e.followBlocked(inst, j, connected && blocked(q) && q.Reportable(client, j.it.AddedAt))
+				}
 			}
 		})
 	}
