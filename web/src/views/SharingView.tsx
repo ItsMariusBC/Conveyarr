@@ -32,6 +32,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
   const { data, error, refresh } = useApi<Seedbox>('/seedbox', 30000)
   const { torrents, services } = data ?? none
   const canShare = state.debrids.some((d) => !d.noSharing)
+  const states = canShare || torrents.some((t) => t.state === 'sharing') ? filters : filters.filter((f) => f.id !== 'sharing')
   const wide = useMedia('(min-width: 48rem)')
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
   const [provider, setProvider] = useState<Provider>()
@@ -122,7 +123,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       <div className="flex min-h-0 flex-1">
         {all.length > 0 && (
           <aside aria-label="Filtres" className="w-56 shrink-0 space-y-5 overflow-y-auto border-r border-base-300 p-3 max-lg:hidden">
-            <FilterList title="État" value={filter} onChange={setFilter} items={filters.map((f) => ({ ...f, count: counted(f) }))} />
+            <FilterList title="État" value={filter} onChange={setFilter} items={states.map((f) => ({ ...f, count: counted(f) }))} />
             {services.length > 1 && (
               <FilterList
                 title="Débrideur"
@@ -141,7 +142,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
                 label="Filtrer les torrents"
                 value={filter}
                 onChange={setFilter}
-                items={filters.map((f) => ({ value: f.id, label: <>{f.label} <span className="tabular-nums">{counted(f)}</span></> }))}
+                items={states.map((f) => ({ value: f.id, label: <>{f.label} <span className="tabular-nums">{counted(f)}</span></> }))}
               />
             </div>
           )}

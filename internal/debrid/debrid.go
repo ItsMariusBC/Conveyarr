@@ -30,6 +30,7 @@ type Client interface {
 	// Limits returns the usage counters by name, if the service has any. It
 	// fails when the key does not give access to the seedbox.
 	Limits(ctx context.Context) (map[string]Limit, error)
+	// A refused addition with a nonempty ID still needs to be removed.
 	Add(ctx context.Context, r Request) (Torrent, error)
 	// List returns full details of the given torrents, by the ID asked for.
 	List(ctx context.Context, ids []string) (map[string]Torrent, error)
@@ -235,11 +236,12 @@ func stripURL(err error) error {
 
 // Account is the owner of the key.
 type Account struct {
-	ID          string `json:"-"` // for the services that have one
-	Username    string `json:"username"`
-	Registered  string `json:"registerDate"`
-	AccountType int    `json:"accountType"`
-	PremiumLeft int64  `json:"premiumLeft"`
+	ID            string `json:"-"` // for the services that have one
+	Username      string `json:"username"`
+	Registered    string `json:"registerDate"`
+	AccountType   int    `json:"accountType"`
+	PremiumLeft   int64  `json:"premiumLeft"`
+	CooldownUntil int64  `json:"-"` // Unix time, while new downloads are on hold
 }
 
 // Identity recognizes the account behind another key.
@@ -264,6 +266,8 @@ type Request struct {
 	File   []byte
 	// CachedOnly refuses the torrent if the service does not have it yet.
 	CachedOnly bool
+	// Present is the inventory taken just before adding, if known.
+	Present map[string]string
 	// Seed asks to share it, whatever the account's settings say.
 	Seed bool
 	// NoSeed asks not to.
@@ -317,7 +321,10 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
-	// Only TorBox tells the rest.
+	// Add found a transfer that may not have appeared in the previous list.
+	Existing bool `json:"-"`
+
+	// Not all services tell the rest.
 	Failed         bool     `json:"-"`
 	Cached         bool     `json:"-"` // from other users, so there is nothing to share
 	Uploaded       int64    `json:"-"`

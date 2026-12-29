@@ -290,6 +290,7 @@ func (e *Engine) Start(ctx context.Context) {
 	loop(3*time.Second, e.kickSubmit, e.submitTick)
 	loop(2*time.Second, e.kickRemote, e.pollAccounts)
 	loop(15*time.Second, e.kickArr, e.arrTick)
+	e.resumeReplacements()
 }
 
 // Wait blocks until every loop and aria2 have stopped.
@@ -399,6 +400,12 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
+	if r.Plan.needsSharing() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
+		return b.canShare() && (r.Provider == "" || r.Provider == b.dl.ID())
+	}) {
+		e.mu.Unlock()
+		return "", debrid.ErrUnsupported
+	}
 	if meta.HashV2 != "" {
 		key := e.resolveHash(meta.HashV2)
 		if meta.Hash == meta.HashV2 {
@@ -666,12 +673,16 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
 	b.mutating = false
 	b.stale()
+	if debrid.Code(err) == "notAddTorrent" && t.ID != "" {
+		// A cache miss needs cleanup even when normal removals are disabled.
+		e.queueRemoval(removal{ID: t.ID, Hash: hash, Account: account, Plan: Plan{Mode: PlanHours}})
+	}
 	if it.sending != b {
 		slog.Warn("ajout à vérifier sur l’ancien compte "+dl.Name(), "nom", name)
 		return false, nil
@@ -702,7 +713,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	if err == nil {
 		it.Submitting = false
 		_, existed := present[t.ID]
-		owned := listErr == nil && known == "" && !existed || it.Owned && it.RemoteID == t.ID && it.Account == account
+		owned := listErr == nil && known == "" && !existed && !t.Existing || it.Owned && it.RemoteID == t.ID && it.Account == account
 		if it.RemoteID != t.ID {
 			if it.Owned {
 				slog.Warn("ancien torrent conservé sur "+dl.Name()+", identifiant modifié", "nom", name)
@@ -730,6 +741,9 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 			slog.Info("torrent déjà présent sur "+dl.Name()+", il y restera", "nom", name)
 		}
 		it.Account, it.Owned = account, owned
+		if !owned && !b.canShare() && it.Plan.ends() {
+			it.Plan = Plan{} // a plan from another service cannot authorize removal here
+		}
 		if e.items[hash] != it {
 			it.RemoteID = t.ID
 			if remoteComplete(t.Status, t.Percent) && it.RemoteDoneAt.IsZero() {
@@ -794,6 +808,8 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		return nil
 	}
 	switch code {
+	case "alreadyAdded":
+		return e.refuse(b, it, err.Error(), FailSubmission, time.Hour, initial)
 	case "notAddTorrent":
 		msg := err.Error()
 		if set.CachedOnly {
