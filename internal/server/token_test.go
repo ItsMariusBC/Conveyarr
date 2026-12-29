@@ -83,7 +83,7 @@ func TestTokenOnlyReadsTheSummary(t *testing.T) {
 	h := s.Handler()
 	token := newToken(t, s, h)
 	for _, route := range []string{
-		"GET /api/state", "GET /api/settings", "GET /api/logs", "GET /api/history", "GET /api/alerts",
+		"GET /api/state", "GET /api/settings", "GET /api/logs", "GET /api/history", "GET /api/alerts", "GET /api/diagnostic",
 		"POST /api/token", "DELETE /api/token", "PUT /api/settings", "POST /api/add", "POST /api/password",
 	} {
 		method, path, _ := strings.Cut(route, " ")

@@ -141,6 +141,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 	private("GET /api/stats/speed", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Speeds()) })
 	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
+	private("GET /api/diagnostic", s.apiDiagnostic)
 
 	private("GET /api/settings", s.apiSettings)
 	private("PUT /api/settings", s.apiSaveSettings)
