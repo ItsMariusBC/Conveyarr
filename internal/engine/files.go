@@ -94,9 +94,14 @@ func fold(s string) string {
 	return string(out)
 }
 
+func (s Settings) excludes(ext string) bool {
+	ext = strings.TrimPrefix(ext, ".")
+	return slices.Contains(s.IgnoreExt, ext) || len(s.AllowExt) > 0 && !slices.Contains(s.AllowExt, ext)
+}
+
 // planFiles turns the remote file list into local relative paths and decides
 // which files are worth downloading.
-func planFiles(remote []debrid.File, ignoreExt []string, skipSamples bool) []*File {
+func planFiles(remote []debrid.File, set Settings) []*File {
 	parts := make([][]string, len(remote))
 	sharedRoot := len(remote) > 0
 	for i, f := range remote {
@@ -165,10 +170,10 @@ func planFiles(remote []debrid.File, ignoreExt []string, skipSamples bool) []*Fi
 		}
 		out[i] = &File{
 			ID: f.ID, Path: rel, Size: f.Size, Percent: f.Percent, url: f.URL,
-			Skip: slices.Contains(ignoreExt, strings.TrimPrefix(ext, ".")),
+			Skip: set.excludes(ext) || set.MinVideoMB > 0 && videoExt[ext] && f.Size>>20 < int64(set.MinVideoMB),
 		}
 	}
-	if skipSamples && realVideo {
+	if set.SkipSamples && realVideo {
 		for i := range out {
 			out[i].Skip = out[i].Skip || isSample[i]
 		}

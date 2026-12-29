@@ -125,8 +125,12 @@ func (c *Client) do(ctx context.Context, path string, body io.Reader, contentTyp
 	if err != nil {
 		return err
 	}
-	var env struct{ Status, Code string }
+	var env struct{ Status, Code, Message string }
 	if json.Unmarshal(raw, &env) != nil || res.StatusCode/100 != 2 || env.Status != "success" {
+		// Older responses to a duplicate have only this message, without an ID.
+		if path == "transfer/create" && res.StatusCode == http.StatusOK && env.Status == "error" && strings.TrimSuffix(env.Message, ".") == "You already added this job" {
+			return &debrid.Error{Service: name, Code: "alreadyAdded", Message: "ce torrent est déjà sur ton compte, mais son identifiant n’a pas pu être confirmé"}
+		}
 		e := apiError(res.StatusCode, env.Code)
 		e.Status = res.StatusCode
 		if e.Code == "floodDetected" {
@@ -241,7 +245,12 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 		w.Close()
 		err = c.do(ctx, "transfer/create", &buf, w.FormDataContentType(), &added)
 	}
-	if debrid.Code(err) == "badArguments" || debrid.Code(err) == "badId" {
+	switch debrid.Code(err) {
+	case "alreadyAdded":
+		if t := c.existing(ctx, r.Hash); t.ID != "" {
+			return t, nil
+		}
+	case "badArguments", "badId":
 		return debrid.Torrent{}, failure("notAddTorrent")
 	}
 	if err != nil {
@@ -256,6 +265,41 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 		return list[added.ID], nil
 	}
 	return debrid.Torrent{ID: added.ID, Name: added.Name, Hash: r.Hash, Status: debrid.StatusQueued}, nil
+}
+
+// Only a single matching hash identifies the transfer. Legacy src may still
+// contain a magnet. Never follow the authenticated proxy or match by name.
+func (c *Client) existing(ctx context.Context, hash string) debrid.Torrent {
+	rows, err := c.transfers(ctx)
+	if err != nil || hash == "" {
+		return debrid.Torrent{}
+	}
+	var match transfer
+	for _, row := range rows {
+		if meta, err := torrent.ParseMagnet(row.Src); err == nil {
+			if row.hash != "" && row.hash != meta.Hash {
+				continue
+			}
+			row.hash = meta.Hash
+		}
+		if !strings.EqualFold(row.hash, hash) {
+			continue
+		}
+		if match.ID != "" {
+			return debrid.Torrent{}
+		}
+		match = row
+	}
+	if match.ID == "" {
+		return debrid.Torrent{}
+	}
+	c.RememberHash(match.ID, match.hash)
+	t := match.torrent()
+	t.Existing = true
+	if t.Percent == 100 {
+		_ = c.files(ctx, match, &t)
+	}
+	return t
 }
 
 // Remove deletes only the transfer record, never the user's cloud folders.

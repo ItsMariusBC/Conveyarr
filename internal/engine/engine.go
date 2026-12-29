@@ -42,6 +42,7 @@ type Engine struct {
 	items      map[string]*Item
 	deleting   map[string]bool
 	categories map[string]string
+	cleanup    *Cleanup
 	removals   []removal            // remote torrents left to delete
 	arrDown    map[string]time.Time // since when, only used by arrTick
 
@@ -399,6 +400,12 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
+	if r.Plan.needsSharing() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
+		return b.canShare() && (r.Provider == "" || r.Provider == b.dl.ID())
+	}) {
+		e.mu.Unlock()
+		return "", debrid.ErrUnsupported
+	}
 	if meta.HashV2 != "" {
 		key := e.resolveHash(meta.HashV2)
 		if meta.Hash == meta.HashV2 {
@@ -455,10 +462,6 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		}
 		return meta.Hash, nil
 	}
-	if err := e.addCategory(r.Category); err != nil {
-		e.mu.Unlock()
-		return "", err
-	}
 	now := time.Now()
 	it := &Item{
 		Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
@@ -466,16 +469,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose,
 	}
-	if err := e.reservePart(it); err != nil {
+	if err := e.register(it, r.File); err != nil {
 		e.mu.Unlock()
 		return "", err
 	}
-	if err := e.db.CreateItem(it.Hash, it, r.File); err != nil {
-		removeEmpty(e.partDir(it))
-		e.mu.Unlock()
-		return "", err
-	}
-	e.items[it.Hash] = it
 	if r.Paused {
 		e.mu.Unlock()
 		return it.Hash, nil
@@ -496,6 +493,21 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		return "", err
 	}
 	return it.Hash, nil
+}
+
+func (e *Engine) register(it *Item, file []byte) error {
+	if err := e.addCategory(it.Category); err != nil {
+		return err
+	}
+	if err := e.reservePart(it); err != nil {
+		return err
+	}
+	if err := e.db.CreateItem(it.Hash, it, file); err != nil {
+		removeEmpty(e.partDir(it))
+		return err
+	}
+	e.items[it.Hash] = it
+	return nil
 }
 
 // A manual download can be picked up by an application, but a second
@@ -580,6 +592,19 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		if e.items[it.Hash] != it || it.Phase != Pending || it.Paused || it.Removing != nil || e.ctx.Err() != nil {
 			it.busy = false
 			return nil
+		}
+		if it.FromAccount {
+			it.busy = false
+			if it.RemoteID == "" {
+				it.setFailed(FailGone, "ce torrent n’est plus disponible sur le compte")
+			} else {
+				it.Phase = Remote
+				b := e.seedbox(it.Account)
+				if b != nil {
+					b.list.soon()
+				}
+			}
+			return e.save(it)
 		}
 		next := e.choose(it, set, tried)
 		if len(next) == 0 {
@@ -666,12 +691,16 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
 	b.mutating = false
 	b.stale()
+	if debrid.Code(err) == "notAddTorrent" && t.ID != "" {
+		// A cache miss needs cleanup even when normal removals are disabled.
+		e.queueRemoval(removal{ID: t.ID, Hash: hash, Account: account, Plan: Plan{Mode: PlanHours}})
+	}
 	if it.sending != b {
 		slog.Warn("ajout à vérifier sur l’ancien compte "+dl.Name(), "nom", name)
 		return false, nil
@@ -702,7 +731,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	if err == nil {
 		it.Submitting = false
 		_, existed := present[t.ID]
-		owned := listErr == nil && known == "" && !existed || it.Owned && it.RemoteID == t.ID && it.Account == account
+		owned := listErr == nil && known == "" && !existed && !t.Existing || it.Owned && it.RemoteID == t.ID && it.Account == account
 		if it.RemoteID != t.ID {
 			if it.Owned {
 				slog.Warn("ancien torrent conservé sur "+dl.Name()+", identifiant modifié", "nom", name)
@@ -730,6 +759,9 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 			slog.Info("torrent déjà présent sur "+dl.Name()+", il y restera", "nom", name)
 		}
 		it.Account, it.Owned = account, owned
+		if !owned && !b.canShare() && it.Plan.ends() {
+			it.Plan = Plan{} // a plan from another service cannot authorize removal here
+		}
 		if e.items[hash] != it {
 			it.RemoteID = t.ID
 			if remoteComplete(t.Status, t.Percent) && it.RemoteDoneAt.IsZero() {
@@ -794,6 +826,8 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		return nil
 	}
 	switch code {
+	case "alreadyAdded":
+		return e.refuse(b, it, err.Error(), FailSubmission, time.Hour, initial)
 	case "notAddTorrent":
 		msg := err.Error()
 		if set.CachedOnly {
@@ -900,6 +934,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 		return
 	}
 	if len(fs) > 0 && !t.IsZip {
+		set.IgnoreExt = set.ignoredExtensions(it.Category)
 		if replan {
 			if t.Name != "" {
 				it.Name = t.Name
@@ -932,7 +967,7 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 	for _, f := range it.Files {
 		old[f.Path] = f
 	}
-	it.Files = planFiles(fs, set.ignoredExtensions(it.Category), set.SkipSamples)
+	it.Files = planFiles(fs, set)
 	if it.Wanted != nil {
 		for _, f := range it.Files {
 			f.Skip = !slices.Contains(it.Wanted, f.Path)
@@ -1100,6 +1135,7 @@ func (e *Engine) pollAccounts() {
 
 // Both endpoints batch their requests and have independent rate limits.
 func (e *Engine) remoteTick(b *seedbox) {
+	e.fetchNew(b)
 	e.runRemovals(b)
 	e.makeRoom(b)
 	e.watch(b)
@@ -1327,7 +1363,7 @@ func (e *Engine) lost(it *Item) {
 	attempt, service := it.Resubmits+1, e.service(it)
 	it.resetAccount()
 	it.Resubmits = attempt
-	if attempt > 2 {
+	if attempt > 2 || it.FromAccount {
 		it.setFailed(FailGone, "le torrent a disparu de "+service)
 	} else {
 		it.Phase, it.nextTry = Pending, time.Time{}

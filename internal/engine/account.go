@@ -185,15 +185,17 @@ func (e *Engine) restoreHashes() {
 		if !ok {
 			continue
 		}
-		for _, it := range e.items {
-			if it.Account == b.account && it.RemoteID != "" {
-				c.RememberHash(it.RemoteID, it.Hash)
+		// Local keys for transfers without a hash cannot identify a torrent.
+		remember := func(account, id, hash string) {
+			if account == b.account && id != "" && hash != "" && hash != accountKey(account, id) {
+				c.RememberHash(id, hash)
 			}
 		}
+		for _, it := range e.items {
+			remember(it.Account, it.RemoteID, it.Hash)
+		}
 		for _, r := range e.removals {
-			if r.Account == b.account && r.Hash != "" {
-				c.RememberHash(r.ID, r.Hash)
-			}
+			remember(r.Account, r.ID, r.Hash)
 		}
 	}
 }
@@ -295,6 +297,9 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 	}
 	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
+		if it.Plan.needsSharing() && !b.canShare() {
+			return true
+		}
 		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
 	})
 	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })

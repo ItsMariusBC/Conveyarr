@@ -12,6 +12,7 @@ import (
 
 type transfer struct {
 	ID, Name, Status string
+	Src              string
 	Progress         float64
 	Created          json.Number `json:"created_at"`
 	File             string      `json:"file_id"`
