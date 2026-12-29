@@ -28,7 +28,7 @@ const (
 	FailRejected   = "rejected"   // the seedbox refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
 	FailNoFiles    = "nofiles"    // only junk inside
-	FailExcluded   = "excluded"   // the user's settings drop every video
+	FailExcluded   = "excluded"   // the user's settings drop every media file
 	FailGone       = "gone"       // deleted from the seedbox
 	FailLocal      = "local"      // download or disk problem on this side
 )
@@ -388,7 +388,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)
 	} else {
 		v.SavePath = e.categoryPath(it.Category)
-		v.ContentPath = filepath.Join(v.SavePath, folderName(it.Name))
+		v.ContentPath = filepath.Join(v.SavePath, e.folderName(it))
 	}
 	return v
 }

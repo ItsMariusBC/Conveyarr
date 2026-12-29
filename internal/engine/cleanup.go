@@ -67,7 +67,7 @@ func (e *Engine) candidate(b *seedbox, t debrid.Torrent, set Settings) (CleanupR
 			if owed.Private {
 				row.Reason = "Torrent privé, durée minimale de partage à respecter."
 			}
-		case owed.Plan.Mode != "" && !owed.due(set, t.Ratio):
+		case owed.Plan.Mode != "" && !b.due(owed, set, t.Ratio):
 			row.Reason = "Tu as choisi de poursuivre le partage."
 		}
 	}

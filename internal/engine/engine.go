@@ -195,6 +195,7 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 			return nil, err
 		}
 	}
+	e.restoreHashes()
 	for _, name := range cats {
 		e.categories[name] = e.freeCategoryDir(name)
 	}
@@ -872,6 +873,10 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	it.RemoteID = t.ID
+	if t.Failed && t.ErrorString != "" {
+		it.setFailed(FailSubmission, e.service(it)+" : "+t.ErrorString)
+		return
+	}
 	switch {
 	case t.ErrorString != "":
 		it.notice = e.service(it) + " : " + t.ErrorString
@@ -913,6 +918,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 		return
 	}
 	if len(fs) > 0 && !t.IsZip {
+		set.IgnoreExt = set.ignoredExtensions(it.Category)
 		if replan {
 			if t.Name != "" {
 				it.Name = t.Name
@@ -920,22 +926,8 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			it.replan(fs, set)
 		}
 		if !it.Incomplete && !it.Choosing && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
-			var excluded []string
-			video := false
-			for _, f := range it.Files {
-				ext := strings.ToLower(filepath.Ext(f.Path))
-				video = video || videoExt[ext]
-				if ext != "" && set.excludes(ext) && !slices.Contains(excluded, ext) {
-					excluded = append(excluded, ext)
-				}
-			}
-			if list := strings.Join(excluded, ", "); video || len(set.AllowExt) > 0 {
-				if list != "" {
-					list = " (" + list + ")"
-				}
-				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
-			} else {
-				it.setFailed(FailNoFiles, "Ce torrent ne contient aucune vidéo, seulement des fichiers exclus ("+list+").")
+			it.excluded(set)
+			if it.ErrorKind == FailNoFiles {
 				kick(e.kickArr)
 			}
 			return

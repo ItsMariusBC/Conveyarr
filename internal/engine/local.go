@@ -551,7 +551,8 @@ func (e *Engine) publish(it *Item) error {
 		return err
 	}
 	src, base := e.partDir(it), e.categoryPath(it.Category)
-	name := folderName(it.Name)
+	original := e.folderName(it)
+	name := original
 	for n := 1; ; n++ {
 		_, err := os.Lstat(filepath.Join(base, name))
 		if err != nil && !os.IsNotExist(err) {
@@ -560,9 +561,9 @@ func (e *Engine) publish(it *Item) error {
 		if os.IsNotExist(err) && !e.reserved(it, base, name) {
 			break
 		}
-		name = fmt.Sprintf("%s [%s]", folderName(it.Name), it.Hash[:8])
+		name = fmt.Sprintf("%s [%s]", original, it.Hash[:8])
 		if n > 1 {
-			name = fmt.Sprintf("%s [%s-%d]", folderName(it.Name), it.Hash[:8], n)
+			name = fmt.Sprintf("%s [%s-%d]", original, it.Hash[:8], n)
 		}
 	}
 	it.SavePath, it.Folder, it.Stage = base, name, ".conveyarr-"+RandomToken(16)
