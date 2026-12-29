@@ -36,41 +36,44 @@ func (e *Engine) direct(ctx context.Context, s *stream, i int, expired *directLi
 		return nil
 	}
 	f := &s.Files[i]
-	if l := f.link; l != nil && l != expired {
-		e.mu.Unlock()
-		select {
-		case <-l.ready:
-			return l
-		case <-ctx.Done():
-			return nil
-		}
-	}
-	l := &directLink{ready: make(chan struct{})}
-	f.link = l
-	dl, id := b.dl, s.RemoteID
-	e.mu.Unlock()
-
-	// Refresh both the file list (Debrid-Link) and the download link (TorBox).
-	ts, err := dl.List(ctx, []string{id})
-	t := ts[id]
-	if err == nil && (t.Hash == "" || strings.EqualFold(t.Hash, s.Hash)) {
-		files, _ := t.Files()
-		for _, remote := range planFiles(files, Settings{}) {
-			if remote.Path == f.Path && remote.Size == f.Size && remote.url != "" {
-				if link, err := dl.Link(ctx, remote.url); err == nil {
-					l.url = link
+	l := f.link
+	if l == nil || l == expired {
+		l = &directLink{ready: make(chan struct{})}
+		f.link = l
+		dl, id := b.dl, s.RemoteID
+		// The first reader can leave while others still need this link.
+		e.wg.Go(func() {
+			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+			defer cancel()
+			// Refresh both the file list (Debrid-Link) and the download link (TorBox).
+			ts, err := dl.List(ctx, []string{id})
+			t := ts[id]
+			if err == nil && (t.Hash == "" || strings.EqualFold(t.Hash, s.Hash)) {
+				files, _ := t.Files()
+				for _, remote := range planFiles(files, Settings{}) {
+					if remote.Path == f.Path && remote.Size == f.Size && remote.url != "" {
+						if link, err := dl.Link(ctx, remote.url); err == nil {
+							l.url = link
+						}
+						break
+					}
 				}
-				break
 			}
-		}
+			e.mu.Lock()
+			if l.url == "" && f.link == l {
+				f.link = nil
+			}
+			close(l.ready)
+			e.mu.Unlock()
+		})
 	}
-	e.mu.Lock()
-	if l.url == "" && f.link == l {
-		f.link = nil
-	}
-	close(l.ready)
 	e.mu.Unlock()
-	return l
+	select {
+	case <-l.ready:
+		return l
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func byteRange(part string, size int64) (start, end int64, ok bool) {

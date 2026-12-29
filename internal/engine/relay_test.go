@@ -16,15 +16,25 @@ import (
 
 type relayService struct {
 	debrid.Client
-	url   string
-	links atomic.Int32
+	url              string
+	links            atomic.Int32
+	started, unblock chan struct{}
 }
 
 func (d *relayService) List(context.Context, []string) (map[string]debrid.Torrent, error) {
 	return map[string]debrid.Torrent{"remote": {ID: "remote", Hash: "hash", Nodes: []debrid.Node{{Name: "film.mp4", Size: 10, Percent: 100, URL: "file"}}}}, nil
 }
-func (d *relayService) Link(context.Context, string) (string, error) {
-	return fmt.Sprintf("%s/%d", d.url, d.links.Add(1)), nil
+func (d *relayService) Link(ctx context.Context, _ string) (string, error) {
+	n := d.links.Add(1)
+	if n == 1 && d.started != nil {
+		close(d.started)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-d.unblock:
+		}
+	}
+	return fmt.Sprintf("%s/%d", d.url, n), nil
 }
 
 func relayFixture(t *testing.T, upstream http.HandlerFunc) (*Engine, *relayService, string) {
@@ -190,5 +200,43 @@ func TestStreamMislabeledPage(t *testing.T) {
 	w := play(e, "GET", url, "", "")
 	if w.Code != 200 || w.Body.String() != "0123456789" || d.links.Load() != 2 {
 		t.Error("page served as video", w.Code, d.links.Load())
+	}
+}
+
+func TestStreamFirstReaderLeaves(t *testing.T) {
+	t.Parallel()
+	e, d, url := relayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "0123456789")
+	})
+	d.started, d.unblock = make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		e.ServeStream(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", url, nil))
+	}()
+	select {
+	case <-d.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("link request never started")
+	}
+	second := make(chan *httptest.ResponseRecorder, 1)
+	go func() { second <- play(e, "GET", url, "", "") }()
+	cancel()
+	select {
+	case <-left:
+	case <-time.After(2 * time.Second):
+		close(d.unblock)
+		t.Fatal("canceled reader still waiting for the link")
+	}
+	close(d.unblock)
+	select {
+	case w := <-second:
+		if w.Code != 200 || w.Body.String() != "0123456789" || d.links.Load() != 1 {
+			t.Fatal("second reader", w.Code, "link calls", d.links.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second reader stuck")
 	}
 }
