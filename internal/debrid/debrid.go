@@ -317,7 +317,9 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
-	// Only TorBox tells the rest.
+	Reselected bool `json:"-"` // already retried after an archive
+
+	// Other details, when available.
 	Failed         bool     `json:"-"`
 	Cached         bool     `json:"-"` // from other users, so there is nothing to share
 	Uploaded       int64    `json:"-"`

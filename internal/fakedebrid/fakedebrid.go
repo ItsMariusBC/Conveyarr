@@ -1,6 +1,5 @@
-// Package fakedebrid imitates the seedbox APIs of Debrid-Link and TorBox, for
-// tests and for development without an account. Its answers copy those of the
-// real APIs. Each has its own torrents.
+// Package fakedebrid imitates the seedbox APIs for tests and development
+// without an account. Each service has its own torrents.
 //
 // Every folder or file of Dir is a torrent that a magnet finds by its display
 // name (dn). Some words in the name change the behaviour:
@@ -8,6 +7,7 @@
 //	SLOW    not cached: progresses during Delay, one file after the other
 //	DEAD    not cached: never progresses
 //	BANNED  refused with infringingFile
+//	RAR     stays packed after a second selection (Real-Debrid only)
 //	META    its files are unknown for the first three seconds
 //	PARTIAL only the first file is known at addition
 //	PREPARE queued, verifying, then seeding after Delay
@@ -58,6 +58,7 @@ type Server struct {
 	mu       sync.Mutex
 	torrents map[string]*entry // by torrent ID
 	box      map[string]*entry // the same for TorBox
+	real     map[string]*entry // Real-Debrid
 	calls    map[string]int
 	added    int
 }
@@ -67,7 +68,7 @@ type entry struct {
 	added          time.Time
 	created        time.Time
 	files          []file
-	links          int  // asked for, TorBox only
+	links          int  // link requests on TorBox or archive preparation on Real-Debrid
 	started        bool // out of TorBox's queue
 	waits          bool // for a slot, TorBox only
 	stopped        bool // no longer seeds, TorBox only
@@ -117,6 +118,10 @@ func refuse(w http.ResponseWriter, status int, code string) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/rest/1.0/") {
+		s.realdebrid(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/api/") {
 		s.torbox(w, r)
 		return
@@ -581,7 +586,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
 	id, _, _ := strings.Cut(rest, "/")
 	s.mu.Lock()
 	var path string
-	for _, torrents := range []map[string]*entry{s.torrents, s.box} {
+	for _, torrents := range []map[string]*entry{s.torrents, s.box, s.real} {
 		for _, e := range torrents {
 			if id == e.id+".zip" {
 				defer zipped(w, slices.Clone(e.files), e.name)
