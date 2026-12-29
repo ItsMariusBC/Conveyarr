@@ -1,7 +1,7 @@
 import { Delete02Icon, Download04Icon, FileExportIcon, FileZipIcon, MagnetIcon, PencilEdit02Icon, PlayCircleIcon, PlayIcon, Radar01Icon, StopCircleIcon, Timer02Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useState, type ReactNode } from 'react'
 import { CategorySelect, useDestination } from '../AddDialog'
-import { api, debrids, message, names, type Seedbox, type ServiceAction, type Shared, type SharedFile, type State } from '../api'
+import { api, canSeed, debrids, message, names, type Seedbox, type ServiceAction, type Shared, type SharedFile, type State } from '../api'
 import { count, when } from '../format'
 import { draftOf, PlanFields, planOf } from '../PlanFields'
 import { Button, Dialog, Field, Name, Note, TextField, useToast } from '../ui'
@@ -24,6 +24,7 @@ export type SharingAction = (typeof actions)[number]['id']
 export function allows(s: Shared, action: SharingAction, can: ServiceAction[] = []) {
   const inQueue = s.id.startsWith('q') // of TorBox, whose other actions need a real torrent
   switch (action) {
+    case 'plan': return canSeed(s.provider)
     case 'start': return can.includes('start') && inQueue
     case 'resume': return can.includes('resume') && !inQueue && s.state === 'paused'
     case 'stop': return can.includes('stop') && s.state === 'sharing' && !s.busy
@@ -31,7 +32,7 @@ export function allows(s: Shared, action: SharingAction, can: ServiceAction[] = 
     case 'fetch': return !s.transfer && s.state !== 'failed'
     case 'edit': return can.includes('edit') && !inQueue
     case 'export': return can.includes('export') && !inQueue && !s.cached
-    case 'zip': return s.percent >= 100 && s.state !== 'failed'
+    case 'zip': return s.provider !== 'realdebrid' && s.percent >= 100 && s.state !== 'failed'
     case 'magnet': return !!navigator.clipboard // absent without HTTPS
     case 'remove': return !s.busy
   }
@@ -232,6 +233,7 @@ export function LinkDialog({ target, file, onClose }: { target: Shared; file?: S
     <Dialog title={file ? 'Télécharger ce fichier' : 'Télécharger en ZIP'} onClose={onClose}>
       <p className="text-sm wrap-anywhere"><Name>{file?.path ?? target.name}</Name></p>
       <p className="mt-2 text-sm text-muted">Le lien va de {service} à ce navigateur, sans passer par ton serveur.</p>
+      {target.provider === 'realdebrid' && <Note>Ouvre ce lien uniquement si ton navigateur et ton serveur utilisent la même adresse IP publique.</Note>}
       {error && <div className="mt-4"><Note tone="bad">{error}</Note></div>}
       <div className="modal-action items-center">
         {!link && !error && <p role="status" className="mr-auto flex items-center gap-2 text-sm text-muted"><span aria-hidden className="loading loading-spinner loading-xs" />{file ? 'Préparation du lien…' : `${service} prépare le ZIP…`}</p>}

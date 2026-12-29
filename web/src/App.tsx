@@ -226,10 +226,11 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
   const full = debrids.filter((d) => d.full)
   const free = debrids.filter((d) => !d.full)
   const named = (list: typeof debrids) => names(list.map((d) => d.id))
+  const limit = `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite`
   const problem = !status.ariaReady ? 'aria2 ne répond pas' : !debrids.length ? 'Débrideur à connecter'
     : bad.length ? `${named(bad)} à vérifier`
-    : full.length && !free.length ? `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite` : undefined
-  const text = full.length ? `${named(full)} à sa limite, ${named(free)} prend le relais`
+    : full.length && !free.length ? limit : undefined
+  const text = full.length ? `${limit}, ${named(free)} ${free.length > 1 ? 'prennent' : 'prend'} le relais`
     : debrids.every((d) => d.account) ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
   const account = debrids.find((d) => d.id === 'debridlink')?.account // TorBox gives no counter
   const { dayCount, daySize } = account?.limits ?? {}

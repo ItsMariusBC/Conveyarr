@@ -1,15 +1,14 @@
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react'
-import { api, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
+import { api, canSeed, debrids, inUse, message, names, useApi, type Account, type Debrid, type Provider, type RefreshState, type Settings, type State } from '../api'
 import { StatusBadge } from '../Belt'
 import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
-import { Segment } from '../Segment'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
-import { Choice, ChoiceBones, Group, LineBones, Section, sections, TextSetting, type SectionId } from './SettingsParts'
+import { ChoiceBones, Group, LineBones, Section, sections, Setting, TextSetting, type SectionId } from './SettingsParts'
 
 function premium(a: Account) {
   if (a.type === 2) return 'Premium à vie'
@@ -17,9 +16,10 @@ function premium(a: Account) {
   return `Premium, encore ${a.premiumDays > 0 ? count(a.premiumDays, 'jour') : 'moins d’un jour'}`
 }
 
-function sharing({ removeRemote, seedHours: h, seedRatio }: Settings) {
+function sharing(settings: Settings) {
+  const { removeRemote, seedHours: h, seedRatio } = settings
   if (!removeRemote) return 'Sans fin prévue'
-  if (!h) return 'Jusqu’à l’import'
+  if (!h || !inUse(settings).some(canSeed)) return 'Jusqu’à l’import'
   return `Pendant ${h % 24 ? `${h} h` : count(h / 24, 'jour')}${seedRatio ? `, ou ratio ${seedRatio.toLocaleString('fr-FR')}` : ''}`
 }
 
@@ -130,7 +130,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
     case 'debrideur':
       return (
         <>
-          <Group><ChoiceBones control="sm:w-78" /></Group>
+          <Group>{text}</Group>
           {(state?.debrids.length ? state.debrids : [undefined]).map((d, i) => (
             <Group key={i} title={d ? debrids[d.id].name : <Bone className="my-1 w-24" />}>{small}{d?.account?.limits && small}<LineBones control="h-10! w-26" /></Group>
           ))}
@@ -180,7 +180,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   // Another choice, until the server uses it.
   const [choice, setChoice] = useState<Use>()
   const shown = choice ?? used
-  const missing = providers.filter((id) => !settings.savedKeys.includes(id))
+  const other = settings.savedKeys.find((id) => id !== settings.provider)
   // The fields that are open, a saved key has none until it is replaced.
   const [keys, setKeys] = useState<Partial<Record<Provider, string>>>({})
   const [asking, setAsking] = useState<{ provider: Provider; key: string; moving: number }>()
@@ -198,8 +198,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
       toast(`Compte ${debrids[provider].name} connecté`)
       setKeys((all) => ({ ...all, [provider]: undefined }))
       await reload()
-      // The choice of both stays until the second key.
-      if (!together || missing.every((id) => id === provider)) setChoice(undefined)
+      setChoice(undefined)
     } catch (e) {
       setError({ provider, text: message(e) })
     } finally {
@@ -222,17 +221,16 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
     setError(undefined)
     if (next === used) return
     if (next !== 'both') {
-      if (!missing.includes(next)) start(next, '', next)
-    } else if (!missing.length) start(providers.find((id) => id !== settings.provider)!, '', next)
+      if (settings.savedKeys.includes(next)) start(next, '', next)
+    } else if (other) start(other, '', next)
   }
 
   const current = inUse(settings)
-  let status = 'Tu peux aussi utiliser les deux en même temps.'
+  let status = 'Tu peux aussi utiliser plusieurs débrideurs ensemble.'
   if (busy) status = 'Vérification…'
   else if (shown === 'both') {
-    status = !missing.length && used === 'both' ? 'Le moins chargé d’abord, l’autre prend le relais.'
-      : !missing.length ? `${names(current)} reste utilisé seul tant que l’autre compte n’est pas connecté.`
-      : missing.length > 1 ? 'Enregistre tes deux clés pour les utiliser ensemble.' : `Enregistre aussi ta clé ${names(missing)} pour utiliser les deux.`
+    status = used === 'both' && current.length > 1 ? 'Le moins chargé d’abord. Si besoin, un autre prend le relais.'
+      : 'Enregistre les clés des services que tu veux utiliser ensemble.'
   } else if (shown !== used) {
     status = !settings.hasKey ? `Enregistre ta clé ${debrids[shown].name} pour l’utiliser.`
       : `${names(current)} ${current.length > 1 ? 'restent utilisés' : 'reste utilisé'} tant que ${debrids[shown].name} n’est pas connecté.`
@@ -240,14 +238,19 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   return (
     <>
       <Group>
-        <Choice label="Service" hint={status}>
-          <Segment label="Service" value={shown} onChange={choose} items={[...providers.map((id) => ({ value: id as Use, label: debrids[id].name })), { value: 'both', label: 'Les deux' }]} />
-        </Choice>
+        <Setting label="Service" hint={<span role="status">{status}</span>} long>
+          {(id, hint) => (
+            <select id={id} aria-describedby={hint} value={shown} disabled={!!busy} onChange={(e) => choose(e.target.value as Use)} className="select w-full">
+              {providers.map((id) => <option key={id} value={id}>{debrids[id].name}</option>)}
+              <option value="both">Plusieurs services</option>
+            </select>
+          )}
+        </Setting>
       </Group>
       {(shown === 'both' ? providers : [shown]).map((id) => {
-        const saved = !missing.includes(id)
+        const saved = settings.savedKeys.includes(id)
         // A saved key that was refused can be tried again.
-        const retry = shown !== used && saved && (shown !== 'both' || !missing.length && id !== settings.provider)
+        const retry = shown !== used && saved && (shown !== 'both' || id === other)
         return (
           <Access
             key={id}
@@ -264,7 +267,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
             error={error?.provider === id ? error.text : undefined}
             busy={busy === id}
             disabled={!!busy || !keys[id]?.trim() && !retry}
-            action={shown === used || shown === 'both' && !retry ? 'Enregistrer la clé' : `Utiliser ${shown === 'both' ? 'les deux' : debrids[id].name}`}
+            action={shown === used || shown === 'both' && !retry ? 'Enregistrer la clé' : `Utiliser ${shown === 'both' ? 'ces services' : debrids[id].name}`}
             onSubmit={() => start(id, keys[id])}
           />
         )
@@ -303,7 +306,7 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   const hint = useId()
   const { name, site, keys } = debrids[id]
   const account = debrid?.account
-  const { dayCount, daySize } = account?.limits ?? {}
+  const { dayCount, daySize, activeTransferCount } = account?.limits ?? {}
   const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : debrid?.error
   const open = value !== undefined || !saved || retry || !!problem || !!error
   const replace = useRef<HTMLButtonElement>(null)
@@ -315,6 +318,7 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   }, [open])
   return (
     <Group title={name}>
+      {id === 'realdebrid' && <p className="text-sm text-pretty text-muted">Utilise ton compte depuis une seule adresse IP à la fois. Conveyarr et aria2 doivent avoir la même adresse IP publique.</p>}
       {problem && <div><Note tone="bad">{problem}</Note></div>}
       {account?.ok ? (
         <div className="flex items-center justify-between gap-6 text-sm">
@@ -325,8 +329,9 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
           <StatusBadge status={debrid?.full ? { label: 'Plein', tone: 'warn' } : { label: 'Connecté', tone: 'good' }} />
         </div>
       ) : checking && !problem && small}
-      {account?.ok && (dayCount || daySize) && (
+      {account?.ok && (dayCount || daySize || activeTransferCount) && (
         <div className="grid content-center gap-x-8 gap-y-4 sm:grid-cols-2">
+          {activeTransferCount && <Quota label="Torrents actifs" {...activeTransferCount} />}
           {dayCount && <Quota label="Torrents du jour" {...dayCount} />}
           {daySize && <Quota label="Volume du jour" {...daySize} format={bytes} />}
         </div>

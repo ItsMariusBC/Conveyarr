@@ -1,6 +1,6 @@
 import { Download04Icon } from '@hugeicons/core-free-icons'
 import { useState, type ReactNode } from 'react'
-import { debrids, useApi, type Shared, type SharedFile } from '../api'
+import { canSeed, debrids, useApi, type Shared, type SharedFile } from '../api'
 import { StatusBadge, type Status } from '../Belt'
 import { bytes, count, day, percent, speed, when } from '../format'
 import { cx, IconButton, Loading, Name, Note } from '../ui'
@@ -31,6 +31,7 @@ export const ratio = (n: number) => ratioFormat.format(n)
 /** When Conveyarr removes the torrent from its service. */
 export function ending(s: Shared, date = when) {
   if (!s.managed || s.plan.mode === 'keep') return 'Jamais'
+  if (!canSeed(s.provider)) return s.transfer ? 'Après l’import' : 'Bientôt'
   const parts = [s.goal && `ratio ${ratio(s.goal)}`, s.until && (s.until * 1000 > Date.now() ? date(s.until) : s.transfer ? 'après l’import' : 'bientôt')].filter(Boolean)
   if (parts.length) return parts.join(' ou ')
   if (s.plan.mode === 'hours') return s.plan.hours ? `${s.plan.hours} h après réception` : 'Après le transfert'
@@ -44,7 +45,7 @@ export const columns: Column<Row>[] = [
   { id: 'name', label: 'Nom', className: '', value: (r) => r.name, cell: (r) => r.name },
   { id: 'size', label: 'Taille', className: 'w-22 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.size, cell: ({ s }) => size(s.size) },
   { id: 'state', label: 'État', className: 'w-40', value: ({ s }) => states[s.state].label, cell: ({ s }) => <StatusBadge status={states[s.state]} /> },
-  { id: 'ratio', label: 'Ratio', className: 'w-18 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.ratio, cell: ({ s }) => ratio(s.ratio) },
+  { id: 'ratio', label: 'Ratio', className: 'w-18 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.ratio, cell: ({ s }) => canSeed(s.provider) && ratio(s.ratio) },
   { id: 'upSpeed', label: 'Envoi', className: 'w-24 text-right', cellClass: 'tabular-nums', value: ({ s }) => s.upSpeed, cell: ({ s }) => s.upSpeed > 0 && speed(s.upSpeed) },
   { id: 'end', label: 'Fin du partage', className: 'w-52 hidden @min-[58rem]:table-cell', cellClass: 'truncate tabular-nums', value: ({ s }) => !s.managed || s.plan.mode === 'keep' ? Infinity : s.until ?? 1e12, cell: ({ s }) => <span title={ending(s)}>{ending(s, s.goal ? day : when)}</span> },
   { id: 'uploaded', label: 'Envoyé', className: 'w-24 text-right hidden @min-[64rem]:table-cell', cellClass: 'tabular-nums', value: ({ s }) => s.uploaded, cell: ({ s }) => size(s.uploaded) },
@@ -62,9 +63,9 @@ export function SharingCards({ rows, open }: { rows: Row[]; open: (id: string) =
             <span className="block text-sm font-medium wrap-anywhere"><Name>{name}</Name></span>
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
               <StatusBadge status={states[s.state]} />
-              {[`Ratio ${ratio(s.ratio)}`, size(s.size), s.upSpeed > 0 && speed(s.upSpeed), debrids[s.provider].name].filter(Boolean).join(' · ')}
+              {[canSeed(s.provider) && `Ratio ${ratio(s.ratio)}`, size(s.size), s.upSpeed > 0 && speed(s.upSpeed), debrids[s.provider].name].filter(Boolean).join(' · ')}
             </span>
-            <span className="block text-xs text-muted tabular-nums">Fin du partage : {ending(s).toLowerCase()}</span>
+            <span className="block text-xs text-muted tabular-nums">{canSeed(s.provider) ? 'Fin du partage' : 'Retrait'} : {ending(s).toLowerCase()}</span>
           </button>
         </li>
       ))}
@@ -77,12 +78,12 @@ export function SharingGeneral({ s }: { s: Shared }) {
   const facts: [string, ReactNode, boolean?][] = [
     ['État', states[s.state].label],
     ['Reçu', s.percent < 100 && [percent(s.percent / 100), s.speed > 0 && speed(s.speed)].filter(Boolean).join(' · ')],
-    ['Ratio', ratio(s.ratio)],
+    ['Ratio', canSeed(s.provider) && ratio(s.ratio)],
     ['Envoyé', size(s.uploaded)],
     ['Vitesse d’envoi', s.upSpeed > 0 && speed(s.upSpeed)],
     ['Pairs', s.seeds ? `${s.peers}, dont ${count(s.seeds, 'source')}` : String(s.peers)],
     ['Taille', size(s.size)],
-    ['Fin du partage', ending(s)],
+    [canSeed(s.provider) ? 'Fin du partage' : 'Retrait', ending(s)],
     ['Minimum demandé', s.required && when(s.required)],
     ['Débrideur', service],
     [`Gardé par ${service}`, s.protected ? 'Sans limite' : s.expires && `Jusqu’au ${when(s.expires)}`],

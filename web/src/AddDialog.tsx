@@ -1,6 +1,6 @@
 import { Cancel01Icon, FileAddIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
-import { api, debrids, message, type AddResult, type AppKind, type State } from './api'
+import { api, canSeed, debrids, message, type AddResult, type AppKind, type State } from './api'
 import { count } from './format'
 import { PlanFields, planOf, settingsPlan } from './PlanFields'
 import { Button, Dialog, Field, Icon, IconButton, Note, useToast } from './ui'
@@ -84,6 +84,8 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const [plan, setPlan] = useState(settingsPlan)
   const [provider, setProvider] = useState('')
   const [share, setShare] = useState(!!prefill.share)
+  const sharing = state.debrids.some((d) => canSeed(d.id) && (!provider || d.id === provider))
+  const services = state.debrids.filter((d) => !share || canSeed(d.id))
   const [choose, setChoose] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -108,7 +110,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     form.set('urls', lines.join('\n'))
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
-    if (plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
+    if (sharing && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
     if (provider) form.set('provider', provider)
     if (choose && !share) form.set('choose', '1')
     for (const f of files) form.append('torrents', f)
@@ -185,15 +187,15 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
           <details open={prefill.share} className="rounded-field border border-base-300">
             <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
             <div className="space-y-4 px-4 pt-1 pb-4">
-              <Check checked={share} onChange={(v) => { setShare(v); if (plan.choice === 'none') setPlan(settingsPlan) }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />
+              {sharing && <Check checked={share} onChange={(v) => { setShare(v); if (plan.choice === 'none') setPlan(settingsPlan) }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />}
               {!share && <Check checked={choose} onChange={setChoose} label="Choisir les fichiers" hint="Le transfert attend ton choix dans son détail." />}
-              <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />
-              {state.debrids.length > 1 && (
+              {sharing && <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />}
+              {services.length > 1 && (
                 <Field label="Débrideur">
                   {(id) => (
                     <select id={id} value={provider} onChange={(e) => setProvider(e.target.value)} className="select w-full">
                       <option value="">Le moins chargé</option>
-                      {state.debrids.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
+                      {services.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
                     </select>
                   )}
                 </Field>

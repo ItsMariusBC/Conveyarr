@@ -1,7 +1,7 @@
 import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, CloudIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Share01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
-import { debrids, message, useApi, type Provider, type RefreshState, type Seedbox, type Shared, type State } from '../api'
+import { canSeed, debrids, message, useApi, type Provider, type RefreshState, type Seedbox, type Shared, type State } from '../api'
 import { bytes, clock, count } from '../format'
 import { Segment } from '../Segment'
 import { Button, Dialog, Empty, Icon, IconButton, Loading, Name, Note, Page, useMedia, useToast } from '../ui'
@@ -11,7 +11,7 @@ import { EditDialog, exportTorrent, FetchDialog, LinkDialog, PlanDialog, send, R
 import { columns, ratio, SharingCards, SharingFiles, SharingGeneral, type Row } from './SharingDetails'
 import { FilterList } from './TransfersView'
 
-const filters: { id: 'all' | 'sharing' | 'active' | 'kept' | 'failed'; label: string; icon: IconSvgElement; states?: Shared['state'][] }[] = [
+const states: { id: 'all' | 'sharing' | 'active' | 'kept' | 'failed'; label: string; icon: IconSvgElement; states?: Shared['state'][] }[] = [
   { id: 'all', label: 'Tous', icon: LeftToRightListBulletIcon },
   { id: 'sharing', label: 'En partage', icon: Share01Icon, states: ['sharing'] },
   { id: 'active', label: 'En cours', icon: CloudDownloadIcon, states: ['waiting', 'paused', 'queued', 'verifying', 'downloading'] },
@@ -31,6 +31,9 @@ const none: Seedbox = { torrents: [], services: [] }
 export function SharingView({ state, refreshState, onAdd }: { state: State; refreshState: RefreshState; onAdd: () => void }) {
   const { data, error, refresh } = useApi<Seedbox>('/seedbox', 30000)
   const { torrents, services } = data ?? none
+  const sharing = state.debrids.some((d) => canSeed(d.id))
+  const filters = sharing ? states : states.filter((f) => f.id !== 'sharing')
+  const visible = sharing ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded', 'end'].includes(c.id))
   const wide = useMedia('(min-width: 48rem)')
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
   const [provider, setProvider] = useState<Provider>()
@@ -46,10 +49,10 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
 
   const all = useMemo(() => torrents.map((s): Row => ({ id: `${s.provider}/${s.hash}`, name: s.name, s })), [torrents])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const matches = (r: Row, id: (typeof filters)[number]['id']) => filters.find((f) => f.id === id)!.states?.includes(r.s.state) ?? true
+  const matches = (r: Row, id: (typeof filters)[number]['id']) => filters.find((f) => f.id === id)?.states?.includes(r.s.state) ?? true
   const shown = sortRows(all.filter((r) => matches(r, filter)
     && (!provider || r.s.provider === provider)
-    && words.every((w) => [r.name, ...r.s.tags].join(' ').toLowerCase().includes(w))), columns, sort)
+    && words.every((w) => [r.name, ...r.s.tags].join(' ').toLowerCase().includes(w))), visible, sort)
   const targets = shown.filter((r) => selected.has(r.id)).map((r) => r.s)
   const current = all.find((r) => r.id === opened)
   useEffect(() => {
@@ -96,10 +99,12 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       flush
       actions={
         <>
-          <Button tone="strong" onClick={onAdd} className="btn-sm max-md:btn-square">
-            <Icon icon={PlusSignIcon} size={17} />
-            <span className="max-md:sr-only">Ajouter</span>
-          </Button>
+          {sharing && (
+            <Button tone="strong" onClick={onAdd} className="btn-sm max-md:btn-square">
+              <Icon icon={PlusSignIcon} size={17} />
+              <span className="max-md:sr-only">Ajouter</span>
+            </Button>
+          )}
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
@@ -155,7 +160,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
               wide ? (
                 <DataTable
                   rows={shown}
-                  columns={columns}
+                  columns={visible}
                   opened={opened}
                   open={(id) => setOpened(id === opened ? undefined : id)}
                   sort={sort}
@@ -182,7 +187,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
             ) : !services.some((b) => b.error) && (
               <Empty title="Aucun torrent sur ton compte">
                 <p>Les torrents restent ici tant qu’ils sont sur ton débrideur, même après leur téléchargement.</p>
-                <Button onClick={onAdd} className="mt-4">Ajouter un torrent à partager</Button>
+                {sharing && <Button onClick={onAdd} className="mt-4">Ajouter un torrent à partager</Button>}
               </Empty>
             )}
           </div>

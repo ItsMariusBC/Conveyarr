@@ -60,15 +60,18 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox'
+export type Provider = 'debridlink' | 'torbox' | 'realdebrid'
 
 export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+  realdebrid: { name: 'Real-Debrid', site: 'real-debrid.com', keys: 'https://real-debrid.com/apitoken' },
 }
 
-/** « Debrid-Link et TorBox » */
-export const names = (ids: Provider[]) => ids.map((id) => debrids[id].name).join(' et ')
+export const canSeed = (id: Provider) => id !== 'realdebrid'
+
+const list = new Intl.ListFormat('fr-FR')
+export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
