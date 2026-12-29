@@ -17,6 +17,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
 	"github.com/ItsMariusBC/Conveyarr/internal/torrent"
 )
 
@@ -95,6 +96,65 @@ func TestSubmissionIdentity(t *testing.T) {
 			it := e.item(h)
 			if it.Phase != tc.phase || it.Owned != tc.owned || tc.phase == Pending && it.notice == "" {
 				t.Errorf("phase=%s owned=%v notice=%s", it.Phase, it.Owned, it.notice)
+			}
+		})
+	}
+}
+
+func TestPremiumizeDuplicate(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, source string
+		interrupted, late   bool
+		want                Phase
+	}{
+		{"existing ID", `{"status":"success","id":"old"}`, "", false, false, Remote},
+		{"visible after create", `{"status":"error","message":"You already added this job."}`, seedMagnet("a"), false, true, Remote},
+		{"unidentified", `{"status":"error","message":"You already added this job"}`, "", false, false, Failed},
+		{"interrupted", `{"status":"error","message":"You already added this job."}`, "", true, false, Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/transfer/list":
+					if tc.late && posts == 0 {
+						fmt.Fprint(w, `{"status":"success","transfers":[]}`)
+						return
+					}
+					fmt.Fprintf(w, `{"status":"success","transfers":[{"id":"old","status":"running","name":"Film","src":%q}]}`, tc.source)
+				case "/api/transfer/create":
+					posts++
+					fmt.Fprint(w, tc.reply)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			e := fileEngine(t)
+			e.Config.s.RemoveRemote = true
+			e.use(premiumize.New(srv.URL).ForAccount("test"))
+			e.boxes[0].account = "account"
+			// A plan left from another service must not remove the user's torrent.
+			h, err := e.Add(AddRequest{Magnet: seedMagnet("a") + "&dn=Film", Paused: tc.interrupted, Plan: Plan{Mode: PlanHours}})
+			if tc.want == Failed && !tc.interrupted {
+				if _, ok := err.(*RejectError); !ok || !strings.Contains(err.Error(), "déjà") || len(e.items) != 0 || posts != 1 {
+					t.Fatal(err, posts)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := e.item(h)
+			if tc.interrupted {
+				it.Account, it.Submitting, it.Paused = "account", true, false
+				e.submitTick()
+			}
+			if it.Phase != tc.want || it.Owned || it.Submitting || posts != 1 || removalFor(it, e.Config.Get()).ID != "" {
+				t.Fatal(it.Phase, it.Owned, it.Submitting, posts, removalFor(it, e.Config.Get()))
+			}
+			if tc.want == Failed && (it.ErrorKind != FailSubmission || !strings.Contains(it.Error, "déjà")) || tc.want == Remote && it.RemoteID != "old" {
+				t.Fatal(it)
 			}
 		})
 	}

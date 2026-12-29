@@ -321,6 +321,9 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
+	// Add found a transfer that may not have appeared in the previous list.
+	Existing bool `json:"-"`
+
 	// Not all services tell the rest.
 	Failed         bool     `json:"-"`
 	Cached         bool     `json:"-"` // from other users, so there is nothing to share

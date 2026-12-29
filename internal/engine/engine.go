@@ -712,7 +712,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	if err == nil {
 		it.Submitting = false
 		_, existed := present[t.ID]
-		owned := listErr == nil && known == "" && !existed || it.Owned && it.RemoteID == t.ID && it.Account == account
+		owned := listErr == nil && known == "" && !existed && !t.Existing || it.Owned && it.RemoteID == t.ID && it.Account == account
 		if it.RemoteID != t.ID {
 			if it.Owned {
 				slog.Warn("ancien torrent conservé sur "+dl.Name()+", identifiant modifié", "nom", name)
@@ -740,6 +740,9 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 			slog.Info("torrent déjà présent sur "+dl.Name()+", il y restera", "nom", name)
 		}
 		it.Account, it.Owned = account, owned
+		if !owned && !b.canShare() && it.Plan.ends() {
+			it.Plan = Plan{} // a plan from another service cannot authorize removal here
+		}
 		if e.items[hash] != it {
 			it.RemoteID = t.ID
 			if remoteComplete(t.Status, t.Percent) && it.RemoteDoneAt.IsZero() {
@@ -804,6 +807,8 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		return nil
 	}
 	switch code {
+	case "alreadyAdded":
+		return e.refuse(b, it, err.Error(), FailSubmission, time.Hour, initial)
 	case "notAddTorrent":
 		msg := err.Error()
 		if set.CachedOnly {
