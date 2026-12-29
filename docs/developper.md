@@ -25,7 +25,7 @@ chemins dans ton environnement.
 go test ./...
 ```
 
-Les tests lancent un vrai `aria2c` et de faux services Debrid-Link et TorBox
+Les tests lancent un vrai `aria2c` et une imitation des cinq débrideurs
 (`internal/fakedebrid`). Pour l'interface, lance Conveyarr puis, dans `web` :
 
 ```bash
@@ -55,16 +55,21 @@ haute de leur série, les préversions ne gardent que leur tag complet. Une vers
 publiée n’est jamais remplacée. En cas d’échec, relance les tâches dans
 **Actions → CI**.
 
-À la toute première publication, GitHub crée le paquet en privé et la CI s’arrête
-en te le signalant : rends-le public dans ses réglages, puis relance la tâche.
+Le dépôt et l’image sont publics. Après l’envoi, la CI vérifie que l’image se
+télécharge sans compte. Sinon, elle s’arrête en te le signalant : rends le paquet
+public dans ses réglages, puis relance la tâche.
 
 | Dossier | Contenu |
 | --- | --- |
 | `internal/engine` | File d'attente, suivi, reprise, nettoyage, statistiques |
 | `internal/debrid` | Ce que le moteur attend d'un débrideur |
 | `internal/debridlink` | Client de l'API Debrid-Link v2 |
-| `internal/torbox` | Client de l'API TorBox v1 |
+| `internal/torbox` | Client de l'API TorBox v1, torrents et Usenet |
+| `internal/alldebrid` | Client de l'API AllDebrid v4 et v4.1 |
+| `internal/realdebrid` | Client de l'API Real-Debrid 1.0 |
+| `internal/premiumize` | Client des transferts Premiumize |
+| `internal/fakedebrid` | Faux débrideurs pour les tests et la démo |
 | `internal/aria2` | Lancement et pilotage d'aria2 |
-| `internal/arr` | Radarr, Sonarr et Prowlarr |
-| `internal/server` | API qBittorrent émulée et API de l'interface |
+| `internal/arr` | Radarr, Sonarr, Lidarr, Readarr, Whisparr et Prowlarr |
+| `internal/server` | API qBittorrent et SABnzbd émulées, API de l'interface |
 | `web` | Interface en React et TypeScript |

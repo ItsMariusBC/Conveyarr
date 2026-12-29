@@ -20,23 +20,31 @@
 
 ## 👋 C'est quoi ?
 
-Conveyarr prend la place de qBittorrent dans ton installation. Radarr, Sonarr et Prowlarr s'en servent comme d'habitude, mais les torrents passent par ton compte [Debrid-Link](https://debrid-link.com), [TorBox](https://torbox.app), ou les deux.
+Conveyarr prend la place de qBittorrent dans ton installation. Radarr, Sonarr et Prowlarr s'en servent comme d'habitude, mais les torrents passent par ton débrideur : [Debrid-Link](https://debrid-link.com), [TorBox](https://torbox.app), [AllDebrid](https://alldebrid.com), [Real-Debrid](https://real-debrid.com) ou [Premiumize](https://www.premiumize.me). Tu peux en utiliser un seul ou plusieurs ensemble.
 
 1. 🎬 **Radarr ou Sonarr** demande un film ou un épisode.
 2. ☁️ **Ton débrideur** télécharge le torrent à ta place.
 3. ⚡ **Conveyarr** rapatrie les fichiers sur ton serveur, avec plusieurs connexions.
 4. 📚 **Radarr ou Sonarr** les range dans ta médiathèque.
 
+Lidarr (musique), Readarr (livres) et Whisparr se branchent de la même façon.
+
 ## ✨ Ce que Conveyarr fait pour toi
 
-- 🔌 **Se branche en un clic.** « Connecter » règle Radarr et Sonarr à ta place et vérifie que le dossier est bien partagé.
-- 🤝 **Utilise deux débrideurs ensemble.** Si l'un atteint sa limite ou ne répond plus, l'autre prend le relais.
-- 🌱 **Continue le partage.** Tes torrents restent sur ton débrideur après l'import, pendant la durée ou jusqu'au ratio de ton choix.
+- 🔌 **Se branche en un clic.** « Connecter » règle ton application à ta place et vérifie que le dossier est bien partagé.
+- 🤝 **Combine tes débrideurs.** Choisis un service préféré par application. Si l'un échoue, Conveyarr essaie les autres.
+- 🌱 **Continue le partage.** Avec Debrid-Link et TorBox, tes torrents restent en ligne après l'import, pendant la durée ou jusqu'au ratio de ton choix.
+- 📺 **Lit sans télécharger.** Jellyfin et Emby peuvent lire une vidéo depuis ton débrideur. Plex aussi, avec un montage à préparer. Garde-la sur le disque quand tu veux.
+- 📰 **Va plus loin que les torrents.** Usenet avec TorBox, liens d'hébergeurs avec TorBox ou Debrid-Link.
 - 🩹 **Écarte les torrents morts.** Sans sources, refusés ou sans vidéo, ils passent en liste noire dans Radarr ou Sonarr.
 - 🔔 **Te prévient** sur Discord, ntfy ou un webhook, avec l'affiche du film. Tu choisis chaque alerte.
 - 📊 **Montre tout.** Ce que ton serveur a reçu, ce que tes débrideurs ont envoyé, et l'historique de chaque transfert.
 - 🔎 **Cherche avec Prowlarr**, ou ajoute toi-même un magnet ou un fichier `.torrent`.
+- 🧹 **Fait le ménage.** Il repère les torrents que tes applications n'utilisent plus, et tu confirmes leur retrait.
 - 🛟 **Reprend après une coupure** là où il en était, même après un redémarrage.
+
+> [!NOTE]
+> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.1. Ils ont été testés avec de faux services, pas encore avec de vrais comptes. Le montage pour Plex n'a été essayé ni avec un vrai rclone ni avec un vrai Plex. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
 
 ## 📸 En images
 
@@ -55,7 +63,7 @@ Conveyarr prend la place de qBittorrent dans ton installation. Radarr, Sonarr et
 
 ## 🚀 Installer
 
-Il te faut **Docker** et un compte **Debrid-Link** ou **TorBox** qui accepte les torrents. L'image fonctionne sur les processeurs Intel, AMD et ARM en 64 bits.
+Il te faut **Docker** et un compte qui accepte les torrents chez l'un des cinq débrideurs. L'image fonctionne sur les processeurs Intel, AMD et ARM en 64 bits.
 
 > [!NOTE]
 > Tu as déjà Radarr et Sonarr ? Ajoute seulement Conveyarr à ton installation : [voir le guide](docs/guide.md#installer-avec-docker).
@@ -77,8 +85,8 @@ docker compose up -d
 **3. Ouvre http://localhost:8585**, ou l'adresse locale de ton serveur, puis :
 
 1. 👤 Crée ton compte.
-2. 🔑 Colle ta clé API [Debrid-Link](https://debrid-link.com/webapp/apikey) ou [TorBox](https://torbox.app/settings) dans les réglages.
-3. 🔌 Ajoute Radarr et Sonarr avec leur clé API, que tu trouves dans leurs réglages (Settings, General), puis clique sur « Connecter ». Avec ce fichier Compose, leurs adresses sont `http://radarr:7878` et `http://sonarr:8989`, et celle de Conveyarr `http://conveyarr:8585`.
+2. 🔑 Suis la mise en route. Colle d'abord la [clé API de ton débrideur](docs/guide.md#débrideurs).
+3. 🔌 Ajoute Radarr et Sonarr avec leur clé API, que tu trouves dans leurs réglages (Settings, General). Avec ce fichier Compose, leurs adresses sont `http://radarr:7878` et `http://sonarr:8989`, et celle de Conveyarr `http://conveyarr:8585`. Conveyarr vérifie ensuite le dossier partagé.
 4. 📁 Choisis `/data/movies` comme dossier racine dans Radarr et `/data/tv` dans Sonarr.
 
 > [!IMPORTANT]
@@ -97,7 +105,7 @@ docker compose up -d conveyarr
 <details>
 <summary><b>Mes torrents restent-ils en partage ?</b></summary><br>
 
-Oui, 72 h au départ. Tu changes cette durée ou tu fixes un ratio dans Réglages, « Partage ». C'est ton débrideur qui envoie les données, et la page Partage montre ce qu'il envoie vraiment. Les trackers privés ont leur propre durée minimale.
+Oui avec Debrid-Link et TorBox, 72 h au départ. Tu changes cette durée ou tu fixes un ratio dans Réglages, « Partage ». C'est ton débrideur qui envoie les données, et la page Partage montre ce qu'il envoie vraiment. Les trackers privés ont leur propre durée minimale. AllDebrid, Real-Debrid et Premiumize ne laissent pas régler le partage : Conveyarr y retire ses transferts dès l'import.
 </details>
 
 <details>
@@ -109,7 +117,7 @@ De lui-même, il ne retire que ceux qu'il a ajoutés, une fois leur partage term
 <details>
 <summary><b>Je peux l'utiliser sans Radarr ni Sonarr ?</b></summary><br>
 
-Oui. Ajoute un magnet ou un fichier `.torrent` avec le bouton « Ajouter », ou cherche avec Prowlarr.
+Oui. Ajoute un magnet, un fichier `.torrent` ou un lien d'hébergeur avec le bouton « Ajouter », ou cherche avec Prowlarr.
 </details>
 
 <details>
@@ -132,6 +140,8 @@ Oui, derrière un proxy en HTTPS. Le [guide](docs/guide.md#bon-à-savoir) expliq
 
 ## 📚 Pour aller plus loin
 
-- 📖 [Guide complet](docs/guide.md) : variables d'environnement, dossiers, partage, alertes et cas particuliers
+- 📖 [Guide complet](docs/guide.md) : variables d'environnement, débrideurs, applications, streaming, partage, alertes et cas particuliers
+- 🎞️ [Streaming dans Plex](docs/plex.md) : préparer le montage WebDAV avec rclone et Docker
+- 📟 [Tableau de bord](docs/api.md) : afficher Conveyarr dans Homepage
 - 🛠️ [Développer Conveyarr](docs/developper.md) : essayer sans Docker, lancer les tests, publier une version
 - 🐛 [Signaler un problème](https://github.com/ItsMariusBC/Conveyarr/issues)
