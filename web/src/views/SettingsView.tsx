@@ -6,6 +6,7 @@ import { bytes, clock, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Segment } from '../Segment'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { MagnetLinks } from './MagnetLinks'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
@@ -102,6 +103,7 @@ export function SettingsView({ section, state, refreshState, session }: {
             </Section>
             <Section id="applications" hidden={current?.id !== 'applications'}>
               <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
+              <MagnetLinks />
             </Section>
             <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
             <Seeding settings={data} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
@@ -114,6 +116,7 @@ export function SettingsView({ section, state, refreshState, session }: {
           <Section id={current.id} busy>
             <span role="status" className="sr-only">Chargement…</span>
             <SectionBones id={current.id} state={state} />
+            {current.id === 'applications' && <MagnetLinks />}
           </Section>
         )}
       </div>

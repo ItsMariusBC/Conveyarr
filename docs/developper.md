@@ -32,6 +32,8 @@ Les tests lancent un vrai `aria2c` et de faux services Debrid-Link et TorBox
 npm run dev
 ```
 
+`npm test` vérifie ce qui se teste sans navigateur, comme la lecture d'un lien magnet.
+
 GitHub vérifie chaque pull request et chaque commit de `main`
 ([`ci.yml`](../.github/workflows/ci.yml)) : style, secrets, failles, licences, tests
 du serveur, puis essai de l’image Docker sur Intel et sur ARM. Les scripts de

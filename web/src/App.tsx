@@ -4,6 +4,7 @@ import { api, LOGGED_OUT, message, names, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
 import { Logo } from './Logo'
+import { isMagnetPage, magnetIn } from './magnet'
 import { isDark, systemTheme, toggleTheme } from './theme'
 import { cx, Icon, Loading, Note, Page, Toasts, useToast } from './ui'
 import { HistoryView } from './views/HistoryView'
@@ -100,6 +101,23 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
+  // The link stays in the address until the dialog closes: a reload or the end of the session does not lose it.
+  useEffect(() => {
+    const onMagnet = () => {
+      if (!isMagnetPage(location.hash)) return
+      const links = magnetIn(location.hash)
+      if (links) return setAdding({ links })
+      toast('Ce lien n’est pas un magnet valide.', 'bad')
+      location.replace('#/transferts')
+    }
+    onMagnet()
+    window.addEventListener('hashchange', onMagnet)
+    return () => window.removeEventListener('hashchange', onMagnet)
+  }, [toast])
+  const closeAdd = () => {
+    setAdding((current) => current === adding ? undefined : current)
+    if (isMagnetPage(location.hash)) location.replace('#/transferts')
+  }
 
   const rate = state?.items.reduce((n, i) => n + i.speed, 0) ?? 0
   useEffect(() => {
@@ -215,7 +233,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           ))}
         </nav>
       </div>
-      {adding && state && <AddDialog prefill={adding} state={state} onClose={() => setAdding((current) => current === adding ? undefined : current)} refresh={refresh} />}
+      {adding && state && <AddDialog prefill={adding} state={state} onClose={closeAdd} refresh={refresh} />}
     </div>
   )
 }
