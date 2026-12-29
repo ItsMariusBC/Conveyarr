@@ -131,7 +131,7 @@ func TestStreamRenewal(t *testing.T) {
 
 func TestStreamBrokenAndCanceled(t *testing.T) {
 	t.Parallel()
-	e, d, path := relayFixture(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "secret", 403) })
+	e, d, path := relayFixture(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "secret", http.StatusForbidden) })
 	if w := play(e, "GET", path, "", ""); w.Code != 502 || strings.Contains(w.Body.String(), "secret") || d.links.Load() != 2 {
 		t.Error(w)
 	}

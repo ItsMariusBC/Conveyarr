@@ -189,3 +189,36 @@ func TestStreamThroughRestarts(t *testing.T) {
 		t.Error("link still active")
 	}
 }
+
+func TestStreamProviders(t *testing.T) {
+	for _, provider := range []string{"torbox", "premiumize", "alldebrid", "realdebrid"} {
+		t.Run(provider, func(t *testing.T) {
+			r := newRig(t, func(s *engine.Settings) {
+				s.Provider, s.RemoveRemote = provider, true
+				s.PublicURL = "http://player.test"
+				s.Arrs = []arr.Instance{{ID: "a", Kind: arr.Sonarr, Category: "series"}}
+			})
+			video := r.seed("Season/Episode.mkv", 1024)
+			sub := r.seed("Season/Episode.fr.srt", 100)
+			link, hash := magnet("Season")
+			enabled := true
+			if _, err := r.eng.Add(engine.AddRequest{Magnet: link, Category: "series", Streaming: &enabled}); err != nil {
+				t.Fatal(err)
+			}
+			r.until("stream ready", 12*time.Second, r.phase(hash, engine.Done))
+			r.same("series/Season/Episode.fr.srt", sub)
+			raw, err := os.ReadFile(filepath.Join(r.eng.Root(), "series/Season/Episode.strm"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.eng.Delete(hash, true); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			r.eng.ServeStream(w, httptest.NewRequest("GET", strings.TrimSpace(string(raw)), nil))
+			if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), video) {
+				t.Fatal("wrong video", w.Code)
+			}
+		})
+	}
+}
