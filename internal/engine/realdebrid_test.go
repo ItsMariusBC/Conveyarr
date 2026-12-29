@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 )
@@ -116,6 +117,18 @@ func TestRealDebridTogether(t *testing.T) {
 	}
 }
 
+func TestRealDebridBlockedLinkFallback(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { together(s); onRealDebrid(s) })
+	r.refuse("/rest/1.0/unrestrict/link", 403, "35")
+	data := r.seed("Film.mkv", 1024)
+	hash := r.add("Film.mkv")
+	r.until("another service after a blocked link", 20*time.Second, r.phase(hash, engine.Done))
+	if r.where(hash) != "torbox" || r.fake.Calls()["realdebrid/unrestrict/link"] != 1 {
+		t.Fatal(r.where(hash), r.fake.Calls())
+	}
+	r.same("radarr/Film/Film.mkv", data)
+}
+
 func TestRealDebridNeverSeeds(t *testing.T) {
 	r := newRig(t, func(s *engine.Settings) {
 		onRealDebrid(s)
@@ -131,7 +144,11 @@ func TestRealDebridNeverSeeds(t *testing.T) {
 }
 
 func TestRealDebridExistingCacheMiss(t *testing.T) {
-	r := newRig(t, func(s *engine.Settings) { onRealDebrid(s); s.CachedOnly = true })
+	r := newRig(t, func(s *engine.Settings) {
+		onRealDebrid(s)
+		s.CachedOnly = true
+		s.Arrs = []arr.Instance{{ID: "movies", Kind: arr.Radarr, Category: "movies", CachedOnly: new(false)}}
+	})
 	r.seed("Mine.mkv", 1024)
 	link, hash := magnet("Mine.mkv")
 	tor, err := r.eng.DebridClients()[0].Add(t.Context(), debrid.Request{Magnet: link, Hash: hash, Wait: true})
@@ -144,6 +161,9 @@ func TestRealDebridExistingCacheMiss(t *testing.T) {
 	}
 	if s := r.shared("Mine.mkv"); s.ID != tor.ID || s.Managed {
 		t.Fatal("scheduled removal of an existing torrent", s)
+	}
+	if _, err := r.eng.Add(engine.AddRequest{Magnet: link, Category: "movies"}); err != nil {
+		t.Fatal("ignored cache override for an existing torrent", err)
 	}
 }
 

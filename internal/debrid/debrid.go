@@ -59,6 +59,12 @@ type Client interface {
 	Stats(ctx context.Context) (Stats, error)
 }
 
+// CacheChecker is a service that tells which torrents it already has without
+// adding them. The answer has an entry per hash it is sure about.
+type CacheChecker interface {
+	Cached(ctx context.Context, hashes []string) (map[string]bool, error)
+}
+
 // The values of Actions. Every service can remove a torrent and give links.
 const (
 	Reannounce   = "reannounce" // asks the trackers for peers

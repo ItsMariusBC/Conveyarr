@@ -113,7 +113,7 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/x-bittorrent")
 		fmt.Fprintf(w, "d4:infod4:name%d:%see", len(e.name), e.name)
-	case "POST /usenet/checkcached":
+	case "POST /usenet/checkcached", "POST /torrents/checkcached":
 		var body struct{ Hashes []string }
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
 			unboxed(w, 400, "BAD_REQUEST")
@@ -121,7 +121,7 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 		}
 		found := map[string]any{}
 		for _, e := range s.box {
-			if e.usenet && inCache(e) && slices.Contains(body.Hashes, e.hash) {
+			if e.usenet == usenet && inCache(e) && slices.Contains(body.Hashes, e.hash) {
 				found[e.hash] = map[string]any{"name": e.name, "hash": e.hash, "size": total(e)}
 			}
 		}

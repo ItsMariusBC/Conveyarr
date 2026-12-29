@@ -76,6 +76,63 @@ func TestUsenetDownload(t *testing.T) {
 	}
 }
 
+func TestUsenetRouting(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) {
+		s.Provider, s.Together, s.Usenet, s.CachedOnly = "torbox", true, true, true
+		s.OtherDebrids = map[string]engine.DebridAccess{"debridlink": {Key: "test", Scope: "dl"}}
+		s.Arrs = []arr.Instance{{Kind: arr.Radarr, Category: "movies", Provider: "debridlink", CachedOnly: new(false)}}
+	})
+	// One torrent has already tried TorBox before the NZB is submitted.
+	r.refuse("/v1/api/torrents/createtorrent", 400, "DOWNLOAD_TOO_LARGE")
+	r.seed("CACHED.First.mkv", 200)
+	if r.where(r.add("CACHED.First.mkv")) != "debridlink" || r.fake.Calls()["torbox/torrents/createtorrent"] != 1 {
+		t.Fatal("expected a fallback for the first torrent")
+	}
+	r.seed("DEAD.torrent.mkv", 200)
+	link, _ := magnet("DEAD.torrent.mkv")
+	torrent, err := r.eng.Add(engine.AddRequest{Magnet: link, Category: "movies"})
+	if err != nil || r.where(torrent) != "debridlink" || r.fake.Calls()["torbox/torrents/createtorrent"] != 1 {
+		t.Fatal("lost the application preference", err)
+	}
+	r.seed("DEAD.news.mkv", 200)
+	before := r.fake.Calls()["torbox/torrents/checkcached"]
+	h, err := r.eng.Add(engine.AddRequest{NZB: "DEAD.news.mkv.nzb", File: []byte(nzb), Category: "movies", Paused: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"torbox", "debridlink"} {
+		if r.eng.SendTo(h, provider, true) == nil {
+			t.Fatalf("allowed sending an NZB to %s", provider)
+		}
+	}
+	r.stop()
+	r.start(nil)
+	if err := r.eng.SetPaused(h, false); err != nil {
+		t.Fatal(err)
+	}
+	r.until("NZB after restart", 8*time.Second, r.phase(h, engine.Remote))
+	calls := r.fake.Calls()
+	if r.where(torrent) != "debridlink" || r.where(h) != "torbox" || calls["torbox/usenet/createusenetdownload"] != 1 ||
+		calls["torbox/torrents/checkcached"] != before || calls["torbox/usenet/checkcached"] != 0 {
+		t.Fatal("wrong routing or cache hint", calls)
+	}
+	if len(r.eng.DebridClients()) != 2 || len(r.eng.Status().Debrids) != 2 {
+		t.Fatal("duplicate account")
+	}
+}
+
+func TestUsenetRoutingRefusal(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { together(s); s.Usenet = true })
+	r.refuse("/v1/api/usenet/createusenetdownload", 400, "DOWNLOAD_TOO_LARGE")
+	_, err := r.eng.Add(engine.AddRequest{NZB: "Film.nzb", File: []byte(nzb)})
+	calls := r.fake.Calls()
+	if err == nil || !strings.Contains(err.Error(), "NZB trop volumineux") || len(r.eng.List()) != 0 ||
+		calls["torbox/usenet/createusenetdownload"] != 1 || calls["torbox/torrents/createtorrent"] != 0 || calls["/seedbox/add"] != 0 ||
+		calls["torbox/torrents/checkcached"] != 0 || calls["torbox/usenet/checkcached"] != 0 {
+		t.Fatal("lost NZB refusal", err, calls)
+	}
+}
+
 func TestUsenetRequiresTorBox(t *testing.T) {
 	r := newRig(t, together)
 	req := engine.AddRequest{NZB: "Film.nzb", File: []byte(nzb)}

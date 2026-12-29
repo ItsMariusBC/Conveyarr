@@ -131,6 +131,16 @@ func TestPremiumizeFailedTransfer(t *testing.T) {
 	}
 }
 
+func TestPremiumizePrivateSharing(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { together(s); s.Provider = "premiumize" })
+	r.seed("film.mkv", 12)
+	file := []byte("d4:infod6:lengthi12e4:name8:film.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1eee")
+	_, err := r.eng.Share(t.Context(), engine.AddRequest{File: file})
+	if err != nil || len(r.fake.PremiumizeNames()) != 0 || !slices.Equal(r.fake.BoxNames(), []string{"film.mkv"}) {
+		t.Fatal("private sharing needs one capable service", err, r.fake.BoxNames())
+	}
+}
+
 func TestPremiumizeFetchNew(t *testing.T) {
 	r := newRig(t, func(s *engine.Settings) { s.Provider = "premiumize" })
 	r.seed("Ancien.mkv", 200)

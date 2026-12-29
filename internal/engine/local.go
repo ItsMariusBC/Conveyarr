@@ -362,11 +362,14 @@ func (e *Engine) start(r ref, set Settings) {
 func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 	switch debrid.Code(err) {
 	case "infringingFile":
-		it.setFailed(FailRejected, err.Error())
+		e.remoteRejected(it, err.Error())
 		e.save(it)
-		kick(e.kickArr)
 		return
 	case "badId", "notAddTorrent":
+		if f.retries >= maxRetries && e.tryAnother(it, err.Error()) {
+			e.save(it)
+			return
+		}
 		e.fileFailed(it, f, "", err.Error())
 		return
 	}
@@ -376,13 +379,11 @@ func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 		wait = time.Until(de.RetryAt)
 	} else if debrid.Code(err) == "maxData" {
 		wait = 30 * time.Minute
-		if !it.FromAccount && slices.ContainsFunc(e.boxesFor(it.Source), func(o *seedbox) bool { return o != b && !o.full() }) {
-			slog.Warn("torrent repris par un autre service", "nom", it.Name, "raison", err)
+		if e.tryAnother(it, err.Error()) {
 			e.limited(b, err)
-			e.leave(it, e.Config.Get())
-			it.resetAccount()
+			b.nextLink = time.Now().Add(wait)
 			e.save(it)
-			kick(e.kickSubmit)
+			return
 		}
 	}
 	b.nextLink = time.Now().Add(wait)

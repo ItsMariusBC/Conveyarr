@@ -1,10 +1,10 @@
 import { Delete02Icon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
-import { api, inUse, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
+import { api, debrids, inUse, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
 import { applications } from '../applications'
 import { StatusBadge, type Status } from '../Belt'
 import { KeyField } from '../KeyField'
-import { Bone, Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
+import { Bone, Button, Dialog, Field, Icon, IconButton, Note, TextField, useToast } from '../ui'
 import { SearchWarning, type Redownload } from './AppActions'
 import { Group, TextSetting, Toggle } from './SettingsParts'
 
@@ -102,7 +102,7 @@ export function Apps({ settings, reload, hidden, onConnect }: { settings: Settin
         />
         {pending && <p role="status" className="flex items-center text-sm text-warning">Adresse non enregistrée. Reconfigure chaque application pour l’enregistrer.</p>}
       </Group>
-      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={onSaved} />}
+      {editing && <AppDialog app={editing} settings={settings} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={onSaved} />}
       {removing && <RemoveDialog app={removing} onClose={() => setRemoving(undefined)} reload={reload} />}
     </>
   )
@@ -274,12 +274,15 @@ function RemoveDialog({ app, onClose, reload }: { app: AppConfig; onClose: () =>
   )
 }
 
-function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind: AppKind }; onClose: () => void; reload: (id: string) => Promise<void> }) {
+function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig> & { kind: AppKind }; settings: Settings; onClose: () => void; reload: (id: string) => Promise<void> }) {
   const label = applications[app.kind].name
+  const services = inUse(settings)
   const [name, setName] = useState(app.name ?? label)
   const [url, setURL] = useState(app.url ?? '')
   const [apiKey, setKey] = useState('')
   const [category, setCategory] = useState(app.category ?? '')
+  const [provider, setProvider] = useState(app.provider ?? '')
+  const [cache, setCache] = useState(app.cachedOnly?.toString() ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
@@ -288,7 +291,7 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
     setError(undefined)
     try {
       checkAddress(url)
-      const { id } = await api<{ id: string }>('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category })
+      const { id } = await api<{ id: string }>('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category, provider, cachedOnly: cache === '' ? null : cache === 'true' })
       await reload(id)
       onClose()
     } catch (e) {
@@ -316,7 +319,28 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
         />
         <TextField label="Nom" required value={name} onChange={(e) => setName(e.target.value)} />
         {app.kind !== 'prowlarr' && (
-          <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint={app.id ? "Si tu la changes, reconfigure le client. Les fichiers restent dans leur dossier." : "Sous-dossier où cette application vient chercher ses fichiers."} />
+          <>
+            <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint={app.id ? "Si tu la changes, reconfigure le client. Les fichiers restent dans leur dossier." : "Sous-dossier où cette application vient chercher ses fichiers."} />
+            {services.length > 1 && (
+              <Field label="Débrideur préféré" hint={settings.usenet ? 'Ce choix vaut pour les torrents. Les NZB passent toujours par TorBox.' : 'Si ce service refuse le torrent, Conveyarr peut en essayer un autre.'}>
+                {(id, hintId) => (
+                  <select id={id} aria-describedby={hintId} className="select w-full" value={provider} onChange={(e) => setProvider(e.target.value)}>
+                    <option value="">Automatique</option>
+                    {services.map((key) => <option key={key} value={key}>{debrids[key].name}</option>)}
+                  </select>
+                )}
+              </Field>
+            )}
+            <Field label="Seulement si déjà en cache">
+              {(id) => (
+                <select id={id} className="select w-full" value={cache} onChange={(e) => setCache(e.target.value)}>
+                  <option value="">Réglage général ({settings.cachedOnly ? 'oui' : 'non'})</option>
+                  <option value="true">Oui</option>
+                  <option value="false">Non</option>
+                </select>
+              )}
+            </Field>
+          </>
         )}
         {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
         {error && (
