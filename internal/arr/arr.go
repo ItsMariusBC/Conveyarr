@@ -31,14 +31,16 @@ const ClientName = "Conveyarr"
 
 // Instance is a configured application.
 type Instance struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	APIKey    string `json:"apiKey"`
-	Category  string `json:"category"`
-	Streaming bool   `json:"streaming,omitempty"`
-	ClientID  int    `json:"clientId,omitempty"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	APIKey     string `json:"apiKey"`
+	Category   string `json:"category"`
+	ClientID   int    `json:"clientId,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	CachedOnly *bool  `json:"cachedOnly,omitempty"` // nil inherits the general setting
+	Streaming  bool   `json:"streaming,omitempty"`
 }
 
 func (i Instance) CanStream() bool { return i.Kind == Radarr || i.Kind == Sonarr || i.Kind == Whisparr }

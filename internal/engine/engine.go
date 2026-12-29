@@ -410,11 +410,12 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
-	if r.Plan.needsSharing() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
-		return b.canShare() && (r.Provider == "" || r.Provider == b.dl.ID())
-	}) {
+	if (r.Provider != "" || r.Plan.needsSharing()) && !e.hasTarget(&Item{Want: r.Provider, Plan: r.Plan}, nil) {
 		e.mu.Unlock()
-		return "", debrid.ErrUnsupported
+		if r.Plan.needsSharing() {
+			return "", debrid.ErrUnsupported
+		}
+		return "", errors.New("ce débrideur n’est pas utilisé")
 	}
 	if meta.HashV2 != "" {
 		key := e.resolveHash(meta.HashV2)
@@ -598,9 +599,14 @@ func (e *Engine) details(dl debrid.Client, id string) (debrid.Torrent, error) {
 func (e *Engine) submit(it *Item, initial bool) error {
 	set := e.Config.Get()
 	end := time.Now().Add(30 * time.Second)
-	var tried []*seedbox
+	var cached []string
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(e.boxes) > 1 && !it.Submitting && it.RemoteID == "" && len(e.choose(it, set, nil)) > 1 {
+		e.mu.Unlock()
+		cached = e.cacheHint(e.ctx, it.Hash)
+		e.mu.Lock()
+	}
 	for {
 		it.sending = nil
 		if e.items[it.Hash] != it || it.Phase != Pending || it.Paused || it.Removing != nil || e.ctx.Err() != nil {
@@ -620,10 +626,13 @@ func (e *Engine) submit(it *Item, initial bool) error {
 			}
 			return e.save(it)
 		}
-		next := e.choose(it, set, tried)
+		next := e.choose(it, set, cached)
 		if len(next) == 0 {
-			free := e.nextFree(nil)
+			free := e.nextFree(it, nil)
 			it.busy, it.notice, it.nextTry = false, free.Message, free.Until
+			if it.notice == "" {
+				it.notice = "Aucun débrideur disponible pour ce transfert"
+			}
 			return nil
 		}
 		b := next[0]
@@ -645,7 +654,6 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		if again, err := e.submitTo(b, it, set, initial, len(next) > 1); !again {
 			return err
 		}
-		tried = append(tried, b)
 	}
 }
 
@@ -657,6 +665,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	seed := b.canShare() && (it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != "")
 	never := it.Plan.Mode == PlanHours && it.Plan.Hours == 0
 	wait := it.Choosing
+	cachedOnly := set.cachedOnly(it.Category)
 	check := it.Submitting
 	it.sending, b.mutating = b, true
 	e.mu.Unlock()
@@ -672,7 +681,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		}
 		if err != nil {
 			err = fmt.Errorf("ajout à vérifier sur %s, %v", dl.Name(), err)
-		} else if dl.ID() == "realdebrid" && t.ID != "" && set.CachedOnly && !remoteComplete(t.Status, t.Percent) {
+		} else if dl.ID() == "realdebrid" && t.ID != "" && cachedOnly && !remoteComplete(t.Status, t.Percent) {
 			err = &debrid.Error{Service: dl.Name(), Code: "notAddTorrent", Message: "le torrent n'est pas dans le cache"}
 		}
 	}
@@ -707,7 +716,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: cachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
@@ -735,12 +744,14 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		}
 	}
 	b.note(err)
-	if err != nil && more && (skip || anotherMayAccept(err)) {
+	if err != nil && more && !it.Private && (skip || anotherMayAccept(err)) {
 		switch debrid.Code(err) {
 		case "maxTorrent", "maxData", "maxTransfer":
 			e.limited(b, err)
 		}
+		it.Tried = append(it.Tried, dl.ID())
 		it.Submitting = false
+		e.save(it)
 		slog.Info("torrent proposé à un autre service", "nom", name, "raison", err)
 		return true, nil
 	}
@@ -791,7 +802,11 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		it.Idle, it.observedAt = 0, time.Time{}
 		it.confirming = nil
 		e.applyTorrent(it, t, set)
-		it.confirming = nil // /add can return preliminary metadata
+		it.confirming = nil      // /add can return preliminary metadata
+		if it.Phase == Pending { // Keep the removal queued by tryAnother.
+			e.save(it)
+			return false, nil
+		}
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur "+dl.Name(), "nom", it.Name, "en cache", it.Cached)
 		if it.Resubmits == 0 {
@@ -833,10 +848,12 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		it.Submitting = false
 	}
 	var free rejection
-	if !set.CachedOnly && it.Want == "" {
-		free = e.nextFree(b)
+	cachedOnly := set.cachedOnly(it.Category)
+	if !cachedOnly && it.Want == "" && !it.Private {
+		free = e.nextFree(it, b)
 	}
 	if !free.Until.IsZero() && (code == "notAddTorrent" || code == "torrentTooBig") {
+		it.Tried = append(it.Tried, b.dl.ID())
 		it.notice, it.nextTry = free.Message, free.Until // the other account may accept it then
 		e.save(it)
 		return nil
@@ -846,7 +863,7 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		return e.refuse(b, it, err.Error(), FailSubmission, time.Hour, initial)
 	case "notAddTorrent":
 		msg := err.Error()
-		if set.CachedOnly {
+		if cachedOnly {
 			msg += " en mode « cache uniquement »"
 		}
 		return e.refuse(b, it, msg+". Réessaie plus tard.", FailSubmission, time.Hour, initial)
@@ -905,6 +922,7 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	it.RemoteID = t.ID
+	it.Private = it.Private || t.Private
 	if b := e.seedbox(it.Account); b != nil && b.dl.ID() == "realdebrid" {
 		if t.Waiting && !it.Owned {
 			it.Choosing = true // leave an existing selection to its owner
@@ -914,8 +932,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 		}
 	}
 	if t.Failed && t.ErrorString != "" {
-		it.setFailed(FailRejected, e.service(it)+" : "+t.ErrorString)
-		kick(e.kickArr)
+		e.remoteRejected(it, e.service(it)+" : "+t.ErrorString)
 		return
 	}
 	switch {
@@ -955,7 +972,10 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	}
 	it.Incomplete = !complete || len(fs) == 0
 	if complete && len(fs) == 0 {
-		it.setFailed(FailLocal, e.service(it)+" ne fournit aucun fichier pour ce torrent. Réessaie plus tard.")
+		msg := e.service(it) + " ne fournit aucun fichier pour ce torrent. Réessaie plus tard."
+		if !e.tryAnother(it, msg) {
+			it.setFailed(FailLocal, msg)
+		}
 		return
 	}
 	if len(fs) > 0 && !t.IsZip {
@@ -1315,7 +1335,10 @@ func (e *Engine) remoteTick(b *seedbox) {
 			} else if it.noURLSince.IsZero() {
 				it.noURLSince = time.Now()
 			} else if time.Since(it.noURLSince) >= 10*time.Minute {
-				it.setFailed(FailLocal, dl.Name()+" ne fournit pas de lien de téléchargement depuis 10 minutes")
+				msg := dl.Name() + " ne fournit pas de lien de téléchargement depuis 10 minutes"
+				if !e.tryAnother(it, msg) {
+					it.setFailed(FailLocal, msg)
+				}
 			}
 			e.save(it)
 		}
@@ -1391,10 +1414,16 @@ func (e *Engine) dropLost(b *seedbox, dl debrid.Client, missing map[string]*Item
 // lost adds a torrent that vanished from the seedbox again.
 func (e *Engine) lost(it *Item) {
 	attempt, service := it.Resubmits+1, e.service(it)
+	it.RemoteID, it.Owned = "", false // already gone, never schedule a removal
+	msg := "le torrent a disparu de " + service
+	if e.tryAnother(it, msg) {
+		e.save(it)
+		return
+	}
 	it.resetAccount()
 	it.Resubmits = attempt
-	if attempt > 2 || it.FromAccount {
-		it.setFailed(FailGone, "le torrent a disparu de "+service)
+	if attempt > 2 || len(it.Tried) != 0 || it.FromAccount {
+		it.setFailed(FailGone, msg)
 	} else {
 		it.Phase, it.nextTry = Pending, time.Time{}
 		slog.Warn("disparu de la seedbox, nouvel ajout", "nom", it.Name)
@@ -1413,7 +1442,12 @@ func (e *Engine) checkStalled(set Settings, polled map[string]*Item, start time.
 			continue
 		}
 		if set.StallMinutes > 0 && it.Idle >= time.Duration(set.StallMinutes)*time.Minute {
-			it.setFailed(FailStalled, fmt.Sprintf("aucune progression sur %s pendant %d min de suivi", e.service(it), int(it.Idle.Minutes())))
+			msg := fmt.Sprintf("aucune progression sur %s pendant %d min de suivi", e.service(it), int(it.Idle.Minutes()))
+			if e.tryAnother(it, msg) {
+				e.save(it)
+				continue
+			}
+			it.setFailed(FailStalled, msg)
 			e.save(it)
 			slog.Warn("torrent abandonné", "nom", it.Name, "raison", it.Error)
 			kick(e.kickArr)

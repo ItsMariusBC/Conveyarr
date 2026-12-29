@@ -109,6 +109,7 @@ type Item struct {
 	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
 	Plan          Plan          `json:"plan,omitzero"`
 	Want          string        `json:"want,omitempty"`       // the only service to use
+	Tried         []string      `json:"tried,omitempty"`      // services already left during this attempt
 	Choosing      bool          `json:"choosing,omitempty"`   // until the user has chosen the files
 	Waiting       bool          `json:"waiting,omitempty"`    // the seedbox waits for that choice too
 	Reselected    bool          `json:"reselected,omitempty"` // already retried after an archive
@@ -237,6 +238,8 @@ type View struct {
 	Name          string     `json:"name"`
 	Category      string     `json:"category"`
 	Provider      string     `json:"provider,omitempty"` // the seedbox service that has it
+	NeedsSharing  bool       `json:"needsSharing,omitempty"`
+	FromAccount   bool       `json:"fromAccount,omitempty"`
 	Tags          []string   `json:"tags"`
 	Private       bool       `json:"private"`
 	Phase         Phase      `json:"phase"`
@@ -308,6 +311,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		Streaming: it.StreamID != "",
 		Hash:      it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
+		NeedsSharing: it.Plan.needsSharing(), FromAccount: it.FromAccount,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
 		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
@@ -319,6 +323,8 @@ func (e *Engine) itemView(it *Item, details bool) View {
 	}
 	if b := e.seedbox(it.Account); b != nil {
 		v.Provider = b.dl.ID()
+	} else if it.Phase == Pending && e.Service(it.Want) != nil {
+		v.Provider = it.Want
 	}
 	if it.arrError != "" {
 		v.ArrState = "unknown"

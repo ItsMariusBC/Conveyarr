@@ -127,12 +127,14 @@ func TestStreamProtection(t *testing.T) {
 
 type repairService struct {
 	debrid.Client
-	calls int
-	err   error
+	calls      int
+	cachedOnly bool
+	err        error
 }
 
 func (d *repairService) Add(_ context.Context, r debrid.Request) (debrid.Torrent, error) {
 	d.calls++
+	d.cachedOnly = r.CachedOnly
 	return debrid.Torrent{Hash: r.Hash, ID: "fresh", Percent: 100, Status: debrid.StatusFinished}, d.err
 }
 
@@ -142,6 +144,8 @@ func TestStreamRepair(t *testing.T) {
 	it := streamItem(t, e)
 	it.Magnet = "magnet:?xt=urn:btih:" + it.Hash
 	e.Config.s.AlertExpiry = true
+	cache := true
+	e.Config.s.Arrs[0].CachedOnly = &cache
 	d := &repairService{Client: e.boxes[0].dl}
 	e.use(d)
 	e.finalize(it)
@@ -154,7 +158,7 @@ func TestStreamRepair(t *testing.T) {
 	}
 	b.seen.err = nil
 	e.checkStreams(b)
-	if d.calls != 1 || s.RemoteID != "fresh" {
+	if d.calls != 1 || s.RemoteID != "fresh" || !d.cachedOnly {
 		t.Fatal(d.calls, s)
 	}
 	b.seen.at = time.Now()

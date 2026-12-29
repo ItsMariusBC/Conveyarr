@@ -1,7 +1,7 @@
 import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, InboxDownloadIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlayCircleIcon, PlusSignIcon, Search01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
-import { api, debrids, message, serviceOf, type AppRef, type RefreshState, type State, type Transfer } from '../api'
+import { api, debrids, message, serviceOf, type AppRef, type Provider, type RefreshState, type State, type Transfer } from '../api'
 import { applications } from '../applications'
 import { statusOf } from '../Belt'
 import { bytes, count } from '../format'
@@ -10,7 +10,7 @@ import { isReady } from '../setup'
 import { Button, cx, Dialog, Empty, Icon, IconButton, Name, Note, Page, useMedia, useToast } from '../ui'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
-import { actionsFor, allows, DeleteDialog, type Action } from './TransferActions'
+import { actionsFor, allows, DeleteDialog, SendDialog, type Action } from './TransferActions'
 import { Files, General } from './TransferDetails'
 import { columns, TransferCards, type Row } from './TransferTable'
 
@@ -37,6 +37,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
   const [tab, setTab] = useState<'general' | 'files'>('general')
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; hashes: string[] }>()
   const [deleting, setDeleting] = useState<Transfer[]>()
+  const [sending, setSending] = useState<{ transfer: Transfer; provider: Provider }>()
   const [busy, setBusy] = useState(false)
   const toast = useToast()
 
@@ -71,6 +72,21 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
     await refresh()
     setBusy(false)
   }
+
+  const send = async (transfer: Transfer, provider: Provider, confirmed = false) => {
+    if (transfer.private && !confirmed) return setSending({ transfer, provider })
+    setBusy(true)
+    try {
+      await api('POST', `/items/${transfer.hash}/send`, { provider, confirmed })
+      toast(`${debrids[provider].name} prendra en charge ce transfert`)
+    } catch (e) {
+      toast(message(e), 'bad')
+    }
+    setSending(undefined)
+    await refresh()
+    setBusy(false)
+  }
+  const menuItems = (list: Transfer[]) => actionsFor(list, act, state.debrids, send)
 
   const counted = (f: (typeof filters)[number]) => all.filter(f.match).length
   const details = current && (
@@ -112,7 +128,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
-              <MenuButtons items={actionsFor(targets, act)} busy={busy} />
+              <MenuButtons items={menuItems(targets)} busy={busy} compact={state.debrids.length > 2} />
               <IconButton label="Vider la sélection" icon={Cancel01Icon} onClick={() => setSelected(new Set())} className="btn-sm" />
             </div>
           )}
@@ -190,9 +206,9 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           </div>
           {wide && current && (
             <section aria-label={`Détail de ${current.name}`} className="flex h-[44%] min-h-64 shrink-0 flex-col border-t border-base-300">
-              <div className="flex items-center gap-2 px-5 pt-2 pb-1">
-                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
-                <MenuButtons items={actionsFor([current.t], act)} busy={busy} />
+              <div className="flex flex-wrap items-center gap-2 px-5 pt-2 pb-1">
+                <h2 className="min-w-[12ch] flex-1 truncate text-sm font-semibold" title={current.name}>{current.name}</h2>
+                <MenuButtons items={menuItems([current.t])} busy={busy} />
                 <IconButton label="Fermer le détail" icon={Cancel01Icon} onClick={() => setOpened(undefined)} className="btn-sm" />
               </div>
               {details}
@@ -200,15 +216,16 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
           )}
         </div>
       </div>
-      {!wide && current && !doomed?.length && (
+      {!wide && current && !doomed?.length && !sending && (
         <Dialog title={<Name>{current.name}</Name>} onClose={() => setOpened(undefined)}>
           <div className="-mx-4 flex flex-col">
-            <div className="flex flex-wrap px-2 pb-3"><MenuButtons items={actionsFor([current.t], act)} busy={busy} /></div>
+            <div className="flex flex-wrap px-2 pb-3"><MenuButtons items={menuItems([current.t])} busy={busy} /></div>
             {details}
           </div>
         </Dialog>
       )}
-      {menu && <ContextMenu at={menu.at} title={menu.hashes.length > 1 ? count(menu.hashes.length, 'transfert') : undefined} items={actionsFor(items.filter((t) => menu.hashes.includes(t.hash)), act)} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {menu && <ContextMenu at={menu.at} title={menu.hashes.length > 1 ? count(menu.hashes.length, 'transfert') : undefined} items={menuItems(items.filter((t) => menu.hashes.includes(t.hash)))} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {sending && <SendDialog {...sending} busy={busy} onClose={() => setSending(undefined)} onSend={() => send(sending.transfer, sending.provider, true)} />}
       {!!doomed?.length && <DeleteDialog targets={doomed} onClose={() => setDeleting((d) => d === deleting ? undefined : d)} refresh={refresh} />}
     </Page>
   )

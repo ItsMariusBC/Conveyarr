@@ -825,6 +825,10 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		return "", err
 	}
 	set := e.Config.Get()
+	var cached []string
+	if set.Together && r.Provider == "" && !meta.Private {
+		cached = e.cacheHint(ctx, meta.Hash)
+	}
 	e.mu.Lock()
 	if e.items[meta.Hash] != nil {
 		e.mu.Unlock()
@@ -833,8 +837,10 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 	if r.Plan.Mode == "" && set.RemoveRemote && set.SeedHours == 0 {
 		r.Plan.Mode = PlanKeep // the settings would remove it at once
 	}
-	accounts := e.choose(&Item{Hash: meta.Hash, Want: r.Provider}, set, nil)
-	refused := e.nextFree(nil).Message
+	// Pick the first service for a private tracker only after filtering by capability.
+	it := &Item{Hash: meta.Hash, Want: r.Provider}
+	accounts := e.choose(it, set, cached)
+	refused := e.nextFree(it, nil).Message
 	if len(accounts) == 0 {
 		e.mu.Unlock()
 		return "", errors.New(cmp.Or(refused, "aucun débrideur configuré"))
@@ -845,7 +851,7 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		return "", debrid.ErrUnsupported
 	}
 	for i, b := range accounts {
-		if err = e.shareOn(ctx, b, r, meta, set); err == nil || i == len(accounts)-1 || !anotherMayAccept(err) {
+		if err = e.shareOn(ctx, b, r, meta, set); err == nil || meta.Private || i == len(accounts)-1 || !anotherMayAccept(err) {
 			break
 		}
 	}
@@ -901,6 +907,7 @@ func (e *Engine) shareOn(ctx context.Context, b *seedbox, r AddRequest, meta tor
 // Real-Debrid may only get the metadata or prepare an archive after Add.
 // Called with mu held, like submitTo.
 func (e *Engine) selectRemote(dl debrid.Client, it *Item, t debrid.Torrent, left func(*Item, string) bool) error {
+	it.Private = it.Private || t.Private
 	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	err := dl.Choose(ctx, t.ID, nil)
@@ -914,8 +921,7 @@ func (e *Engine) selectRemote(dl debrid.Client, it *Item, t debrid.Torrent, left
 		it.Reselected = t.IsZip
 		it.notice = ""
 	case debrid.Code(err) == "infringingFile" || debrid.Code(err) == "notAddTorrent":
-		it.setFailed(FailRejected, err.Error())
-		kick(e.kickArr)
+		e.remoteRejected(it, err.Error())
 		err = nil
 	default:
 		it.notice = err.Error()

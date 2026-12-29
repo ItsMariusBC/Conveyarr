@@ -212,7 +212,7 @@ func (e *Engine) checkStreams(b *seedbox) {
 			e.updateStream(s, s.RemoteID, "unavailable")
 			continue
 		}
-		req := debrid.Request{Hash: s.Hash, Name: s.Name, Magnet: s.Magnet, File: e.db.GetTorrent("stream:" + s.ID), CachedOnly: e.Config.Get().CachedOnly, Present: map[string]string{}}
+		req := debrid.Request{Hash: s.Hash, Name: s.Name, Magnet: s.Magnet, File: e.db.GetTorrent("stream:" + s.ID), CachedOnly: e.Config.Get().cachedOnly(s.Category), Present: map[string]string{}}
 		if req.Magnet == "" && len(req.File) == 0 {
 			e.updateStream(s, s.RemoteID, "unavailable")
 			continue

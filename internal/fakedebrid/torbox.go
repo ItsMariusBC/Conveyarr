@@ -135,6 +135,19 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			link += "?expired=1"
 		}
 		boxed(w, link)
+	case "POST /torrents/checkcached":
+		var body struct{ Hashes []string }
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			unboxed(w, 400, "BAD_REQUEST")
+			return
+		}
+		hits := map[string]any{}
+		for _, e := range s.box {
+			if inCache(e) && slices.Contains(body.Hashes, e.hash) {
+				hits[e.hash] = map[string]string{"hash": e.hash, "name": e.name}
+			}
+		}
+		boxed(w, hits)
 	case "POST /torrents/createtorrent":
 		s.boxAdd(w, r)
 	case "POST /torrents/controltorrent", "POST /queued/controlqueued":
