@@ -159,10 +159,7 @@ func testFile(ctx context.Context, dl debrid.Client, rows []debrid.Torrent) (lin
 	for _, t := range ready[:min(len(ready), 3)] {
 		ids = append(ids, t.ID)
 	}
-	details, err := dl.List(ctx, ids)
-	if err != nil {
-		return "", 0, err
-	}
+	details, err := dl.List(ctx, ids) // may have some of them despite an error
 	var best debrid.File
 	for _, t := range details {
 		files, _ := t.Files()
@@ -173,7 +170,7 @@ func testFile(ctx context.Context, dl debrid.Client, rows []debrid.Torrent) (lin
 		}
 	}
 	if best.URL == "" {
-		return "", 0, ErrNothingToTest
+		return "", 0, cmp.Or(err, ErrNothingToTest)
 	}
 	link, err = dl.Link(ctx, best.URL)
 	return link, best.Size, err

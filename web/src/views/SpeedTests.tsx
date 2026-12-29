@@ -27,7 +27,7 @@ function explain({ speed: n, size, connections, refused, limit, others, usual }:
     refused && `${name} n’a gardé que ${connections} connexion${connections > 1 ? 's' : ''} sur ${connections + refused} : tu peux baisser ce nombre dans Téléchargement.`,
     limit && `Ta limite de vitesse de ${speed(limit)} bride ce résultat.`,
     others && `Tes téléchargements recevaient ${speed(others)} en même temps, ce résultat est donc trop bas.`,
-    size < 20e6 && `Ton plus gros fichier prêt ne fait que ${bytes(size)}, ce résultat est donc peu précis.`,
+    size < 20e6 && `Le fichier utilisé ne fait que ${bytes(size)}, ce résultat est donc peu précis.`,
   ]
   let verdict
   if (usual && !limit && !others && size >= 20e6) {
