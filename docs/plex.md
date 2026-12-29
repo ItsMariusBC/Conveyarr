@@ -3,7 +3,8 @@
 Plex suit les liens symboliques que Radarr et Sonarr importent dans ta
 médiathèque. Leur cible est une vidéo sur le montage WebDAV de Conveyarr.
 Seul rclone monte ce dossier. Conveyarr ne lance rien et garde ses droits
-habituels.
+habituels. Ce montage n’a encore été essayé ni avec un vrai rclone ni avec un
+vrai Plex.
 
 **Si le montage disparaît, Radarr ou Sonarr peut croire les vidéos supprimées
 et les télécharger à nouveau.** Arrête Radarr, Sonarr et Plex avant toute
@@ -36,8 +37,12 @@ lancer le projet. Le conteneur rclone propage le montage à l’hôte avec
 
 ## Créer le projet
 
-Enregistre ce fichier sous `compose.yaml`. Utilise une version de Conveyarr qui
-propose WebDAV. Seul le [conteneur rclone](https://rclone.org/install/#docker-installation)
+Il faut Conveyarr 1.1 ou plus récent. Pour une nouvelle installation, enregistre
+ce fichier sous `compose.yaml`. Si tu as déjà un fichier Compose, garde-le.
+Ajoutes-y le service `rclone`, les volumes `/mnt` et les `depends_on`, puis
+retire `restart` : il relancerait les applications sans attendre le montage.
+
+Seul le [conteneur rclone](https://rclone.org/install/#docker)
 a besoin de FUSE et de la capacité `SYS_ADMIN`. Si AppArmor bloque le montage,
 adapte son profil pour ce conteneur.
 
@@ -180,7 +185,7 @@ attendue avant de publier les liens. Il réessaie toutes les dix secondes.
 Compare `docker compose exec rclone rclone lsl conveyarr:` au contenu de
 `/mnt/plex` dans Conveyarr. Si l’un des conteneurs ne voit plus le montage,
 arrête les trois applications et vérifie `docker compose ps`, la propagation
-et les droits de lecture.
+et les droits de lecture. Le titre qui attend n’est pas encore dans ces listes.
 
 [Compose attend la sonde au démarrage](https://docs.docker.com/compose/how-tos/startup-order/).
 Elle compare le témoin monté et celui du serveur WebDAV. Une panne ultérieure
@@ -190,9 +195,9 @@ automatiques indépendants qui sauteraient cette vérification.
 
 Les [options de montage](https://rclone.org/commands/rclone_mount/) limitent
 les accès. `--read-only` interdit les écritures et `--allow-other` autorise les
-autres utilisateurs à lire les fichiers. `--dir-cache-time=10s` regroupe les
-consultations du registre sans trop retarder les nouveaux titres. Ces listes
-ne contactent pas le débrideur. `--vfs-cache-mode=full` conserve sur disque
+autres utilisateurs à lire les fichiers. `--dir-cache-time=10s` garde la liste
+des titres pendant dix secondes, sans trop retarder les nouveaux. Lire cette
+liste ne contacte pas le débrideur. `--vfs-cache-mode=full` conserve sur disque
 les portions lues et évite de redemander les mêmes octets. Adapte les 20 Gio
 à ton disque. Le cache peut dépasser cette limite pendant la lecture.
 
