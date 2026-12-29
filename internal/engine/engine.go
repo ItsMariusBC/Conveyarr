@@ -906,12 +906,15 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			for _, f := range it.Files {
 				ext := strings.ToLower(filepath.Ext(f.Path))
 				video = video || videoExt[ext]
-				if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
+				if ext != "" && set.excludes(ext) && !slices.Contains(excluded, ext) {
 					excluded = append(excluded, ext)
 				}
 			}
-			if list := strings.Join(excluded, ", "); video {
-				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent ("+list+"). Corrige les extensions, puis réessaie.")
+			if list := strings.Join(excluded, ", "); video || len(set.AllowExt) > 0 {
+				if list != "" {
+					list = " (" + list + ")"
+				}
+				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
 			} else {
 				it.setFailed(FailNoFiles, "Ce torrent ne contient aucune vidéo, seulement des fichiers exclus ("+list+").")
 				kick(e.kickArr)
@@ -937,7 +940,7 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 	for _, f := range it.Files {
 		old[f.Path] = f
 	}
-	it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
+	it.Files = planFiles(fs, set)
 	if it.Wanted != nil {
 		for _, f := range it.Files {
 			f.Skip = !slices.Contains(it.Wanted, f.Path)

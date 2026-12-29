@@ -149,7 +149,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
         <>
           <Group title="Vitesse">{amount}{amount}{amount}{amount}</Group>
           <Group title="Torrents">{toggle}{amount}{toggle}</Group>
-          <Group title="Fichiers">{toggle}{text}</Group>
+          <Group title="Fichiers">{toggle}{amount}{text}{text}</Group>
         </>
       )
     case 'partage':

@@ -3,7 +3,7 @@ import { api, inUse, message, names, type Settings } from '../api'
 import { useToast } from '../ui'
 import { Group, SectionForm, Setting, TextSetting, Toggle } from './SettingsParts'
 
-type Values = Omit<Settings, 'ignoreExt'> & { ignoreExt: string }
+type Values = Omit<Settings, 'ignoreExt' | 'allowExt'> & { ignoreExt: string; allowExt: string }
 export type Changes = Partial<Values>
 
 interface Props {
@@ -16,7 +16,7 @@ interface Props {
 
 /** The values of a section, saved together. */
 function useValues({ settings, reload, changes, setChanges }: Props) {
-  const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', ') }
+  const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', '), allowExt: settings.allowExt.join(', ') }
   const [original, setOriginal] = useState(values)
   const s = { ...values, ...changes }
   const changed = Object.keys(changes) as (keyof Values)[]
@@ -36,10 +36,11 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
     setBusy(true)
     setError(undefined)
     try {
-      const { ignoreExt, ...others } = changes
+      const { ignoreExt, allowExt, ...others } = changes
       const { applied } = await api<{ applied: boolean }>('PUT', '/settings', {
         ...others,
-        ...(ignoreExt !== undefined && { ignoreExt: ignoreExt.split(/[\s,;]+/).map((x) => x.replace(/^\*?\./, '').toLowerCase()).filter(Boolean) }),
+        ignoreExt: ignoreExt?.split(/[\s,;]+/),
+        allowExt: allowExt?.split(/[\s,;]+/),
       })
       if (applied) toast('Réglages enregistrés')
       else setError('Réglages enregistrés. Les limites restent en attente sur aria2, Conveyarr réessaie automatiquement.')
@@ -56,7 +57,7 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
     setError(undefined)
   }
 
-  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
+  const amount = (k: 'minVideoMB' | 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
     <Setting label={label} hint={hint}>
       {(id, hintId) => (
         <div className="input w-26 sm:w-32">
@@ -101,7 +102,9 @@ export function Downloads(props: Props) {
       </Group>
       <Group title="Fichiers">
         {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
-        <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
+        {amount('minVideoMB', 'Taille minimale par vidéo', undefined, { unit: 'Mio', hint: '0 pour tout garder. Les sous-titres ne sont pas concernés.' })}
+        <TextSetting label="Extensions autorisées" hint="Sépare-les par des virgules. Laisse vide pour tout autoriser." placeholder="mkv, mp4, srt" value={s.allowExt} onChange={(e) => set('allowExt', e.target.value)} />
+        <TextSetting label="Extensions à ne pas télécharger" hint="Cette liste passe avant les extensions autorisées." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
       </Group>
     </SectionForm>
   )

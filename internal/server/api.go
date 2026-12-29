@@ -415,6 +415,8 @@ type publicSettings struct {
 	Connections   int      `json:"connections"`
 	MinSplitMB    int      `json:"minSplitMB"`
 	LimitKB       int      `json:"limitKB"`
+	MinVideoMB    int      `json:"minVideoMB"`
+	AllowExt      []string `json:"allowExt"`
 	IgnoreExt     []string `json:"ignoreExt"`
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
@@ -461,6 +463,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		Provider: set.Provider, SavedKeys: saved, Together: set.Together,
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
 		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
+		MinVideoMB: set.MinVideoMB, AllowExt: append([]string{}, set.AllowExt...),
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
@@ -508,6 +511,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
+		set.MinVideoMB, set.AllowExt = in.MinVideoMB, in.AllowExt
 		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
 		return nil
 	})

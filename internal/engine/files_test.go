@@ -41,7 +41,7 @@ func TestPlanFiles(t *testing.T) {
 	const big = 1 << 30
 	plan := func(fs ...debrid.File) map[string]bool {
 		out := map[string]bool{}
-		for _, f := range planFiles(fs, []string{"exe", "txt"}, true) {
+		for _, f := range planFiles(fs, Settings{IgnoreExt: []string{"exe", "txt"}, SkipSamples: true}) {
 			out[f.Path] = !f.Skip
 		}
 		return out
@@ -705,7 +705,7 @@ func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 		remote = append(remote, debrid.File{Path: name})
 	}
 	dir := t.TempDir()
-	for _, f := range planFiles(remote, nil, false) {
+	for _, f := range planFiles(remote, Settings{}) {
 		name := filepath.Join(dir, f.Path)
 		if len(filepath.Base(name)) > 230 || len(name) > 1024-16 {
 			t.Errorf("path too long: %d bytes for the filename, %d for the path", len(filepath.Base(name)), len(name))
@@ -728,7 +728,7 @@ func TestPlanReservesDirectoriesAndControls(t *testing.T) {
 
 func TestPlanStableAfterReorder(t *testing.T) {
 	a, b := debrid.File{Path: "a?.mkv"}, debrid.File{Path: "a:.mkv"}
-	before, after := planFiles([]debrid.File{a, b}, nil, false), planFiles([]debrid.File{b, a}, nil, false)
+	before, after := planFiles([]debrid.File{a, b}, Settings{}), planFiles([]debrid.File{b, a}, Settings{})
 	if before[0].Path != after[1].Path || before[1].Path != after[0].Path {
 		t.Fatal("two files exchanged paths")
 	}
@@ -962,7 +962,7 @@ func TestPublishWithoutHardLinks(t *testing.T) {
 }
 
 func TestAccentsStayReadable(t *testing.T) {
-	alone := planFiles([]debrid.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, nil, false)
+	alone := planFiles([]debrid.File{{Path: "Ame\u0301lie.mkv"}, {Path: "Amelie.srt"}}, Settings{})
 	if alone[0].Path != "Ame\u0301lie.mkv" {
 		t.Errorf("renamed without a reason: %s", alone[0].Path)
 	}
@@ -1021,4 +1021,39 @@ func TestTransferMeasurements(t *testing.T) {
 	}
 	e.applyProgress(it, debrid.StatusQueued, 29, 0, 0)
 	check(`"remoteWait":"en file"`)
+}
+
+func TestVideoFilters(t *testing.T) {
+	e := fileEngine(t)
+	var set Settings
+	if err := json.Unmarshal([]byte(`{"minVideoMB":2,"allowExt":["*.MKV", " .SRT ", "mp4", " "],"ignoreExt":["mp4"]}`), &set); err != nil {
+		t.Fatal(err)
+	}
+	set.normalize()
+	fs := []debrid.File{
+		{Path: "Court.MKV", Size: 2<<20 - 1}, {Path: "Film.mkv", Size: 2 << 20},
+		{Path: "Film.srt", Size: 1}, {Path: "Film.mp4", Size: 3 << 20}, {Path: "NFO"}, {Path: "Film.ass"},
+	}
+	it := &Item{}
+	it.replan(fs, set)
+	for i, f := range it.Files {
+		if f.Skip != (i != 1 && i != 2) {
+			t.Errorf("%s: skip=%t", f.Path, f.Skip)
+		}
+	}
+	it.Wanted = []string{"Court.MKV", "Film.ass"}
+	it.replan(fs, set)
+	for i, f := range it.Files {
+		if f.Skip != (i != 0 && i != 5) {
+			t.Errorf("%s: manual choice ignored", f.Path)
+		}
+	}
+
+	for _, name := range []string{"Clip.mkv", "Clip.avi", "Notice.pdf"} {
+		it := &Item{Phase: Remote}
+		e.applyTorrent(it, debrid.Torrent{TotalSize: 10, Nodes: []debrid.Node{{Name: name, Size: 10}}}, set)
+		if it.ErrorKind != FailExcluded || strings.Contains(it.Error, "()") {
+			t.Errorf("%s: %s (%s)", name, it.ErrorKind, it.Error)
+		}
+	}
 }
