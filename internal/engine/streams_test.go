@@ -204,7 +204,7 @@ func TestStreamOldDatabase(t *testing.T) {
 	if err != nil || len(e.streams) != 0 || cfg.Get().SessionSecret != "old" || e.streamSecret == "old" {
 		t.Fatal(err)
 	}
-	if v, ok := e.Item(hash); !ok || !v.Paused || v.Streaming || cfg.Get().Arrs[0].Streaming || cfg.Get().streamBase() != "https://radarr.test" {
+	if v, ok := e.Item(hash); !ok || !v.Paused || v.Streaming || cfg.Get().WebDAVHash != "" || cfg.Get().WebDAVMount != "" || cfg.Get().Arrs[0].Plex || cfg.Get().Arrs[0].Streaming || cfg.Get().streamBase() != "https://radarr.test" {
 		t.Fatal("legacy transfer or settings changed")
 	}
 }

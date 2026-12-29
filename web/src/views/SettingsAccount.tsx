@@ -4,7 +4,7 @@ import { KeyField } from '../KeyField'
 import { Button, Dialog, Note, useToast } from '../ui'
 import { Group, Toggle } from './SettingsParts'
 
-async function copy(text: string) {
+export async function copy(text: string) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text)
   // Without HTTPS, as on most home networks, only the old way is left.
   const area = document.createElement('textarea')
@@ -13,7 +13,7 @@ async function copy(text: string) {
   area.select()
   const done = document.execCommand('copy')
   area.remove()
-  if (!done) throw new Error('Copie impossible. Affiche le jeton pour le recopier.')
+  if (!done) throw new Error('Copie impossible. Sélectionne le texte pour le copier.')
 }
 
 /** The access of a dashboard. The server only gives the token when it creates it. */

@@ -59,6 +59,7 @@ export interface Transfer {
 export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
+  plex?: boolean
   streaming?: boolean
   id: string
   kind: AppKind
@@ -100,6 +101,7 @@ export interface Debrid {
 }
 
 export interface State {
+  webdav: boolean
   streams: number
   usenet: boolean
   items: Transfer[]
@@ -330,6 +332,8 @@ export interface Settings {
   skipSamples: boolean
   publicURL: string
   streamURL: string
+  webdavUser: string
+  webdavMount: string
   username: string
   /** A dashboard can read the summary. */
   hasToken: boolean

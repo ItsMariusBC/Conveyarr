@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { api, inUse, message, names, type Provider, type Settings } from '../api'
 import { useToast } from '../ui'
+import { WebDAV } from './WebDAV'
 import { Group, SectionForm, Setting, TextSetting, Toggle } from './SettingsParts'
 
 type Values = Omit<Settings, 'ignoreExt' | 'allowExt'> & { ignoreExt: string; allowExt: string }
@@ -104,6 +105,7 @@ export function Downloads(props: Props & { categories: string[] }) {
       </Group>
       <Group title="Streaming">
         <TextSetting label="Adresse de Conveyarr pour Jellyfin et Emby" type="url" hint="Utilise une adresse accessible depuis ton lecteur. Ce changement ne modifie pas les fichiers .strm déjà importés." value={s.streamURL} placeholder={s.publicURL} onChange={(e) => set('streamURL', e.target.value)} />
+        {!props.hidden && <WebDAV settings={props.settings} reload={props.reload} />}
       </Group>
       <Group title="Ajouts sur le compte">
         {toggle('autoFetch', 'Télécharger les nouveaux torrents du compte', `Uniquement ceux que tu ajoutes directement sur ${names(inUse(props.settings))} après l’activation. Les torrents retirés ici ne reviennent pas.`)}

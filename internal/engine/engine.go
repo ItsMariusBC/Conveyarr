@@ -38,6 +38,7 @@ type Engine struct {
 	wg   sync.WaitGroup
 
 	streams      map[string]*stream
+	mounting     map[string]*stream // visible to PROPFIND during the mount check
 	streamSecret string
 
 	mu         sync.Mutex
@@ -184,6 +185,12 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 	}
 	seen := map[string]bool{}
 	for _, it := range e.items {
+		// Roll back an interrupted rename outside the read transaction above.
+		if s := e.streams[it.StreamID]; it.Plex && it.Phase == Local && it.Folder == "" && s != nil && s.Hash == it.Hash {
+			if err := e.stopStream(s.ID); err != nil {
+				return nil, err
+			}
+		}
 		if it.RemoteID == "" || len(e.boxes) == 0 {
 			continue
 		}
@@ -371,6 +378,7 @@ func (e *Engine) resolveHash(hash string) string {
 
 // AddRequest describes a transfer. Set Magnet or File.
 type AddRequest struct {
+	Plex        bool
 	Streaming   *bool  // nil follows the application
 	NZB         string // original filename when File is an NZB
 	SeedMinutes int
@@ -494,7 +502,7 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Source: source, Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
 		Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
-		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose,
+		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose, Plex: r.Plex,
 	}
 	if err := it.setStreaming(e.Config.Get(), r.Streaming); err != nil {
 		e.mu.Unlock()

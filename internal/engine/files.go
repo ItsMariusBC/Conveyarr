@@ -186,6 +186,9 @@ func planFiles(remote []debrid.File, set Settings) []*File {
 
 // Treat paths read from an old or damaged database as untrusted.
 func (it *Item) validPaths() bool {
+	if it.StreamID != "" && !validStreamID(it.StreamID) || it.Plex && it.StreamID == "" {
+		return false
+	}
 	for _, name := range []string{it.Folder, it.Stage, it.SaveDir, it.PartDir} {
 		if name != "" && (!filepath.IsLocal(name) || filepath.Base(name) != name || name == "..") {
 			return false
@@ -195,7 +198,10 @@ func (it *Item) validPaths() bool {
 		if f == nil || !fs.ValidPath(f.Path) || f.Path == "." || strings.Contains(f.Path, `\`) || !filepath.IsLocal(f.Path) {
 			return false
 		}
-		if f.Strm != "" && (it.StreamID == "" || !fs.ValidPath(f.Strm) || !filepath.IsLocal(f.Strm) || strings.Contains(f.Strm, `\`) || path.Ext(f.Strm) != ".strm" || !it.streamVideo(f)) {
+		if f.Link != "" && (!it.Plex || !it.streamVideo(f) || !filepath.IsAbs(f.Link) || filepath.Clean(f.Link) != f.Link) {
+			return false
+		}
+		if f.Strm != "" && (it.Plex || it.StreamID == "" || !fs.ValidPath(f.Strm) || !filepath.IsLocal(f.Strm) || strings.Contains(f.Strm, `\`) || path.Ext(f.Strm) != ".strm" || !it.streamVideo(f)) {
 			return false
 		}
 	}
@@ -242,7 +248,7 @@ func (it *Item) published() bool {
 		if f.Skip {
 			continue
 		}
-		if it.Folder == "" || !f.Done || f.FinalID == "" || !matches(filepath.Join(it.SavePath, it.Folder), f.output(), f.FinalID) {
+		if it.Folder == "" || !f.Done || f.FinalID == "" || !f.matchesOutput(filepath.Join(it.SavePath, it.Folder)) {
 			return false
 		}
 		found = true
@@ -344,7 +350,7 @@ func (e *Engine) restoreFiles(it *Item) {
 		if it.Phase == Done {
 			dir := filepath.Join(it.SavePath, it.Folder)
 			for _, f := range it.Files {
-				if matches(dir, f.output(), "") {
+				if f.Link == "" && matches(dir, f.output(), "") {
 					f.FinalID = ownStamp(dir, f.output())
 				}
 			}
@@ -431,12 +437,16 @@ func removeFile(dir, rel, id string) error {
 			return err
 		}
 	}
+	removeParents(dir, name)
+	return nil
+}
+
+func removeParents(dir, name string) {
 	for p := filepath.Dir(name); p != dir; p = filepath.Dir(p) {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			break
 		}
 	}
-	return nil
 }
 
 func removeEmpty(dir string) error {
@@ -479,7 +489,7 @@ func (e *Engine) cleanStage(it *Item) error {
 				return err
 			}
 		}
-		if err := removeFile(stage, f.output().Path, partial); err != nil {
+		if err := f.removeOutput(stage, partial); err != nil {
 			return err
 		}
 		f.FinalID = ""
@@ -538,7 +548,7 @@ func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
 			if f.Skip {
 				continue
 			}
-			if err := removeFile(dir, f.output().Path, f.FinalID); err != nil {
+			if err := f.removeOutput(dir, f.FinalID); err != nil {
 				return err
 			}
 		}

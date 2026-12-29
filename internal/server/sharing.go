@@ -185,6 +185,7 @@ func addOptions(r *http.Request, req *engine.AddRequest) error {
 		}
 		v := raw == "true"
 		req.Streaming = &v
+		req.Plex = v && r.FormValue("plex") == "true"
 	}
 	req.Provider, req.Choose = r.FormValue("provider"), r.FormValue("choose") == "1"
 	if raw := r.FormValue("plan"); raw != "" {

@@ -40,6 +40,7 @@ func badRelease(kind string) bool {
 
 // File is one file of a torrent.
 type File struct {
+	Link     string  `json:"link,omitempty"` // absolute target on the read-only mount
 	Strm     string  `json:"strm,omitempty"`
 	StrmSize int64   `json:"strmSize,omitempty"`
 	ID       string  `json:"id"`
@@ -78,6 +79,7 @@ func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent
 type Item struct {
 	KeepID        string    `json:"keepId,omitempty"`
 	KeepRequested time.Time `json:"keepRequested,omitzero"`
+	Plex          bool      `json:"plex,omitempty"`
 	StreamID      string    `json:"streamId,omitempty"`
 
 	Source     string `json:"source,omitempty"`     // empty for torrents, including older databases

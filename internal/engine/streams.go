@@ -43,6 +43,7 @@ type streamFile struct {
 
 func (e *Engine) openStreams() error {
 	e.streams = map[string]*stream{}
+	e.mounting = map[string]*stream{}
 	if ok, err := e.db.GetMeta("streamSecret", &e.streamSecret); err != nil {
 		return err
 	} else if !ok {
@@ -55,6 +56,9 @@ func (e *Engine) openStreams() error {
 		var s stream
 		if err := json.Unmarshal(data, &s); err != nil {
 			return err
+		}
+		if !validStreamID(s.ID) {
+			return errors.New("identifiant de streaming invalide")
 		}
 		e.streams[s.ID] = &s
 		return nil
