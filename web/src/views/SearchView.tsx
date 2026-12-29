@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, message, names, type Addition, type Provider, type RefreshState, type Release, type State } from '../api'
 import { CategorySelect, useDestination } from '../AddDialog'
 import { bytes, count, day, when } from '../format'
+import { Playback } from '../Playback'
 import { Segment } from '../Segment'
 import { Button, cx, Empty, Icon, Name, Note, Page, useToast } from '../ui'
 
@@ -96,7 +97,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
-      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category })
+      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category, streaming: r.source ? undefined : select.streaming, plex: !r.source && select.streaming && select.plex })
       setSent((s) => ({ ...s, [r.token]: result }))
       const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
       toast(result.status === 'added' ? (r.source === 'usenet' ? 'NZB accepté' : 'Torrent accepté') : actions[result.status] + retry)
@@ -149,6 +150,12 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
         <Button type="submit" tone="strong" busy={busy} disabled={!destination} className="max-lg:col-span-2">
           {busy ? 'Recherche…' : 'Chercher'}
         </Button>
+        {select.streaming !== undefined && (!results || results.some((r) => !r.source)) && (
+          <div className="col-span-full">
+            <Playback streaming={select.streaming} onChange={select.setStreaming} plex={select.plex} setPlex={select.setPlex} webdav={state.webdav} />
+            {select.streaming && results?.some((r) => r.source === 'usenet') && <p className="mt-1 text-sm text-muted">Les fichiers Usenet restent sur le disque.</p>}
+          </div>
+        )}
       </form>
 
       <p className="sr-only" role="status">{results && (results.length ? count(results.length, 'résultat') : 'Aucun résultat')}</p>
@@ -189,7 +196,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
                   const result = sent[r.token]
                   let status = result === 'busy' ? result : result?.status
                   if (result !== 'busy' && status === 'queued' && ['remote', 'local', 'done'].includes(queued.get(result.hash) ?? '')) status = 'added'
-                  const label = status ? actions[status] : 'Télécharger'
+                  const label = status ? actions[status] : !r.source && select.streaming ? 'Ajouter' : 'Télécharger'
                   const hit = !r.source && cached[r.token] && `En cache chez ${names(cached[r.token])}`
                   return (
                     <tr key={r.token} className="hover:bg-base-200">

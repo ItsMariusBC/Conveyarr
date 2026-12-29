@@ -13,6 +13,7 @@ export interface TransferFile {
 }
 
 export interface Transfer {
+  streaming?: boolean
   source?: 'usenet'
   hash: string
   name: string
@@ -58,6 +59,8 @@ export interface Transfer {
 export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
+  plex?: boolean
+  streaming?: boolean
   id: string
   kind: AppKind
   name: string
@@ -98,6 +101,8 @@ export interface Debrid {
 }
 
 export interface State {
+  webdav: boolean
+  streams: number
   usenet: boolean
   items: Transfer[]
   status: { ariaReady: boolean; diskFree: number; diskTotal: number }
@@ -326,6 +331,9 @@ export interface Settings {
   ignoreExt: string[]
   skipSamples: boolean
   publicURL: string
+  streamURL: string
+  webdavUser: string
+  webdavMount: string
   username: string
   /** A dashboard can read the summary. */
   hasToken: boolean
@@ -399,6 +407,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (path.endsWith('/files')) return data.every((f) => typeof f?.path === 'string' && Number.isFinite(f.size))
   if (path === '/stats/speed') return data.every((s) => Number.isFinite(s?.at) && Number.isFinite(s.speed))
   if (path === '/alerts') return data.every((a) => Number.isFinite(a?.id) && typeof a.text === 'string')
+  if (path === '/streams') return data.every((s) => typeof s?.id === 'string' && typeof s.name === 'string' && String(s.provider) in debrids)
   if (path === '/history') return data.every((h) => typeof h?.name === 'string' && Number.isFinite(h.endedAt))
   if (path === '/logs') return data.every((l) => Number.isFinite(l?.id) && typeof l.text === 'string')
   return data.every((r) => typeof r?.token === 'string' && typeof r.title === 'string')

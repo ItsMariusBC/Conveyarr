@@ -157,7 +157,7 @@ func (e *Engine) SetDebrid(ctx context.Context, provider, key, identity string, 
 	saved := old.Debrid(provider)
 	previous := saved.Account
 	e.mu.Lock()
-	known := len(e.items)+len(e.removals) > 0
+	known := len(e.items)+len(e.removals)+len(e.streams) > 0
 	for _, b := range e.boxes {
 		known = known || len(b.rejected) > 0
 	}
@@ -212,6 +212,9 @@ func (e *Engine) restoreHashes() {
 		}
 		for _, it := range e.items {
 			remember(it.Account, it.RemoteID, it.Hash)
+		}
+		for _, s := range e.streams {
+			remember(s.Account, s.RemoteID, s.Hash)
 		}
 		for _, r := range e.removals {
 			remember(r.Account, r.ID, r.Hash)

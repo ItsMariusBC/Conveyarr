@@ -21,9 +21,12 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
-var videoExt = map[string]bool{
-	".mkv": true, ".mp4": true, ".avi": true, ".m4v": true, ".ts": true, ".m2ts": true, ".wmv": true,
-	".mov": true, ".mpg": true, ".mpeg": true, ".webm": true, ".iso": true, ".vob": true, ".flv": true,
+// Minimal container images have no system MIME database.
+var videoExt = map[string]string{
+	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".m4v": "video/mp4",
+	".ts": "video/mp2t", ".m2ts": "video/mp2t", ".wmv": "video/x-ms-wmv", ".mov": "video/quicktime",
+	".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".webm": "video/webm", ".iso": "application/x-iso9660-image",
+	".vob": "video/mpeg", ".flv": "video/x-flv",
 }
 
 var sampleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9])sample([^a-z0-9]|$)`)
@@ -66,7 +69,7 @@ func withSuffix(s, suffix string) string {
 func (e *Engine) folderName(it *Item) string {
 	ext := path.Ext(it.Name)
 	lower := strings.ToLower(ext)
-	strip := videoExt[lower]
+	strip := videoExt[lower] != ""
 	if audioExt[lower] || bookExt[lower] {
 		app, _ := e.Config.Get().InstanceFor(it.Category)
 		strip = mediaFile(app.Kind, lower)
@@ -164,13 +167,13 @@ func planFiles(remote []debrid.File, set Settings) []*File {
 		}
 
 		ext := strings.ToLower(path.Ext(rel))
-		if videoExt[ext] {
+		if videoExt[ext] != "" {
 			isSample[i] = f.Size < sampleMax && sampleRe.MatchString(rel)
 			realVideo = realVideo || !isSample[i]
 		}
 		out[i] = &File{
 			ID: f.ID, Path: rel, Size: f.Size, Percent: f.Percent, url: f.URL,
-			Skip: set.excludes(ext) || set.MinVideoMB > 0 && videoExt[ext] && f.Size>>20 < int64(set.MinVideoMB),
+			Skip: set.excludes(ext) || set.MinVideoMB > 0 && videoExt[ext] != "" && f.Size>>20 < int64(set.MinVideoMB),
 		}
 	}
 	if set.SkipSamples && realVideo {
@@ -183,6 +186,9 @@ func planFiles(remote []debrid.File, set Settings) []*File {
 
 // Treat paths read from an old or damaged database as untrusted.
 func (it *Item) validPaths() bool {
+	if it.StreamID != "" && !validStreamID(it.StreamID) || it.Plex && it.StreamID == "" {
+		return false
+	}
 	for _, name := range []string{it.Folder, it.Stage, it.SaveDir, it.PartDir} {
 		if name != "" && (!filepath.IsLocal(name) || filepath.Base(name) != name || name == "..") {
 			return false
@@ -190,6 +196,12 @@ func (it *Item) validPaths() bool {
 	}
 	for _, f := range it.Files {
 		if f == nil || !fs.ValidPath(f.Path) || f.Path == "." || strings.Contains(f.Path, `\`) || !filepath.IsLocal(f.Path) {
+			return false
+		}
+		if f.Link != "" && (!it.Plex || !it.streamVideo(f) || !filepath.IsAbs(f.Link) || filepath.Clean(f.Link) != f.Link) {
+			return false
+		}
+		if f.Strm != "" && (it.Plex || it.StreamID == "" || !fs.ValidPath(f.Strm) || !filepath.IsLocal(f.Strm) || strings.Contains(f.Strm, `\`) || path.Ext(f.Strm) != ".strm" || !it.streamVideo(f)) {
 			return false
 		}
 	}
@@ -236,7 +248,7 @@ func (it *Item) published() bool {
 		if f.Skip {
 			continue
 		}
-		if it.Folder == "" || !f.Done || f.FinalID == "" || !matches(filepath.Join(it.SavePath, it.Folder), f, f.FinalID) {
+		if it.Folder == "" || !f.Done || f.FinalID == "" || !f.matchesOutput(filepath.Join(it.SavePath, it.Folder)) {
 			return false
 		}
 		found = true
@@ -248,7 +260,7 @@ func (it *Item) published() bool {
 // episodes of a pack one by one, over several days.
 func (it *Item) present() bool {
 	return slices.ContainsFunc(it.Files, func(f *File) bool {
-		_, err := localStat(filepath.Join(it.SavePath, it.Folder), f.Path)
+		_, err := localStat(filepath.Join(it.SavePath, it.Folder), f.output().Path)
 		return !f.Skip && !os.IsNotExist(err)
 	})
 }
@@ -338,8 +350,8 @@ func (e *Engine) restoreFiles(it *Item) {
 		if it.Phase == Done {
 			dir := filepath.Join(it.SavePath, it.Folder)
 			for _, f := range it.Files {
-				if matches(dir, f, "") {
-					f.FinalID = ownStamp(dir, f)
+				if f.Link == "" && matches(dir, f.output(), "") {
+					f.FinalID = ownStamp(dir, f.output())
 				}
 			}
 			if it.lost = !it.present(); it.lost {
@@ -425,12 +437,16 @@ func removeFile(dir, rel, id string) error {
 			return err
 		}
 	}
+	removeParents(dir, name)
+	return nil
+}
+
+func removeParents(dir, name string) {
 	for p := filepath.Dir(name); p != dir; p = filepath.Dir(p) {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			break
 		}
 	}
-	return nil
 }
 
 func removeEmpty(dir string) error {
@@ -464,7 +480,7 @@ func (e *Engine) cleanStage(it *Item) error {
 		if f.Skip {
 			continue
 		}
-		if _, err := localStat(part, f.Path); os.IsNotExist(err) && matches(stage, f, "") {
+		if _, err := localStat(part, f.Path); it.StreamID == "" && os.IsNotExist(err) && matches(stage, f, "") {
 			dst := filepath.Join(part, f.Path)
 			if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
 				return err
@@ -473,10 +489,13 @@ func (e *Engine) cleanStage(it *Item) error {
 				return err
 			}
 		}
-		if err := removeFile(stage, f.Path, partial); err != nil {
+		if err := f.removeOutput(stage, partial); err != nil {
 			return err
 		}
 		f.FinalID = ""
+		if it.StreamID != "" {
+			f.Done = false
+		}
 	}
 	if err := removeEmpty(stage); err != nil {
 		return err
@@ -529,7 +548,7 @@ func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
 			if f.Skip {
 				continue
 			}
-			if err := removeFile(dir, f.Path, f.FinalID); err != nil {
+			if err := f.removeOutput(dir, f.FinalID); err != nil {
 				return err
 			}
 		}

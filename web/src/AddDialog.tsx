@@ -1,6 +1,7 @@
 import { Cancel01Icon, FileAddIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import { api, debrids, message, type AddResult, type AppKind, type State } from './api'
+import { canStream, Playback } from './Playback'
 import { count } from './format'
 import { PlanFields, planOf, settingsPlan } from './PlanFields'
 import { Button, Dialog, Field, Icon, IconButton, Note, useToast } from './ui'
@@ -39,6 +40,8 @@ interface Destination {
   category: string
   name: string
   id?: string
+  streaming?: boolean
+  plex?: boolean
   kind?: AppKind
 }
 
@@ -60,8 +63,17 @@ export function useDestination(state: State, kind?: AppKind) {
   const options = destinations(state, kind)
   const [choice, setChoice] = useState(() => defaultChoice(options))
   const matches = (d: Destination) => d.category === choice.category && d.id === choice.id
-  const reset = (next?: AppKind) => setChoice(defaultChoice(destinations(state, next)))
-  return { options, value: options.find(matches), onChange: setChoice, reset }
+  const [format, setPlex] = useState<boolean>()
+  const [override, setStreaming] = useState<boolean>()
+  const onChange = (next: Destination) => {
+    setChoice(next)
+    setStreaming(undefined)
+    setPlex(undefined)
+  }
+  const reset = (next?: AppKind) => onChange(defaultChoice(destinations(state, next)))
+  const value = options.find(matches)
+  const streaming = canStream(value?.kind) ? override ?? !!value?.streaming : undefined
+  return { options, value, onChange, reset, streaming, setStreaming, plex: format ?? !!value?.plex, setPlex }
 }
 
 export function CategorySelect({ options, value, onChange, id }: { options: Destination[]; value?: Destination; onChange: (v: Destination) => void; id?: string }) {
@@ -113,6 +125,10 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     form.set('urls', lines.join('\n'))
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
+    if (!share && !hasNZB && destination.streaming !== undefined) {
+      form.set('streaming', String(destination.streaming))
+      if (destination.streaming && destination.plex) form.set('plex', 'true')
+    }
     if (canPlan && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
     if (!hasNZB && provider) form.set('provider', provider)
     if (choose && !share) form.set('choose', '1')
@@ -187,6 +203,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
             )}
           </div>
           {!share && <Field label="Envoyer vers">{(id) => <CategorySelect id={id} {...destination} />}</Field>}
+          {!share && !hasNZB && destination.streaming !== undefined && <Playback streaming={destination.streaming} onChange={destination.setStreaming} plex={destination.plex} setPlex={destination.setPlex} webdav={state.webdav} />}
           <details open={prefill.share} className="rounded-field border border-base-300">
             <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
             <div className="space-y-4 px-4 pt-1 pb-4">

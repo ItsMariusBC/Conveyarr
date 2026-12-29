@@ -152,7 +152,7 @@ func (e *Engine) freePlace(b *seedbox, dl debrid.Client, set Settings) string {
 func (e *Engine) mostShared(b *seedbox, rows []debrid.Torrent, set Settings, stop bool) (best debrid.Torrent, ok bool) {
 	var since time.Time
 	for _, t := range rows {
-		if state(t) != sharedSharing {
+		if state(t) != sharedSharing || e.streaming(b.account, t.ID, t.Hash) {
 			continue
 		}
 		it, r := e.owner(b, t)

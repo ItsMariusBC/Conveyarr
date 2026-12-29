@@ -90,6 +90,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	s.streamRoutes(private)
+	s.webdavRoutes(private)
 	s.tokenRoutes(mux, private)
 	s.speedTestRoutes(private)
 	s.applicationRoutes(private)
@@ -297,10 +299,12 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		Name      string `json:"name"`
 		Category  string `json:"category"`
 		Connected bool   `json:"connected"`
+		Streaming bool   `json:"streaming"`
+		Plex      bool   `json:"plex,omitempty"`
 	}
 	apps := []app{}
 	for _, i := range set.Arrs {
-		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0 && (!i.Imports() || !set.UsenetEnabled() || i.SABID > 0)})
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0 && (!i.Imports() || !set.UsenetEnabled() || i.SABID > 0), i.Streaming, i.Plex})
 	}
 	type service struct {
 		engine.DebridStatus
@@ -317,7 +321,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"usenet": set.UsenetEnabled(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
+		"webdav": set.WebDAVMount != "", "usenet": set.UsenetEnabled(), "streams": s.Engine.StreamCount(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
 		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo, "update": s.update(),
 	})
@@ -432,6 +436,9 @@ type publicSettings struct {
 	IgnoreExt     []string `json:"ignoreExt"`
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
+	WebDAVUser    string   `json:"webdavUser"`
+	WebDAVMount   string   `json:"webdavMount"`
+	StreamURL     string   `json:"streamURL"`
 	Username      string   `json:"username"`
 	HasToken      bool     `json:"hasToken"`
 	CheckUpdates  bool     `json:"checkUpdates"`
@@ -451,6 +458,8 @@ type publicArr struct {
 	Category   string `json:"category"`
 	Provider   string `json:"provider,omitempty"`
 	CachedOnly *bool  `json:"cachedOnly,omitempty"`
+	Streaming  bool   `json:"streaming"`
+	Plex       bool   `json:"plex,omitempty"`
 }
 
 // alertAddress returns the address typed by the user, or the saved one as long
@@ -483,7 +492,8 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		BlockedMinutes: set.BlockedMinutes, StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		AutoFetch: !set.FetchSince.IsZero(), FetchCategory: set.FetchCategory,
 		MinVideoMB: set.MinVideoMB, AllowExt: append([]string{}, set.AllowExt...),
-		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
+		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL, StreamURL: set.StreamURL,
+		WebDAVUser: set.WebDAVUser, WebDAVMount: set.WebDAVMount,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
@@ -495,7 +505,7 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	out := s.publicSettings(set)
 	for _, i := range set.Arrs {
-		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category, Provider: i.Provider, CachedOnly: i.CachedOnly})
+		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category, Streaming: i.Streaming, Plex: i.Plex, Provider: i.Provider, CachedOnly: i.CachedOnly})
 	}
 	writeJSON(w, 200, out)
 }
@@ -547,6 +557,10 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
 		set.AlertSubscription = in.AlertSubscription
+		set.StreamURL = appURL(in.StreamURL)
+		if strings.TrimSpace(in.StreamURL) != "" && set.StreamURL == "" {
+			return errors.New("adresse de streaming invalide")
+		}
 		set.MakeRoom, set.CheckUpdates = in.MakeRoom, in.CheckUpdates
 		set.Usenet = in.Usenet
 		set.BlockedMinutes = in.BlockedMinutes
@@ -643,7 +657,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inst := arr.Instance{
-		ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
+		Streaming: in.Streaming, Plex: in.Streaming && in.Plex, ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
 		APIKey: strings.TrimSpace(in.APIKey), Category: strings.TrimSpace(in.Category),
 	}
 	if inst.Imports() {
@@ -654,6 +668,8 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch {
+	case inst.Streaming && !inst.CanStream():
+		err = errors.New("cette application ne gère pas le streaming")
 	case !inst.Imports() && inst.Kind != arr.Prowlarr:
 		err = errors.New("application inconnue")
 	case inst.URL == "":
@@ -933,8 +949,10 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	in, ok := decode[struct {
-		Token    string `json:"token"`
-		Category string `json:"category"`
+		Token     string `json:"token"`
+		Streaming *bool  `json:"streaming"`
+		Plex      bool   `json:"plex"`
+		Category  string `json:"category"`
 	}](w, r)
 	if !ok {
 		return
@@ -946,7 +964,7 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "résultat expiré, relance la recherche")
 		return
 	}
-	req := engine.AddRequest{Category: in.Category}
+	req := engine.AddRequest{Category: in.Category, Streaming: in.Streaming, Plex: in.Plex}
 	var err error
 	if c.nzb != "" {
 		if !s.Engine.Config.Get().UsenetEnabled() {

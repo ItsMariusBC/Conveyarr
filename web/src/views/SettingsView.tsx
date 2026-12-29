@@ -166,6 +166,7 @@ export function SectionBones({ id, state }: { id: SectionId; state?: State }) {
         <>
           <Group title="Vitesse">{amount}{amount}{amount}{amount}</Group>
           <Group title="Torrents">{toggle}{amount}{toggle}{amount}</Group>
+          <Group title="Streaming">{text}{small}{state?.webdav && text}</Group>
           <Group title="Ajouts sur le compte">{toggle}</Group>
           <Group title="Fichiers">{toggle}{amount}{text}{text}</Group>
         </>

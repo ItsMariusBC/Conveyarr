@@ -69,8 +69,8 @@ type Server struct {
 }
 
 type loginClient struct {
-	ip               netip.Addr
-	qbit, sab, token bool
+	ip                       netip.Addr
+	qbit, sab, token, webdav bool
 }
 
 type loginFails struct {
@@ -92,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	s.releases = map[string]cachedRelease{}
 	s.accounts = map[string]*accountCheck{}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stream/", s.Engine.ServeStream)
 	s.qbitRoutes(mux)
 	mux.HandleFunc("GET /api", s.sab)
 	mux.HandleFunc("POST /api", s.sab)
@@ -125,6 +126,11 @@ func (s *Server) Handler() http.Handler {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
+		// ServeMux would redirect unclean paths before the registry sees them.
+		if r.URL.Path == "/webdav" || strings.HasPrefix(r.URL.Path, "/webdav/") {
+			s.webdav(w, r)
+			return
+		}
 		switch r.URL.Path {
 		case "/api/login", "/api/setup", "/api/v2/auth/login":
 			http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
