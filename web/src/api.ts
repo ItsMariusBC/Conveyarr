@@ -42,6 +42,7 @@ export interface Transfer {
   /** Waits for its files to be chosen. */
   choosing?: boolean
   appId?: string
+  canResolve?: boolean
   arrState: string
   arrReasons: string[] | null
   contentPath: string
@@ -61,11 +62,12 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox' | 'premiumize'
+export type Provider = 'debridlink' | 'torbox' | 'premiumize' | 'alldebrid'
 
-export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
+export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
   premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 
@@ -211,6 +213,9 @@ export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
   source?: 'usenet'
+  id?: number
+  replacement?: 'searching' | 'downloading' | 'importing' | 'replaced' | 'empty' | 'failed'
+  replacementError?: string
   name: string
   category: string
   /** Unknown for the oldest entries, as `app`. */
@@ -299,11 +304,16 @@ export interface Settings {
   alertDetails: boolean
   alertPoster: boolean
   autoBlocklist: boolean
+  blockedMinutes: number
   stallMinutes: number
   maxConcurrent: number
   connections: number
   minSplitMB: number
   limitKB: number
+  autoFetch: boolean
+  fetchCategory: string
+  minVideoMB: number
+  allowExt: string[]
   ignoreExt: string[]
   skipSamples: boolean
   publicURL: string
@@ -365,9 +375,10 @@ function validResponse(method: string, path: string, data: Record<string, unknow
       && (data.categories === null || Array.isArray(data.categories))
       && !!data.status && typeof data.status === 'object' && Array.isArray(data.debrids) && data.debrids.every((d) => String(d?.id) in debrids)
   }
+  if (path === '/seedbox/cleanup') return typeof data.id === 'string' && Array.isArray(data.rows) && data.rows.every((r) => typeof r?.eligible === 'boolean' && typeof r.name === 'string' && typeof r.reason === 'string' && String(r.provider) in debrids)
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent
-  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
+  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.allowExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
   if (path.startsWith('/alerts/preview?')) return typeof data.title === 'string' && Array.isArray(data.names) && Array.isArray(data.details)
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false

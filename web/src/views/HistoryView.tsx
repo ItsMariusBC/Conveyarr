@@ -5,6 +5,7 @@ import { debrids, useApi, type HistoryEntry, type State } from '../api'
 import { applications } from '../applications'
 import { byDay, bytes, count, dayTitle, duration, hour, when } from '../format'
 import { Bone, boneWidths, Button, cx, Empty, Icon, Loading, Note, Page } from '../ui'
+import { Replacement } from './AppActions'
 import { Filtered, matches, SearchField } from './Filtered'
 import { TransferName } from './TransferName'
 import { FilterList } from './TransfersView'
@@ -111,7 +112,7 @@ export function HistoryView({ state }: { state?: State }) {
                 <th className={cx(fits.end, 'w-22 pr-5 text-right')}>Retiré</th>
               </tr>
             </thead>
-            {loading ? <DayBones /> : byDay(shown, (r) => r.h.endedAt).map((rows) => <Day key={dayTitle(rows[0].h.endedAt)} rows={rows} />)}
+            {loading ? <DayBones /> : byDay(shown, (r) => r.h.endedAt).map((rows) => <Day key={dayTitle(rows[0].h.endedAt)} rows={rows} refresh={refresh} />)}
           </table>
         )}
       </Filtered>
@@ -136,6 +137,7 @@ function DayBones() {
               <Bone className="mt-px size-[18px]!" />
               <div className="min-w-0 flex-1">
                 <Bone className={cx('my-1 max-w-full', w)} />
+                <Bone className="mt-2.5 mb-1 w-36" />
                 <Bone className="mt-2.5 mb-1 w-32 md:hidden" />
               </div>
             </div>
@@ -151,7 +153,7 @@ function DayBones() {
   )
 }
 
-function Day({ rows }: { rows: Row[] }) {
+function Day({ rows, refresh }: { rows: Row[]; refresh: () => Promise<unknown> }) {
   const failed = rows.filter((r) => r.h.result === 'failed').length
   return (
     <tbody>
@@ -171,15 +173,18 @@ function Day({ rows }: { rows: Row[] }) {
         const size = h.size > 0 && bytes(h.size)
         const time = !!h.elapsedSeconds && duration(h.elapsedSeconds)
         return (
-          <tr key={h.endedAt + h.name + i} className="*:align-top hover:bg-base-200">
+          <tr key={h.id ?? h.endedAt + h.name + i} className="*:align-top hover:bg-base-200 *:border-b *:border-base-content/5">
             <td className="py-2.5 pl-4 md:pl-5">
               <div className="flex gap-3">
                 <span title={label} className={cx('mt-px', tone)}><Icon icon={icon} size={18} /><span className="sr-only">{label}</span></span>
-                <div className="min-w-0 wrap-anywhere">
-                  <p className="font-medium"><TransferName name={h.name} source={h.source} /></p>
-                  {h.error && <p className="mt-0.5 text-xs text-error first-letter:uppercase">{h.error}</p>}
-                  {note && <p className={cx('mt-0.5 text-xs', h.result === 'unverified' ? 'text-warning' : 'text-muted')}>{note}</p>}
-                  <p className="mt-0.5 text-xs text-muted tabular-nums md:hidden">{[size, app, hour(h.endedAt)].filter(Boolean).join(' · ')}</p>
+                <div className="min-w-0 flex-1 wrap-anywhere">
+                  <p className="font-medium" title={h.name}><TransferName name={h.name} source={h.source} truncate /></p>
+                  <div className="flex min-h-6 items-center gap-x-3 text-xs">
+                    {h.error && <span tabIndex={0} title={h.error} className="truncate text-error first-letter:uppercase focus:whitespace-normal">{h.error}</span>}
+                    {(h.id || h.replacement) && <Replacement entry={h} refresh={refresh} />}
+                    {!h.replacement && !h.error && (note || !h.id) && <span className={cx('truncate', h.result === 'unverified' ? 'text-warning' : 'text-muted')}>{note || label}</span>}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-muted tabular-nums md:hidden">{[size, app, hour(h.endedAt)].filter(Boolean).join(' · ')}</p>
                 </div>
               </div>
             </td>

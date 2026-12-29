@@ -89,6 +89,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	s.applicationRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
 	private("POST /api/alerts/seen", func(w http.ResponseWriter, r *http.Request) {
 		if in, ok := decode[struct {
@@ -129,7 +130,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, m)
 	})
-	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
+	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.History()) })
 	private("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
 		loc, err := time.LoadLocation(r.FormValue("tz")) // of the browser, where the days start
 		if err != nil {
@@ -419,11 +420,17 @@ type publicSettings struct {
 	Connections   int      `json:"connections"`
 	MinSplitMB    int      `json:"minSplitMB"`
 	LimitKB       int      `json:"limitKB"`
+	AutoFetch     bool     `json:"autoFetch"`
+	FetchCategory string   `json:"fetchCategory"`
+	MinVideoMB    int      `json:"minVideoMB"`
+	AllowExt      []string `json:"allowExt"`
 	IgnoreExt     []string `json:"ignoreExt"`
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
 	Username      string   `json:"username"`
 	DownloadDir   string   `json:"downloadDir"`
+
+	BlockedMinutes int `json:"blockedMinutes"`
 
 	Arrs []publicArr `json:"arrs"`
 }
@@ -464,7 +471,9 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 	return publicSettings{
 		Provider: set.Provider, SavedKeys: saved, Together: set.Together, Usenet: set.Usenet,
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
-		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
+		BlockedMinutes: set.BlockedMinutes, StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
+		AutoFetch: !set.FetchSince.IsZero(), FetchCategory: set.FetchCategory,
+		MinVideoMB: set.MinVideoMB, AllowExt: append([]string{}, set.AllowExt...),
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
@@ -487,6 +496,18 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The initial account inventory can take time. Read the other settings
+	// again afterwards, under the usual lock.
+	var change struct{ AutoFetch bool }
+	var since time.Time
+	if json.Unmarshal(raw, &change) == nil && change.AutoFetch && s.Engine.Config.Get().FetchSince.IsZero() {
+		var err error
+		since, err = s.Engine.PrepareFetch(r.Context())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	s.tuningMu.Lock()
 	defer s.tuningMu.Unlock()
 	// Decode over the current values so a missing field stays untouched.
@@ -501,6 +522,13 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		s.saveKey(w, r, in.Provider, cmp.Or(key, current.Debrid(in.Provider).Key), in.Together)
 		return
 	}
+	in.FetchCategory = strings.TrimSpace(in.FetchCategory)
+	if in.AutoFetch && (current.FetchSince.IsZero() || current.FetchCategory != in.FetchCategory) {
+		if err := s.Engine.AddCategory(in.FetchCategory); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
 		address, err := in.alertAddress(*set)
 		if err != nil {
@@ -512,9 +540,20 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		set.AlertSubscription = in.AlertSubscription
 		set.MakeRoom = in.MakeRoom
 		set.Usenet = in.Usenet
+		set.BlockedMinutes = in.BlockedMinutes
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
+		if !in.AutoFetch {
+			set.FetchSince = time.Time{}
+		} else if set.FetchSince.IsZero() {
+			if since.IsZero() {
+				return errors.New("réglages modifiés, réessaie")
+			}
+			set.FetchSince = since
+		}
+		set.FetchCategory = in.FetchCategory
+		set.MinVideoMB, set.AllowExt = in.MinVideoMB, in.AllowExt
 		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
 		return nil
 	})
@@ -709,6 +748,13 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}); err != nil {
 			slog.Error("client de l’application non enregistré", "app", inst.Name, "err", err)
+		}
+	}
+	if inst.SupportsActions() {
+		if c, err := inst.Redownload(ctx); err == nil {
+			out["redownload"] = c
+		} else {
+			out["redownloadError"] = err.Error()
 		}
 	}
 	writeJSON(w, 200, out)

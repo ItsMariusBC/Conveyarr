@@ -371,7 +371,7 @@ func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 		wait = time.Until(de.RetryAt)
 	} else if debrid.Code(err) == "maxData" {
 		wait = 30 * time.Minute
-		if slices.ContainsFunc(e.boxes, func(o *seedbox) bool { return o.source == it.Source && o != b && !o.full() }) {
+		if !it.FromAccount && slices.ContainsFunc(e.boxesFor(it.Source), func(o *seedbox) bool { return o != b && !o.full() }) {
 			slog.Warn("torrent repris par un autre service", "nom", it.Name, "raison", err)
 			e.limited(b, err)
 			e.leave(it, e.Config.Get())

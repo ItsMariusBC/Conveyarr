@@ -96,9 +96,10 @@ type Item struct {
 	Account       string        `json:"account,omitempty"`
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
-	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"`     // the seedbox already had it
-	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
+	FromAccount   bool          `json:"fromAccount,omitempty"` // follow this ID without submitting a magnet
+	Owned         bool          `json:"owned,omitempty"`       // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"`      // the seedbox already had it
+	Incomplete    bool          `json:"incomplete,omitempty"`  // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`
@@ -126,10 +127,11 @@ type Item struct {
 	Stopping []string `json:"stopping,omitempty"` // wait for aria2 before reusing paths
 	Removing *bool    `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
-	Error     string `json:"error,omitempty"`
-	ErrorKind string `json:"errorKind,omitempty"`
-	Reported  bool   `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
-	Imported  bool   `json:"imported,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	ErrorKind string    `json:"errorKind,omitempty"`
+	BlockedAt time.Time `json:"blockedAt,omitzero"`
+	Reported  bool      `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
+	Imported  bool      `json:"imported,omitempty"`
 
 	diskMu       sync.Mutex // publication and removal of this item
 	lost         bool       // no file left at startup, ask the application why
@@ -150,6 +152,7 @@ type Item struct {
 	addErr       error
 	busy         bool     // a goroutine is submitting or finalizing it
 	sending      *seedbox // the account of the submission in progress
+	canResolve   bool
 	arrState     string
 	arrReasons   []string
 	arrCheckedAt time.Time
@@ -254,6 +257,7 @@ type View struct {
 	Imported      bool       `json:"imported"`
 	Choosing      bool       `json:"choosing,omitempty"` // waits for ChooseFiles
 	AppID         string     `json:"appId,omitempty"`
+	CanResolve    bool       `json:"canResolve,omitempty"`
 	ArrState      string     `json:"arrState"`
 	ArrReasons    []string   `json:"arrReasons"`
 	SavePath      string     `json:"savePath"`
@@ -300,7 +304,8 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
-		AppID: it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
+		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
+		AppID:      it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
 		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files), Choosing: it.Choosing,
 	}
 	if details {

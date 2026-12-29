@@ -129,3 +129,40 @@ func TestSharedTorrents(t *testing.T) {
 	code, body = r.api(c, "POST", "/items/"+link.Hash+"/files", map[string]any{"wanted": []string{"x"}})
 	r.want("nothing to choose", code, body, 400, "choix")
 }
+
+func TestCleanupConfirmation(t *testing.T) {
+	r := testRig(t, &fakedebrid.Server{Dir: t.TempDir()}, false)
+	c := client()
+	const path = "/seedbox/cleanup"
+	code, body := r.api(c, "GET", path, nil)
+	r.want("private preview", code, body, 401, "connexion")
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body = r.api(c, "POST", path, map[string]any{"confirm": true, "selection": []int{0}})
+	r.want("no preview", code, body, 400, "aperçu")
+	code, body = r.api(c, "GET", path, nil)
+	r.want("preview", code, body, 200, `"rows":[]`)
+	var p engine.Cleanup
+	if err := json.Unmarshal([]byte(body), &p); err != nil || p.ID == "" || strings.Contains(body, "secret") {
+		t.Fatal(body)
+	}
+	code, body = r.api(c, "POST", path, map[string]any{"id": p.ID, "selection": []int{0}})
+	r.want("no confirmation", code, body, 400, "confirme")
+}
+
+func TestAccountDownloadSettings(t *testing.T) {
+	r := newRig(t)
+	c := client()
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body := r.api(c, "GET", "/settings", nil)
+	r.want("disabled by default", code, body, 200, `"autoFetch":false`)
+	code, body = r.api(c, "PUT", "/settings", map[string]any{"autoFetch": true, "fetchCategory": "/invalide"})
+	r.want("invalid category", code, body, 400, "catégorie")
+	code, body = r.api(c, "PUT", "/settings", map[string]any{"autoFetch": true, "fetchCategory": "Mes films", "allowExt": []string{".MKV", "srt"}, "minVideoMB": 25})
+	r.want("activate", code, body, 200, "ok")
+	code, body = r.api(c, "PUT", "/settings", map[string]any{"maxConcurrent": 2})
+	r.want("other setting", code, body, 200, "ok")
+	code, body = r.api(c, "GET", "/settings", nil)
+	for _, want := range []string{`"autoFetch":true`, `"fetchCategory":"Mes films"`, `"allowExt":["mkv","srt"]`, `"minVideoMB":25`} {
+		r.want("saved", code, body, 200, want)
+	}
+}

@@ -29,6 +29,8 @@ func TestUsenetDownload(t *testing.T) {
 	}
 	film := r.seed("QUEUED.Film/Film.mkv", 10<<20)
 	r.seed("QUEUED.Film/note.txt", 50)
+	r.seed("QUEUED.Film/Trailer.mkv", 300)
+	r.seed("QUEUED.Film/Other.mp4", 2<<20)
 	req := engine.AddRequest{File: []byte(nzb), NZB: "QUEUED.Film.nzb", Category: "radarr", Paused: true}
 	hash, err := r.eng.Add(req)
 	if err != nil || hash != fmt.Sprintf("%x", sha1.Sum([]byte(nzb))) {
@@ -38,7 +40,10 @@ func TestUsenetDownload(t *testing.T) {
 		t.Fatal("duplicate", err)
 	}
 	r.stop()
-	r.start(func(s *engine.Settings) { s.SeedHours = 72 })
+	r.start(func(s *engine.Settings) {
+		s.SeedHours = 72
+		s.AllowExt, s.MinVideoMB = []string{"mkv"}, 1
+	})
 	if err := r.eng.SetPaused(hash, false); err != nil {
 		t.Fatal(err)
 	}

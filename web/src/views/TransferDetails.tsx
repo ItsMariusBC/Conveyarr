@@ -3,8 +3,9 @@ import { api, message, useApi, type AppRef, type RefreshState, type Transfer, ty
 import { Belt, eta } from '../Belt'
 import { bytes, count, percent, speed, when } from '../format'
 import { Button, cx, Loading, Name, Note } from '../ui'
+import { ImportActions } from './AppActions'
 
-export function General({ transfer: t, app, service }: { transfer: Transfer; app?: AppRef; service: string }) {
+export function General({ transfer: t, app, service, refresh }: { transfer: Transfer; app?: AppRef; service: string; refresh: RefreshState }) {
   const active = t.phase === 'local' || t.phase === 'pending' || t.phase === 'remote'
   const reason = t.choosing ? `Rien n’arrive sur ton serveur tant que tu n’as pas choisi les fichiers, dans l’onglet Fichiers.` : t.phase === 'failed' ? t.error : t.notice || (t.phase === 'done' && !t.imported ? t.arrReasons?.join(' ') : '')
   const facts: [string, ReactNode][] = [
@@ -27,6 +28,7 @@ export function General({ transfer: t, app, service }: { transfer: Transfer; app
     <div className="space-y-5">
       <Belt transfer={t} app={app} service={service} />
       {reason && <Note tone={active ? 'info' : 'bad'}>{reason}</Note>}
+      {t.canResolve && <ImportActions key={t.hash + t.addedAt} transfer={t} refresh={refresh} />}
       <dl className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-x-6 gap-y-3 text-sm">
         {facts.filter(([, value]) => value).map(([label, value]) => (
           <div key={label} className={cx('min-w-0', (label.startsWith('Dossier') || label === 'Empreinte') && 'max-sm:col-span-full sm:col-span-2')}>

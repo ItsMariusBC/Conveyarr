@@ -44,14 +44,21 @@ type Settings struct {
 	MakeRoom bool `json:"makeRoom,omitempty"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
-	AutoBlocklist bool `json:"autoBlocklist"`
-	StallMinutes  int  `json:"stallMinutes"`
+	AutoBlocklist  bool `json:"autoBlocklist"`
+	BlockedMinutes int  `json:"blockedMinutes,omitempty"`
+	StallMinutes   int  `json:"stallMinutes"`
 
 	MaxConcurrent int `json:"maxConcurrent"`
 	Connections   int `json:"connections"`
 	MinSplitMB    int `json:"minSplitMB"`
 	LimitKB       int `json:"limitKB"`
 
+	// FetchSince is zero while new account downloads stay on the service.
+	FetchSince    time.Time `json:"fetchSince,omitzero"`
+	FetchCategory string    `json:"fetchCategory,omitempty"`
+
+	MinVideoMB  int      `json:"minVideoMB"`
+	AllowExt    []string `json:"allowExt"`
 	IgnoreExt   []string `json:"ignoreExt"`
 	SkipSamples bool     `json:"skipSamples"`
 
@@ -134,6 +141,16 @@ func RandomToken(n int) string {
 
 func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
 
+func extensions(values []string) []string {
+	var ext []string
+	for _, e := range values {
+		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {
+			ext = append(ext, e)
+		}
+	}
+	return ext
+}
+
 func (s *Settings) normalize() {
 	if s.Provider == "" {
 		s.Provider = "debridlink" // the only service of the first versions
@@ -146,17 +163,14 @@ func (s *Settings) normalize() {
 	s.Connections = clamp(s.Connections, 1, 16) // 16 is aria2's own limit
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
 	s.LimitKB = max(0, s.LimitKB)
+	s.BlockedMinutes = clamp(s.BlockedMinutes, 0, 7*24*60)
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
 	s.SeedHours = clamp(s.SeedHours, 0, 60*24)
 	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
 	s.SeedRatio = round(max(0, min(s.SeedRatio, 1000)))
-	var ext []string
-	for _, e := range s.IgnoreExt {
-		if e = strings.ToLower(strings.Trim(strings.TrimSpace(e), ".*")); e != "" {
-			ext = append(ext, e)
-		}
-	}
-	s.IgnoreExt = ext
+	s.MinVideoMB = max(0, s.MinVideoMB)
+	s.IgnoreExt = extensions(s.IgnoreExt)
+	s.AllowExt = extensions(s.AllowExt)
 	send := []string{}
 	for _, k := range kinds {
 		chosen := slices.Contains(s.AlertSend, k.id)
@@ -223,7 +237,8 @@ func (c *Config) Get() Settings {
 	s.RevokedSessions = maps.Clone(s.RevokedSessions)
 	s.OtherDebrids = maps.Clone(s.OtherDebrids)
 	s.Arrs = append([]arr.Instance(nil), s.Arrs...)
-	s.IgnoreExt = append([]string(nil), s.IgnoreExt...)
+	s.IgnoreExt = slices.Clone(s.IgnoreExt)
+	s.AllowExt = slices.Clone(s.AllowExt)
 	s.AlertSend = slices.Clone(s.AlertSend)
 	return s
 }

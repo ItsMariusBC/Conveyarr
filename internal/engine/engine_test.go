@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/alldebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
@@ -87,6 +88,7 @@ func (r *rig) start(set func(*engine.Settings)) {
 	services := []debrid.Client{
 		debridlink.New(r.url+"/api/v2", func() string { return "" }),
 		torbox.New(r.url),
+		alldebrid.New(r.url),
 		premiumize.New(r.url),
 	}
 	r.eng, err = engine.New(db, cfg, services, aria, root)
