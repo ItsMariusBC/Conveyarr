@@ -187,7 +187,7 @@ func measure(ctx context.Context, name, link string, size int64, set Settings, r
 
 	var protocols http.Protocols
 	protocols.SetHTTP1(true) // HTTP/2 would put them all in a single connection
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, Protocols: &protocols, MaxIdleConnsPerHost: int(conns), DisableCompression: true}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, Protocols: &protocols, MaxConnsPerHost: int(conns), MaxIdleConnsPerHost: int(conns), DisableCompression: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 
