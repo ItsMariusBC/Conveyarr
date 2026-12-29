@@ -212,6 +212,9 @@ var (
 		"en cache":           regexp.MustCompile(`^(true|false)$`),
 		"nouvel essai dans":  regexp.MustCompile(`^(\d+h)?(\d+m)?\d+s$`),
 		"vitesse moyenne":    regexp.MustCompile(`^\d+\.\d Mo/s$`),
+		"débit":              regexp.MustCompile(`^\d+\.\d Mo/s$`),
+		"reçu":               regexp.MustCompile(`^\d+\.\d Mo$`),
+		"réponse":            regexp.MustCompile(`^[\d.]{1,8}(ms|s)$`),
 		"version":            plainVersion,
 		"sujet":              regexp.MustCompile(`^(` + strings.Join(engine.AlertKinds(), "|") + `)$`),
 	}

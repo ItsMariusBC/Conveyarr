@@ -196,6 +196,7 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 	slog.New(s.Logs).Warn("client impossible à vérifier", "app", "Chez Paul 2", "err", errors.New("Chez Paul 2 injoignable : connection refused"))
 	slog.New(s.Logs).Warn("liste du compte illisible", "err", errors.New("liste Premiumize incomplète"))
 	slog.New(s.Logs).Warn("récupération des torrents à reprendre", "service", "Debrid-Link", "err", errors.New("connection refused"))
+	slog.New(s.Logs).Info("débit de Debrid-Link mesuré", "débit", "48.2 Mo/s", "réponse", 120*time.Millisecond, "reçu", "240.0 Mo")
 	slog.New(s.Logs).Info("ménage sur Debrid-Link", "retraits confirmés", 12)
 	slog.New(s.Logs).Warn("import bloqué conservé", "app", "Chez Paul", "err", errors.New("Chez Paul n’a pas confirmé la demande d’import"))
 	h, out := s.Handler(), ""
@@ -206,7 +207,7 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	for _, shown := range []string{"Debrid-Link : clé API invalide ou expirée, badToken", "radarr 1 : version 5.1.2.3, client enregistré", "sonarr 2 : clé API refusée", "lidarr 3 : clé API refusée", "application 4 : ", "err=incomplète", "import bloqué conservé app=radarr 1 err=n’a pas confirmé", "Refus d’un import bloqué (minutes, 0 jamais) : 90",
-		"Taille minimale d’une vidéo (Mo, 0 sans) : 50", "Extensions permises (0 toutes) : 2", "Récupération des ajouts faits sur le débrideur : oui", "service=Debrid-Link err=connection refused", "retraits confirmés=12", "aria2 : ne répond pas", "app=sonarr 2", "Alertes vers : discord"} {
+		"Taille minimale d’une vidéo (Mo, 0 sans) : 50", "Extensions permises (0 toutes) : 2", "Récupération des ajouts faits sur le débrideur : oui", "service=Debrid-Link err=connection refused", "retraits confirmés=12", "débit=48.2 Mo/s réponse=120ms reçu=240.0 Mo", "aria2 : ne répond pas", "app=sonarr 2", "Alertes vers : discord"} {
 		if !strings.Contains(out, shown) {
 			t.Errorf("%q is missing", shown)
 		}
