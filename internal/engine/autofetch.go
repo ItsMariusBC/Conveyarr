@@ -115,7 +115,7 @@ func (e *Engine) fetchNew(b *seedbox) {
 
 // A service may list the transfer before it knows the info hash.
 func (e *Engine) usesTorrent(b *seedbox, hash, id string) bool {
-	if e.deleting[hash] || e.items[hash] != nil {
+	if e.streaming(b.account, id, hash) || e.deleting[hash] || e.items[hash] != nil {
 		return true
 	}
 	for _, it := range e.items {

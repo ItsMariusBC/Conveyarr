@@ -1,0 +1,232 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/alldebrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/arr"
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
+	"github.com/ItsMariusBC/Conveyarr/internal/store"
+)
+
+func streamItem(t *testing.T, e *Engine) *Item {
+	it, f := localItem(t, e)
+	f.Size = 1 << 50
+	it.StreamID = "first"
+	it.Account = e.boxes[0].account
+	it.Category = "films"
+	e.Config.s.Arrs = []arr.Instance{{ID: "app", Kind: arr.Radarr, Category: it.Category, Streaming: true}}
+	e.Config.s.PublicURL = "https://app.test"
+	e.Config.s.StreamURL = "https://player.test"
+	return it
+}
+
+func TestStreamPublish(t *testing.T) {
+	t.Parallel()
+	e := fileEngine(t)
+	it := streamItem(t, e)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "abc") }))
+	defer srv.Close()
+	it.Files = append(it.Files, &File{Path: "film.fr.srt", Size: 3, Percent: 100, url: srv.URL}, &File{Path: "film.mp4", Size: 22, Percent: 100}, &File{Path: "demo.mkv", Skip: true})
+	if files := e.nextFiles(5, 0); len(files) != 0 || it.notice != "" {
+		t.Fatal("stream uses aria2 or disk budget", files, it.notice)
+	}
+	e.finalize(it)
+	if !it.published() || it.Phase != Done {
+		t.Fatal(it.Error)
+	}
+	dir := filepath.Join(it.SavePath, it.Folder)
+	checkFile(t, filepath.Join(dir, "film.fr.srt"), "abc")
+	s := e.streams[it.StreamID]
+	checkFile(t, filepath.Join(dir, "film.strm"), "https://player.test"+e.streamPath(s, 0)+"\n")
+	if files, _ := os.ReadDir(dir); len(files) != 3 || len(s.Files) != 2 {
+		t.Fatal(files)
+	}
+	// A crash between rename and the last database write.
+	it.Phase, it.Stage = Local, ".conveyarr-staging"
+	if err := e.save(it); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil || restored.items[it.Hash].Phase != Done {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "film.strm"), "modified")
+	if it.published() {
+		t.Error("wrong length accepted")
+	}
+	restored.items[it.Hash].Imported = true
+	if err := restored.Delete(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, filepath.Join(dir, "film.strm"), "modified")
+	if len(restored.streams) != 1 {
+		t.Error("stream lost")
+	}
+}
+
+func TestStreamSidecarFailure(t *testing.T) {
+	t.Parallel()
+	e := fileEngine(t)
+	it := streamItem(t, e)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "short") }))
+	defer srv.Close()
+	it.Files = append(it.Files, &File{Path: "subs/film.srt", Size: 14, Percent: 100, url: srv.URL + "/secret"})
+	e.finalize(it)
+	entries, _ := os.ReadDir(e.CategoryPath(it.Category))
+	if len(entries) != 0 || len(e.streams) != 0 || it.Phase != Failed || strings.Contains(it.Error, "secret") {
+		t.Fatal(entries, it.Error)
+	}
+}
+
+func TestStreamProtection(t *testing.T) {
+	for _, plan := range []Plan{{}, {Mode: PlanRatio, Ratio: 1}, {Mode: PlanHours}} {
+		t.Run(fmt.Sprint(plan.Mode), func(t *testing.T) {
+			t.Parallel()
+			e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request", r.URL.Path) })
+			b := e.boxes[0]
+			it := streamItem(t, e)
+			it.Plan, it.Owned, it.RemoteDoneAt = plan, true, time.Now().Add(-96*time.Hour)
+			e.finalize(it)
+			row := debrid.Torrent{ID: it.RemoteID, Hash: it.Hash, Percent: 100, Status: debrid.StatusSeeding, Ratio: 10}
+			b.seen.at, b.seen.torrents = time.Now(), []debrid.Torrent{row}
+			if _, ok := e.mostShared(b, b.seen.torrents, e.Config.Get(), true); ok {
+				t.Error("made room")
+			}
+			it.Imported = true
+			e.releaseRemote(it, e.Config.Get())
+			if err := e.Delete(it.Hash, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := e.candidate(b, row, e.Config.Get()); ok {
+				t.Fatal("cleanup candidate")
+			}
+			if _, ok := e.mostShared(b, b.seen.torrents, e.Config.Get(), false); ok {
+				t.Error("deleted to make room")
+			}
+			if errs := e.RemoveShared(t.Context(), []Target{{Provider: b.dl.ID(), Hash: row.Hash}}); errs[0] == nil {
+				t.Fatal("removed manually")
+			}
+			e.runRemovals(b)
+			if e.SeedCount() != 1 {
+				t.Error("wrong count", e.SeedCount())
+			}
+		})
+	}
+}
+
+type repairService struct {
+	debrid.Client
+	calls int
+	err   error
+}
+
+func (d *repairService) Add(_ context.Context, r debrid.Request) (debrid.Torrent, error) {
+	d.calls++
+	return debrid.Torrent{Hash: r.Hash, ID: "fresh", Percent: 100, Status: debrid.StatusFinished}, d.err
+}
+
+func TestStreamRepair(t *testing.T) {
+	t.Parallel()
+	e := fileEngine(t)
+	it := streamItem(t, e)
+	it.Magnet = "magnet:?xt=urn:btih:" + it.Hash
+	e.Config.s.AlertExpiry = true
+	d := &repairService{Client: e.boxes[0].dl}
+	e.use(d)
+	e.finalize(it)
+	b := e.boxes[0]
+	s := e.streams[it.StreamID]
+	b.seen.at, b.seen.err = time.Now(), errors.New("network")
+	e.checkStreams(b)
+	if d.calls != 0 {
+		t.Fatal("repaired on a network error")
+	}
+	b.seen.err = nil
+	e.checkStreams(b)
+	if d.calls != 1 || s.RemoteID != "fresh" {
+		t.Fatal(d.calls, s)
+	}
+	b.seen.at = time.Now()
+	e.checkStreams(b)
+	if d.calls != 1 || len(e.Alerts()) != 1 {
+		t.Fatal(d.calls, e.Alerts())
+	}
+}
+
+func TestStreamOldDatabase(t *testing.T) {
+	t.Parallel()
+	db, err := store.Open(filepath.Join(t.TempDir(), "old.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.PutMeta("settings", map[string]string{"publicURL": "https://radarr.test", "sessionSecret": "old"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db, cfg, nil, nil, t.TempDir())
+	if err != nil || len(e.streams) != 0 || cfg.Get().SessionSecret != "old" || e.streamSecret == "old" {
+		t.Fatal(err)
+	}
+}
+
+func TestStreamOverrides(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{arr.Radarr, arr.Sonarr, arr.Whisparr, arr.Lidarr, arr.Readarr} {
+		app := arr.Instance{Kind: kind, Category: "test", Streaming: true}
+		set := Settings{Arrs: []arr.Instance{app}, PublicURL: "https://example.test"}
+		it := &Item{Category: "test"}
+		disk := false
+		if err := it.setStreaming(set, &disk); err != nil || it.StreamID != "" {
+			t.Error(kind, err)
+		}
+		if err := it.setStreaming(set, nil); (err == nil) != app.CanStream() || (it.StreamID != "") != app.CanStream() {
+			t.Error(kind, err)
+		}
+	}
+}
+
+func TestStreamNonSharing(t *testing.T) {
+	for _, provider := range []string{"premiumize", "alldebrid"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Parallel()
+			e := fileEngine(t)
+			dl := map[string]debrid.Client{"premiumize": premiumize.New("http://127.0.0.1:1"), "alldebrid": alldebrid.New("http://127.0.0.1:1")}[provider]
+			e.use(dl)
+			b := e.boxes[0]
+			b.account = "account"
+			e.Config.s.RemoveRemote = true
+			it := streamItem(t, e)
+			it.Owned, it.RemoteDoneAt = true, time.Now()
+			e.finalize(it)
+			it.Imported = true
+			e.releaseRemote(it, e.Config.Get())
+			if it.RemoteID == "" {
+				t.Fatal("released at import")
+			}
+			if err := e.Delete(it.Hash, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.removals) != 1 || !e.needed(e.removals[0]) || e.SeedCount() != 0 {
+				t.Fatal("unprotected or counted as sharing")
+			}
+			if err := e.StopStream(it.StreamID); err != nil || e.needed(e.removals[0]) {
+				t.Fatal("still protected", err)
+			}
+		})
+	}
+}

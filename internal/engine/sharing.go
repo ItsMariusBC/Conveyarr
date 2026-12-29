@@ -211,7 +211,7 @@ func (e *Engine) SeedCount() int {
 		}
 	}
 	for _, r := range e.removals {
-		if b := e.seedbox(r.Account); b != nil && b.canShare() && !r.DoneAt.IsZero() && !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
+		if b := e.seedbox(r.Account); b != nil && b.canShare() && !r.DoneAt.IsZero() && (e.streaming(r.Account, r.ID, r.Hash) || !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "")) {
 			n++
 		}
 	}
@@ -338,6 +338,10 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 		Speed: t.Speed, UpSpeed: t.UpSpeed, Ratio: t.Ratio, Uploaded: uploaded(t), Peers: t.Peers, Seeds: t.Seeds,
 		AddedAt: t.Created, Expires: t.Expires, Cached: t.Cached, Private: t.Private, Protected: t.Protected,
 		Tags: append([]string{}, t.Tags...), Magnet: magnet(t), Tracker: t.Tracker, TrackerMessage: t.TrackerMessage,
+	}
+	if e.streaming(b.account, t.ID, t.Hash) {
+		s.Managed, s.Busy, s.Plan = true, true, Plan{Mode: PlanKeep}
+		return s
 	}
 	it, r := e.owner(b, t)
 	if it != nil {
@@ -587,7 +591,9 @@ func (e *Engine) RemoveShared(ctx context.Context, targets []Target) []error {
 			continue
 		}
 		e.mu.Lock()
-		if it, _ := e.owner(f.b, f.t); it != nil && it.Phase != Done {
+		if e.streaming(f.b.account, f.t.ID, f.t.Hash) {
+			errs[i] = errors.New("arrête le streaming de ce titre avant de le retirer")
+		} else if it, _ := e.owner(f.b, f.t); it != nil && it.Phase != Done {
 			errs[i] = errors.New("il est encore en cours de transfert, supprime-le depuis Transferts")
 		} else if err := e.ignoreFetch(f.t.Hash, accountKey(f.b.account, f.t.ID)); err != nil {
 			errs[i] = err
@@ -623,6 +629,12 @@ func (e *Engine) removeNow(ctx context.Context, b *seedbox, dl debrid.Client, id
 		return nil, err
 	}
 	defer release()
+	e.mu.Lock()
+	ids = slices.DeleteFunc(ids, func(id string) bool { return e.streaming(b.account, id, "") })
+	e.mu.Unlock()
+	if len(ids) == 0 {
+		return nil, errors.New("ce titre est en streaming")
+	}
 	return removeIDs(ctx, dl, ids, nil)
 }
 

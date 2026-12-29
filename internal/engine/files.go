@@ -192,6 +192,9 @@ func (it *Item) validPaths() bool {
 		if f == nil || !fs.ValidPath(f.Path) || f.Path == "." || strings.Contains(f.Path, `\`) || !filepath.IsLocal(f.Path) {
 			return false
 		}
+		if f.Strm != "" && (it.StreamID == "" || !fs.ValidPath(f.Strm) || !filepath.IsLocal(f.Strm) || strings.Contains(f.Strm, `\`) || path.Ext(f.Strm) != ".strm" || !it.streamVideo(f)) {
+			return false
+		}
 	}
 	return (it.PartDir == "" || strings.HasPrefix(it.PartDir, it.Hash+"-")) && it.Folder != "." && (it.Stage == "" || strings.HasPrefix(it.Stage, ".conveyarr-"))
 }
@@ -236,7 +239,7 @@ func (it *Item) published() bool {
 		if f.Skip {
 			continue
 		}
-		if it.Folder == "" || !f.Done || f.FinalID == "" || !matches(filepath.Join(it.SavePath, it.Folder), f, f.FinalID) {
+		if it.Folder == "" || !f.Done || f.FinalID == "" || !matches(filepath.Join(it.SavePath, it.Folder), f.output(), f.FinalID) {
 			return false
 		}
 		found = true
@@ -248,7 +251,7 @@ func (it *Item) published() bool {
 // episodes of a pack one by one, over several days.
 func (it *Item) present() bool {
 	return slices.ContainsFunc(it.Files, func(f *File) bool {
-		_, err := localStat(filepath.Join(it.SavePath, it.Folder), f.Path)
+		_, err := localStat(filepath.Join(it.SavePath, it.Folder), f.output().Path)
 		return !f.Skip && !os.IsNotExist(err)
 	})
 }
@@ -338,8 +341,8 @@ func (e *Engine) restoreFiles(it *Item) {
 		if it.Phase == Done {
 			dir := filepath.Join(it.SavePath, it.Folder)
 			for _, f := range it.Files {
-				if matches(dir, f, "") {
-					f.FinalID = ownStamp(dir, f)
+				if matches(dir, f.output(), "") {
+					f.FinalID = ownStamp(dir, f.output())
 				}
 			}
 			if it.lost = !it.present(); it.lost {
@@ -464,7 +467,7 @@ func (e *Engine) cleanStage(it *Item) error {
 		if f.Skip {
 			continue
 		}
-		if _, err := localStat(part, f.Path); os.IsNotExist(err) && matches(stage, f, "") {
+		if _, err := localStat(part, f.Path); it.StreamID == "" && os.IsNotExist(err) && matches(stage, f, "") {
 			dst := filepath.Join(part, f.Path)
 			if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
 				return err
@@ -473,7 +476,7 @@ func (e *Engine) cleanStage(it *Item) error {
 				return err
 			}
 		}
-		if err := removeFile(stage, f.Path, partial); err != nil {
+		if err := removeFile(stage, f.output().Path, partial); err != nil {
 			return err
 		}
 		f.FinalID = ""
@@ -529,7 +532,7 @@ func (e *Engine) deleteFiles(it *Item, deleteFiles bool) error {
 			if f.Skip {
 				continue
 			}
-			if err := removeFile(dir, f.Path, f.FinalID); err != nil {
+			if err := removeFile(dir, f.output().Path, f.FinalID); err != nil {
 				return err
 			}
 		}

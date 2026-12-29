@@ -194,6 +194,9 @@ func (e *Engine) restoreHashes() {
 		for _, it := range e.items {
 			remember(it.Account, it.RemoteID, it.Hash)
 		}
+		for _, s := range e.streams {
+			remember(s.Account, s.RemoteID, s.Hash)
+		}
 		for _, r := range e.removals {
 			remember(r.Account, r.ID, r.Hash)
 		}

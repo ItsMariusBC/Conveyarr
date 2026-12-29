@@ -284,6 +284,7 @@ func (e *Engine) Start(ctx context.Context) {
 		})
 	}
 	loop(time.Second, e.kickLocal, func() {
+		e.publishStreams()
 		if !e.Aria.Ready() {
 			return
 		}
@@ -367,6 +368,7 @@ func (e *Engine) resolveHash(hash string) string {
 
 // AddRequest describes a torrent to add. Set Magnet or File.
 type AddRequest struct {
+	Streaming   *bool // nil follows the application
 	SeedMinutes int
 	Magnet      string
 	File        []byte
@@ -474,6 +476,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose,
+	}
+	if err := it.setStreaming(e.Config.Get(), r.Streaming); err != nil {
+		e.mu.Unlock()
+		return "", err
 	}
 	if err := e.register(it, r.File); err != nil {
 		e.mu.Unlock()
@@ -1143,6 +1149,7 @@ func (e *Engine) pollAccounts() {
 func (e *Engine) remoteTick(b *seedbox) {
 	e.fetchNew(b)
 	e.runRemovals(b)
+	e.checkStreams(b)
 	e.makeRoom(b)
 	e.watch(b)
 

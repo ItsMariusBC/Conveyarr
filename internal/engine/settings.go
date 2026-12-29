@@ -76,6 +76,7 @@ type Settings struct {
 	AlertPoster  bool `json:"alertPoster"`
 
 	Arrs      []arr.Instance `json:"arrs"`
+	StreamURL string         `json:"streamURL,omitempty"`
 	PublicURL string         `json:"publicURL"`
 
 	Username        string           `json:"username"`
