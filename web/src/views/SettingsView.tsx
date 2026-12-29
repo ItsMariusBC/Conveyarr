@@ -156,7 +156,7 @@ export function SectionBones({ id, state }: { id: SectionId; state?: State }) {
       return (
         <>
           <Group title="Vitesse">{amount}{amount}{amount}{amount}</Group>
-          <Group title="Torrents">{toggle}{amount}{toggle}</Group>
+          <Group title="Torrents">{toggle}{amount}{toggle}{amount}</Group>
           <Group title="Fichiers">{toggle}{text}</Group>
         </>
       )

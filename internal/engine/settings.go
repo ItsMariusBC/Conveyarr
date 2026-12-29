@@ -42,8 +42,9 @@ type Settings struct {
 	MakeRoom bool `json:"makeRoom,omitempty"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
-	AutoBlocklist bool `json:"autoBlocklist"`
-	StallMinutes  int  `json:"stallMinutes"`
+	AutoBlocklist  bool `json:"autoBlocklist"`
+	BlockedMinutes int  `json:"blockedMinutes,omitempty"`
+	StallMinutes   int  `json:"stallMinutes"`
 
 	MaxConcurrent int `json:"maxConcurrent"`
 	Connections   int `json:"connections"`
@@ -144,6 +145,7 @@ func (s *Settings) normalize() {
 	s.Connections = clamp(s.Connections, 1, 16) // 16 is aria2's own limit
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
 	s.LimitKB = max(0, s.LimitKB)
+	s.BlockedMinutes = clamp(s.BlockedMinutes, 0, 7*24*60)
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
 	s.SeedHours = clamp(s.SeedHours, 0, 60*24)
 	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
