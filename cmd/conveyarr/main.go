@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -182,11 +183,9 @@ func run(port string, logs *server.Logs) error {
 	web := &server.Server{Engine: eng, DB: db, Logs: logs, Version: version, TrustedProxy: proxy}
 	srv := httpServer(signals, web.Handler())
 	serving = true
-	watcherDone := make(chan struct{})
-	go func() {
-		defer close(watcherDone)
-		web.WatchAria(ctx)
-	}()
+	var watchers sync.WaitGroup
+	watchers.Go(func() { web.WatchAria(ctx) })
+	watchers.Go(func() { web.WatchUpdates(ctx) })
 	failed := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
@@ -203,7 +202,7 @@ func run(port string, logs *server.Logs) error {
 	stop()
 	return errors.Join(err, shutdown(srv, func() error {
 		cancel()
-		<-watcherDone
+		watchers.Wait()
 		eng.Wait()
 		saveLogs()
 		return db.Close()
