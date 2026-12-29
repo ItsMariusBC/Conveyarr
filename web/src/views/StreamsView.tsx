@@ -15,25 +15,27 @@ interface Stream {
   size: number
   created: number
   state: keyof typeof labels
+  keeping?: 'downloading' | 'importing' | 'failed'
+  keepError?: string
 }
 
 export function StreamsView({ refresh }: { refresh: RefreshState }) {
   const { data, error, refresh: reload } = useApi<Stream[]>('/streams', 5000)
   const [selected, setSelected] = useState<Stream>()
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<string>()
   const toast = useToast()
-  const stop = async () => {
-    if (!selected) return
-    setBusy(true)
+  const apply = async (s: Stream, keep: boolean) => {
+    setBusy(s.id)
     try {
-      await api('DELETE', `/streams/${selected.id}`)
+      if (keep) await api('POST', `/streams/${s.id}/keep`)
+      else await api('DELETE', `/streams/${s.id}`)
       setSelected(undefined)
-      toast('Streaming arrêté')
+      toast(keep ? 'Téléchargement lancé. Le streaming reste disponible jusqu’à l’import.' : 'Streaming arrêté')
       await Promise.all([refresh(), reload()])
     } catch (e) {
       toast(message(e), 'bad')
     } finally {
-      setBusy(false)
+      setBusy(undefined)
     }
   }
 
@@ -52,17 +54,24 @@ export function StreamsView({ refresh }: { refresh: RefreshState }) {
               </div>
               <span className="text-muted tabular-nums max-lg:hidden">{day(s.created)}</span>
               <span className={cx('mr-auto md:w-28', s.state === 'unavailable' && 'text-error')}>{labels[s.state]}</span>
-              <IconButton label={`Arrêter le streaming de ${s.name}`} icon={StopCircleIcon} onClick={() => setSelected(s)} className="md:btn-sm" />
+              {s.keeping ? (
+                <a href="#/transferts" title={s.keepError} className={cx('btn btn-sm', s.keepError && 'text-error')}>
+                  {s.keepError ? 'À vérifier' : s.keeping === 'downloading' ? 'Téléchargement…' : 'Import en cours'}
+                </a>
+              ) : (
+                <Button className="btn-sm" onClick={() => apply(s, true)} busy={busy === s.id} disabled={!!busy || s.state !== 'ready'} aria-label={`Garder sur le disque · ${s.name}`}>Garder sur le disque</Button>
+              )}
+              <IconButton disabled={!!busy || !!s.keeping} label={`Arrêter le streaming de ${s.name}`} icon={StopCircleIcon} onClick={() => setSelected(s)} className="md:btn-sm" />
             </li>
           ))}
         </ul>
       </div>
       {selected && (
-        <Dialog title="Arrêter le streaming ?" onClose={() => setSelected(undefined)} busy={busy}>
+        <Dialog title="Arrêter le streaming ?" onClose={() => setSelected(undefined)} busy={!!busy}>
           <p className="text-sm text-pretty wrap-anywhere"><strong>{selected.name}</strong> ne sera plus lisible dans Jellyfin ou Emby. Les fichiers .strm déjà importés resteront dans ta bibliothèque, mais leurs liens cesseront de fonctionner.</p>
           <div className="modal-action">
-            <Button onClick={() => setSelected(undefined)} disabled={busy}>Annuler</Button>
-            <Button tone="danger" onClick={stop} busy={busy}>Arrêter le streaming</Button>
+            <Button onClick={() => setSelected(undefined)} disabled={!!busy}>Annuler</Button>
+            <Button tone="danger" onClick={() => apply(selected, false)} busy={!!busy}>Arrêter le streaming</Button>
           </div>
         </Dialog>
       )}

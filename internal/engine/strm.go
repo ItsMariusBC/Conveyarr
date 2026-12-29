@@ -74,7 +74,7 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 	if b == nil || !app.CanStream() || set.streamBase() == "" {
 		return errors.New("vérifie l’application et le compte de streaming")
 	}
-	s := &stream{ID: it.StreamID, Name: it.Name, Category: it.Category, AppID: app.ID, Hash: it.Hash, Magnet: it.Magnet, Account: it.Account, Provider: b.dl.ID(), RemoteID: it.RemoteID, Created: time.Now()}
+	s := &stream{Folder: it.Folder, ID: it.StreamID, Name: it.Name, Category: it.Category, AppID: app.ID, Hash: it.Hash, Magnet: it.Magnet, Account: it.Account, Provider: b.dl.ID(), RemoteID: it.RemoteID, Created: time.Now()}
 	used := map[string]bool{}
 	for _, f := range it.Files {
 		if !f.Skip && !it.streamVideo(f) {
@@ -98,7 +98,7 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 			f.Strm = fmt.Sprintf("%s (%d).strm", base, n)
 		}
 		used[fold(f.Strm)] = true
-		s.Files = append(s.Files, streamFile{Path: f.Path, Size: f.Size})
+		s.Files = append(s.Files, streamFile{Path: f.Path, Strm: f.Strm, Size: f.Size})
 		addresses[f] = set.streamBase() + e.streamPath(s, len(s.Files)-1) + "\n"
 		f.StrmSize = int64(len(addresses[f]))
 	}

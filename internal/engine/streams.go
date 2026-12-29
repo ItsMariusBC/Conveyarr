@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 // File order is permanent: the signed addresses use these indexes.
 type stream struct {
 	ID       string
+	Folder   string
 	Name     string
 	Category string
 	AppID    string
@@ -32,6 +34,7 @@ type stream struct {
 }
 
 type streamFile struct {
+	Strm string
 	Path string
 	Size int64
 	link *directLink
@@ -68,6 +71,15 @@ func (e *Engine) saveStream(s *stream) error {
 func (e *Engine) StopStream(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if s := e.streams[id]; s != nil {
+		if it := e.items[s.Hash]; it != nil && it.KeepID == id {
+			return errors.New("un téléchargement est en cours pour ce titre")
+		}
+	}
+	return e.stopStream(id)
+}
+
+func (e *Engine) stopStream(id string) error {
 	if e.streams[id] == nil {
 		return ErrNotFound
 	}
@@ -89,14 +101,16 @@ func (e *Engine) streaming(account, id, hash string) bool {
 }
 
 type StreamView struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Category string `json:"category"`
-	Provider string `json:"provider"`
-	Size     int64  `json:"size"`
-	Files    int    `json:"files"`
-	Created  int64  `json:"created"`
-	State    string `json:"state"`
+	Keeping   string `json:"keeping,omitempty"`
+	KeepError string `json:"keepError,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Category  string `json:"category"`
+	Provider  string `json:"provider"`
+	Size      int64  `json:"size"`
+	Files     int    `json:"files"`
+	Created   int64  `json:"created"`
+	State     string `json:"state"`
 }
 
 func (e *Engine) Streams() []StreamView {
@@ -110,6 +124,17 @@ func (e *Engine) Streams() []StreamView {
 		}
 		if e.seedbox(s.Account) == nil {
 			v.State = "unavailable"
+		}
+		if it := e.items[s.Hash]; it != nil && it.KeepID == s.ID {
+			v.Keeping = "downloading"
+			if it.Phase == Done {
+				v.Keeping = "importing"
+				v.KeepError = it.arrError
+			}
+			if it.Phase == Failed {
+				v.Keeping = "failed"
+				v.KeepError = it.Error
+			}
 		}
 		out = append(out, v)
 	}

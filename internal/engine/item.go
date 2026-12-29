@@ -76,19 +76,21 @@ func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent
 
 // Item is a torrent handled by Conveyarr.
 type Item struct {
-	StreamID string    `json:"streamId,omitempty"`
-	Hash     string    `json:"hash"`
-	HashV2   string    `json:"hashV2,omitempty"`
-	Name     string    `json:"name"`
-	Category string    `json:"category"`
-	Manual   bool      `json:"manual,omitempty"` // added outside the qBittorrent API
-	Tags     []string  `json:"tags,omitempty"`
-	Magnet   string    `json:"magnet,omitempty"`
-	Private  bool      `json:"private,omitempty"`
-	Phase    Phase     `json:"phase"`
-	Paused   bool      `json:"paused,omitempty"`
-	Priority int64     `json:"priority"` // lower goes first
-	AddedAt  time.Time `json:"addedAt"`
+	KeepID        string    `json:"keepId,omitempty"`
+	KeepRequested time.Time `json:"keepRequested,omitzero"`
+	StreamID      string    `json:"streamId,omitempty"`
+	Hash          string    `json:"hash"`
+	HashV2        string    `json:"hashV2,omitempty"`
+	Name          string    `json:"name"`
+	Category      string    `json:"category"`
+	Manual        bool      `json:"manual,omitempty"` // added outside the qBittorrent API
+	Tags          []string  `json:"tags,omitempty"`
+	Magnet        string    `json:"magnet,omitempty"`
+	Private       bool      `json:"private,omitempty"`
+	Phase         Phase     `json:"phase"`
+	Paused        bool      `json:"paused,omitempty"`
+	Priority      int64     `json:"priority"` // lower goes first
+	AddedAt       time.Time `json:"addedAt"`
 
 	AppID     string    `json:"appId,omitempty"`
 	RetriedAt time.Time `json:"retriedAt,omitzero"`
@@ -228,6 +230,7 @@ func (it *Item) needsURL() bool {
 
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
+	Keeping       bool       `json:"-"`
 	Streaming     bool       `json:"streaming,omitempty"`
 	Hash          string     `json:"hash"`
 	HashV2        string     `json:"-"`
@@ -301,6 +304,7 @@ func (e *Engine) view(it *Item) View {
 func (e *Engine) itemView(it *Item, details bool) View {
 	total, have := it.size()
 	v := View{
+		Keeping:   it.KeepID != "",
 		Streaming: it.StreamID != "",
 		Hash:      it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,

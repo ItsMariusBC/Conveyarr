@@ -298,6 +298,7 @@ func (e *Engine) Start(ctx context.Context) {
 	loop(3*time.Second, e.kickSubmit, e.submitTick)
 	loop(2*time.Second, e.kickRemote, e.pollAccounts)
 	loop(15*time.Second, e.kickArr, e.arrTick)
+	loop(5*time.Second, nil, e.finishKeeps)
 	e.resumeReplacements()
 }
 
