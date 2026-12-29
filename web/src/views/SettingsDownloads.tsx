@@ -97,11 +97,11 @@ export function Downloads(props: Props) {
       <Group title="Torrents">
         {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
         {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${names(inUse(props.settings))}. 0 pour ne jamais abandonner.` })}
-        {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Ils passent en liste noire, et l’application peut relancer une recherche.')}
+        {toggle('autoBlocklist', 'Signaler les échecs à l’application', 'L’application peut mettre le torrent en liste noire et relancer une recherche.')}
       </Group>
       <Group title="Fichiers">
         {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
-        <TextSetting label="Extensions à ne pas télécharger" hint="Séparées par des virgules." value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
+        <TextSetting label="Extensions à ne pas télécharger" hint={s.arrs.some((a) => a.kind === 'readarr') ? 'Sépare les extensions par des virgules. Avec la liste par défaut, Readarr garde aussi les fichiers txt, html et htm.' : 'Séparées par des virgules.'} value={s.ignoreExt} onChange={(e) => set('ignoreExt', e.target.value)} />
       </Group>
     </SectionForm>
   )

@@ -7,7 +7,7 @@ import { KeyField } from '../KeyField'
 import { Segment } from '../Segment'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
 import { Alerts, places } from './SettingsAlerts'
-import { AppBones, Apps, SearchOnly } from './SettingsApps'
+import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
 import { Choice, ChoiceBones, Group, LineBones, Section, sections, TextSetting, type SectionId } from './SettingsParts'
 
@@ -57,7 +57,8 @@ export function SettingsView({ section, state, refreshState, session }: {
     debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
       : refused.length ? { text: `${names(refused)} à vérifier`, tone: 'text-error' }
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
-    applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' } : { text: apps.map((a) => a.name).join(', ') || 'Aucune application' },
+    applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' }
+      : { text: apps.length > 2 ? `${apps.length} applications connectées` : apps.map((a) => a.name).join(', ') || 'Aucune application' },
     telechargement: Object.keys(changes).length ? unsaved : { text: count(data.maxConcurrent, 'fichier à la fois', 'fichiers à la fois') },
     partage: Object.keys(seeding).length ? unsaved : { text: sharing(data) },
     alertes: { text: alerting(data) },
@@ -139,7 +140,10 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
     case 'applications':
       return (
         <>
-          <Group>{(state?.apps.length ? state.apps : [0, 0]).map((_, i) => <AppBones key={i} />)}<div className="flex items-center"><Bone className="w-40" /></div></Group>
+          <Group>
+            {state?.apps.map((a) => <AppBones key={a.id} />)}
+            <AppChoices />
+          </Group>
           <SearchOnly apps={state?.apps ?? []} />
           <Group title="Adresse de Conveyarr">{text}</Group>
         </>

@@ -51,7 +51,7 @@ export interface Transfer {
   wanted: number
 }
 
-export type AppKind = 'radarr' | 'sonarr' | 'prowlarr'
+export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
   id: string
