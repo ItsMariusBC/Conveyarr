@@ -139,9 +139,10 @@ func (r *rig) add(name string) string {
 	return hash
 }
 
+// The limits suit an idle machine. A busy one can download three times slower.
 func (r *rig) until(what string, limit time.Duration, cond func() bool) {
 	r.Helper()
-	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(3 * limit); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if cond() {
 			return
 		}
