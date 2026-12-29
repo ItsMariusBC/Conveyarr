@@ -118,6 +118,10 @@ func TestSpeedTest(t *testing.T) {
 	code, body := r.api(c, "PUT", "/settings", map[string]any{"provider": "torbox", "together": true, "debridKey": "secret-box-key"})
 	r.want("both services", code, body, 200, `"ok":true`)
 	share(film, "torbox")
+	try("active TorBox", "torbox", 200, `"ok":true`)
+	if fake.Calls()["torbox/usenet/mylist"] != 0 {
+		t.Error("speed test read the NZB inventory")
+	}
 	code, body = r.api(c, "PUT", "/settings", map[string]any{"provider": "debridlink", "together": false})
 	r.want("only one", code, body, 200, `"ok":true`)
 	try("other service", "torbox", 200, `"ok":true`)

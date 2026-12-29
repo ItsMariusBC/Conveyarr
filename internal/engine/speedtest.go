@@ -99,7 +99,7 @@ func (e *Engine) TestSpeed(ctx context.Context, provider string) error {
 	e.tests.running = provider
 	e.tests.received.Store(0)
 	dl, rows := service.ForAccount(key), []debrid.Torrent(nil)
-	for _, b := range e.boxes {
+	for _, b := range e.boxesFor("") {
 		if b.dl.ID() != provider {
 			continue
 		}

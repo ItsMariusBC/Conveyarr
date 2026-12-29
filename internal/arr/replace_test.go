@@ -50,7 +50,12 @@ func TestAlternatives(t *testing.T) {
 				json.NewEncoder(w).Encode(data)
 			},
 		})
-		choice, err := i.Alternative(t.Context(), Original{Target: target, Hash: "abc", GUID: "original"})
+		old := Original{Target: target, Hash: "abc", GUID: "original"}
+		nzb, err := i.Alternative(t.Context(), old, "usenet")
+		if err != nil || nzb.GUID != "usenet" {
+			t.Fatalf("got %+v %v", nzb, err)
+		}
+		choice, err := i.Alternative(t.Context(), old, "torrent")
 		if err != nil || choice.GUID != "first" {
 			t.Fatalf("got %+v %v", choice, err)
 		}

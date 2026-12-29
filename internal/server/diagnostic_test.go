@@ -153,7 +153,7 @@ func TestDiagnosticHidesTorrentsAndFiles(t *testing.T) {
 		}
 	}
 	for _, shown := range []string{
-		"Conveyarr : 1.0.0", "En attente : 1", "En pause : 1", "En échec : 1", "Terminés : 0",
+		"Conveyarr : 1.0.0", "Usenet : non", "En attente : 1", "En pause : 1", "En échec : 1", "Terminés : 0",
 		"retiré de la file", "démarrage d'aria2 impossible", "vitesse moyenne=12.5 Mo/s", "essai=3", "status=403", "no space left on device",
 		"maxTorrent", "NEW_CODE", "nouvel essai dans=1m30s", "utilisateur=[masqué]", "Conveyarr démarré version=1.0.0",
 	} {

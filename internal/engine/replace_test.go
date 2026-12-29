@@ -14,16 +14,20 @@ import (
 )
 
 func TestReplacement(t *testing.T) {
-	for _, name := range []string{"restart", "empty", "refused", "wrong film", "already grabbed", "missing file", "empty folder"} {
+	for _, name := range []string{"restart", "empty", "refused", "wrong film", "already grabbed", "missing file", "empty folder", "usenet"} {
 		t.Run(name, func(t *testing.T) {
 			next := strings.Repeat("b", 40)
 			now := time.Now().UTC().Truncate(time.Second)
 			var imports, grabs, blocks atomic.Int32
 			var imported atomic.Bool
+			client, clientName, clientID, protocol := ownClient, "Conveyarr", 42, "torrent"
+			if name == "usenet" {
+				client, clientName, clientID, protocol = sabClient, "Conveyarr Usenet", 43, "usenet"
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /api/v3/downloadclient":
-					fmt.Fprint(w, ownClient)
+					fmt.Fprint(w, client)
 				case "GET /api/v3/history":
 					id := r.URL.Query().Get("downloadId")
 					if strings.EqualFold(id, next) && !imported.Load() {
@@ -31,8 +35,8 @@ func TestReplacement(t *testing.T) {
 						return
 					}
 					fmt.Fprintf(w, `{"totalRecords":2,"records":[
-					{"id":7,"movieId":11,"eventType":"grabbed","date":%q,"downloadId":%q,"sourceTitle":"old","data":{"downloadClientName":"Conveyarr","guid":"private"}},
-					{"id":8,"movieId":11,"eventType":"downloadFolderImported","date":%q,"downloadId":%q}]}`, now.Format(time.RFC3339), id, now.Format(time.RFC3339), id)
+					{"id":7,"movieId":11,"eventType":"grabbed","date":%q,"downloadId":%q,"sourceTitle":"old","data":{"downloadClientName":%q,"guid":"private"}},
+					{"id":8,"movieId":11,"eventType":"downloadFolderImported","date":%q,"downloadId":%q}]}`, now.Format(time.RFC3339), id, clientName, now.Format(time.RFC3339), id)
 				case "POST /api/v3/history/failed/7":
 					blocks.Add(1)
 					fmt.Fprint(w, `{}`)
@@ -43,14 +47,18 @@ func TestReplacement(t *testing.T) {
 						fmt.Fprint(w, `[]`)
 						return
 					}
-					fmt.Fprintf(w, `[{"id":9,"movieId":11,"eventType":"grabbed","date":%q,"downloadId":%q,"data":{"downloadClientName":"Conveyarr","guid":"new-private"}}]`, now.Format(time.RFC3339), strings.ToUpper(next))
+					fmt.Fprintf(w, `[{"id":9,"movieId":11,"eventType":"grabbed","date":%q,"downloadId":%q,"data":{"downloadClientName":%q,"guid":"new-private"}}]`, now.Format(time.RFC3339), strings.ToUpper(next), clientName)
 				case "GET /api/v3/release":
 					if name == "empty" {
 						fmt.Fprint(w, "[]")
 						return
 					}
-					fmt.Fprint(w, `[{"guid":"new-private","title":"new","protocol":"torrent","indexerId":3,"downloadAllowed":true,"mappedMovieId":11,"rejections":["Existing file meets cutoff: WEB"]}]`)
+					fmt.Fprintf(w, `[{"guid":"new-private","title":"new","protocol":%q,"indexerId":3,"downloadAllowed":true,"mappedMovieId":11,"rejections":["Existing file meets cutoff: WEB"]}]`, protocol)
 				case "POST /api/v3/release":
+					var request struct{ DownloadClientID int }
+					if json.NewDecoder(r.Body).Decode(&request) != nil || request.DownloadClientID != clientID {
+						t.Error("wrong download client")
+					}
 					grabs.Add(1)
 					if name == "refused" {
 						w.WriteHeader(409)
@@ -60,6 +68,7 @@ func TestReplacement(t *testing.T) {
 					fmt.Fprint(w, `{"guid":"new-private","indexerId":3}`)
 				case "GET /api/v3/queue":
 					row := strings.NewReplacer(strings.Repeat("A", 40), strings.ToUpper(next), "1970-01-01T00:01:41Z", now.Format(time.RFC3339)).Replace(blockedRow("importBlocked"))
+					row = strings.NewReplacer("Conveyarr", clientName, "torrent", protocol).Replace(row)
 					fmt.Fprintf(w, `{"totalRecords":1,"records":[%s]}`, row)
 				case "GET /api/v3/manualimport":
 					movie := 11
@@ -81,16 +90,28 @@ func TestReplacement(t *testing.T) {
 			defer srv.Close()
 			e, it := arrEngine(t, func(http.ResponseWriter, *http.Request) { t.Error("wrong app") })
 			e.Config.s.Arrs[0].URL = srv.URL
+			if name == "usenet" {
+				it.Source, e.Config.s.Arrs[0].SABID = Usenet, clientID
+			}
 			it.Phase, it.Imported, it.AddedAt = Done, true, now.Add(-time.Hour)
 			if err := e.Delete(it.Hash, false); err != nil {
 				t.Fatal(err)
 			}
 			rec := e.history()[0]
-			if rec.ID == 0 || rec.Source == nil {
+			if rec.ID == 0 || rec.Import == nil || rec.Source != it.Source {
 				t.Fatalf("missing source %+v", rec)
 			}
+			if name == "usenet" {
+				if e.History()[0].ID != 0 || e.Replace(rec.ID) == nil {
+					t.Fatal("offered NZB replacement while Usenet disabled")
+				}
+				e.Config.s.Provider, e.Config.s.Usenet = "torbox", true
+				if got := e.History()[0]; got.ID != rec.ID || got.Source != Usenet || got.Import != nil {
+					t.Fatalf("public history %+v", got)
+				}
+			}
 			rec.Replacement = "searching"
-			rec.Source.Started = time.Now()
+			rec.Import.Started = time.Now()
 			if err := e.replaceStep(&rec); err != nil {
 				if name != "refused" || strings.Contains(err.Error(), "private") {
 					t.Fatal(err)
@@ -121,7 +142,7 @@ func TestReplacement(t *testing.T) {
 			if err := e2.Replace(rec.ID); err == nil {
 				t.Fatal("duplicate replacement")
 			}
-			newItem := &Item{Hash: next, AppID: "r", Category: "movies", Phase: Local, AddedAt: now, Files: []*File{{Path: "film.mkv", Size: 3}}}
+			newItem := &Item{Source: it.Source, Hash: next, AppID: "r", Category: "movies", Phase: Local, AddedAt: now, Files: []*File{{Path: "film.mkv", Size: 3}}}
 			e2.items[next] = newItem
 			if err := e2.replaceStep(&rec); err != nil || imports.Load() != 0 {
 				t.Fatal("premature import", err)
@@ -159,11 +180,17 @@ func TestReplacement(t *testing.T) {
 
 func TestOldRecordsCannotBeReplaced(t *testing.T) {
 	e := fileEngine(t)
-	id, err := e.db.FinishRemoval("gone", nil, Record{Name: "old", Result: "imported"})
+	// The format stored by 1.0.0 predates both the source and the import reference.
+	raw := json.RawMessage(`{"name":"old","category":"movies","provider":"torbox","app":"Radarr","size":123,"result":"imported","cached":true,"deleteFiles":false,"elapsedSeconds":8,"endedAt":123456}`)
+	id, err := e.db.FinishRemoval("gone", nil, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.History()[0].ID != 0 || e.Replace(id) == nil {
+	got := e.History()
+	if len(got) != 1 || got[0].Name != "old" || got[0].Result != "imported" || got[0].Source != "" || got[0].DeleteFiles == nil || *got[0].DeleteFiles {
+		t.Fatalf("legacy history %+v", got)
+	}
+	if got[0].ID != 0 || e.Replace(id) == nil {
 		t.Fatal("offered replacement without application or hash")
 	}
 }
@@ -187,7 +214,7 @@ func TestReplacementResumesAfterSubmission(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"totalRecords":1,"records":[{"id":1,"eventType":"downloadFolderImported","movieId":12,"downloadId":"BBB","date":%q}]}`, time.Now().UTC().Format(time.RFC3339))
 	})
-	rec := Record{Result: "imported", Replacement: "importing", Source: &importSource{AppID: "r", Hash: it.Hash, Next: "bbb", Started: time.Now(), Requested: time.Now()}}
+	rec := Record{Result: "imported", Replacement: "importing", Import: &importSource{AppID: "r", Hash: it.Hash, Next: "bbb", Started: time.Now(), Requested: time.Now()}}
 	id, err := e.db.FinishRemoval(it.Hash, nil, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +222,7 @@ func TestReplacementResumesAfterSubmission(t *testing.T) {
 	e.resumeReplacements()
 	e.wg.Wait()
 	got := e.History()[0]
-	if got.ID != id || got.Replacement != "replaced" || got.Source != nil {
+	if got.ID != id || got.Replacement != "replaced" || got.Import != nil {
 		t.Fatalf("history %+v", got)
 	}
 }
@@ -207,11 +234,11 @@ func TestReplacementWaitsForAllEpisodes(t *testing.T) {
 			{"id":1,"episodeId":11,"eventType":"grabbed","downloadId":"BBB","date":"1970-01-01T00:01:50Z"}]}`)
 	})
 	e.Config.s.Arrs[0].Kind = "sonarr"
-	rec := Record{Result: "imported", Replacement: "importing", Source: &importSource{AppID: "r", Hash: it.Hash, Next: "bbb", Started: time.Unix(100, 0), Requested: time.Now()}}
+	rec := Record{Result: "imported", Replacement: "importing", Import: &importSource{AppID: "r", Hash: it.Hash, Next: "bbb", Started: time.Unix(100, 0), Requested: time.Now()}}
 	if err := e.replaceStep(&rec); err != nil || rec.Replacement != "importing" {
 		t.Fatal("gave up while importing", err)
 	}
-	rec.Source.Requested = time.Now().Add(-6 * time.Minute)
+	rec.Import.Requested = time.Now().Add(-6 * time.Minute)
 	if err := e.replaceStep(&rec); err == nil {
 		t.Fatal("did not report partial import")
 	}

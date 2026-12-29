@@ -72,13 +72,16 @@ type File struct {
 
 func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent >= 100) }
 
-// Item is a torrent handled by Conveyarr.
+// Item is a transfer handled by Conveyarr.
 type Item struct {
+	Source     string `json:"source,omitempty"`     // empty for torrents, including older databases
+	RemoteHash string `json:"remoteHash,omitempty"` // TorBox identifies NZBs independently
+
 	Hash     string    `json:"hash"`
 	HashV2   string    `json:"hashV2,omitempty"`
 	Name     string    `json:"name"`
 	Category string    `json:"category"`
-	Manual   bool      `json:"manual,omitempty"` // added outside the qBittorrent API
+	Manual   bool      `json:"manual,omitempty"` // added outside the download client APIs
 	Tags     []string  `json:"tags,omitempty"`
 	Magnet   string    `json:"magnet,omitempty"`
 	Private  bool      `json:"private,omitempty"`
@@ -226,6 +229,7 @@ func (it *Item) needsURL() bool {
 
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
+	Source        string     `json:"source,omitempty"`
 	Hash          string     `json:"hash"`
 	HashV2        string     `json:"-"`
 	Name          string     `json:"name"`
@@ -300,7 +304,7 @@ func (e *Engine) view(it *Item) View {
 func (e *Engine) itemView(it *Item, details bool) View {
 	total, have := it.size()
 	v := View{
-		Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
+		Source: it.Source, Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		NeedsSharing: it.Plan.needsSharing(), FromAccount: it.FromAccount,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,

@@ -33,7 +33,7 @@ func (s *Server) apiCache(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	for _, token := range tokens {
 		c, ok := s.releases[token]
-		if !ok || time.Since(c.at) >= time.Hour || !slices.Contains(apps, c.source) {
+		if !ok || c.nzb != "" || time.Since(c.at) >= time.Hour || !slices.Contains(apps, c.source) {
 			continue
 		}
 		hash, err := torrent.NormalizeHash(c.hash)

@@ -134,7 +134,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     return () => { document.title = 'Conveyarr' }
   }, [rate])
 
-  useTorrentDrop(adding && state ? undefined : (files) => setAdding({ files }), (error) => toast(error, 'bad'))
+  useTorrentDrop(adding && state ? undefined : (files) => setAdding({ files }), (error) => toast(error, 'bad'), state?.usenet)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       if (adding || (e.target instanceof HTMLElement && e.target.closest('input, textarea, dialog'))) return

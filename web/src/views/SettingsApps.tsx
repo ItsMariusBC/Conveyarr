@@ -6,7 +6,7 @@ import { StatusBadge, type Status } from '../Belt'
 import { KeyField } from '../KeyField'
 import { Bone, Button, Dialog, Field, Icon, IconButton, Note, TextField, useToast } from '../ui'
 import { SearchWarning, type Redownload } from './AppActions'
-import { Group, TextSetting } from './SettingsParts'
+import { Group, TextSetting, Toggle } from './SettingsParts'
 
 function checkAddress(address: string) {
   if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
@@ -29,6 +29,21 @@ export function Apps({ settings, reload, hidden, onConnect }: { settings: Settin
   const [removing, setRemoving] = useState<AppConfig>()
   const [revision, setRevision] = useState<Record<string, number>>({})
   const [saved, setSaved] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  const toast = useToast()
+  const torbox = settings.hasKey && inUse(settings).includes('torbox')
+  const changeUsenet = async (usenet: boolean) => {
+    setSaving(true)
+    try {
+      await api('PUT', '/settings', { usenet })
+      await reload()
+      if (!usenet) toast('Pense à désactiver le client SABnzbd dans tes applications.')
+    } catch (e) {
+      toast(message(e), 'bad')
+    } finally {
+      setSaving(false)
+    }
+  }
   const [typedURL, setTypedURL] = useState<string>()
   // A dialog in a hidden section would block the page without being visible.
   useEffect(() => {
@@ -61,11 +76,22 @@ export function Apps({ settings, reload, hidden, onConnect }: { settings: Settin
     <>
       <Group>
         {settings.arrs.map((a) => (
-          <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} auto={!!onConnect && a.id === saved} onConnect={onConnect && ((result) => onConnect(a.id, result))} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
+          <AppRow key={`${a.id}-${revision[a.id] ?? 0}-${torbox && settings.usenet}`} app={a} publicURL={publicURL} pending={pending} auto={!!onConnect && a.id === saved} onConnect={onConnect && ((result) => onConnect(a.id, result))} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
         ))}
         <AppChoices onChoose={(kind) => setEditing({ kind })} />
       </Group>
       <SearchOnly apps={settings.arrs} />
+      {torbox && (
+        <Group>
+          <Toggle
+            label="Usenet avec TorBox"
+            hint="TorBox télécharge, répare et extrait les NZB. Connecte ou reconfigure tes applications d’import pour y ajouter le client SABnzbd."
+            checked={settings.usenet}
+            disabled={saving}
+            onChange={changeUsenet}
+          />
+        </Group>
+      )}
       <Group title="Adresse de Conveyarr">
         <TextSetting
           label="Vue par tes applications"
@@ -296,7 +322,7 @@ function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig>
           <>
             <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint={app.id ? "Si tu la changes, reconfigure le client. Les fichiers restent dans leur dossier." : "Sous-dossier où cette application vient chercher ses fichiers."} />
             {services.length > 1 && (
-              <Field label="Débrideur préféré" hint="Si ce service refuse le torrent, Conveyarr peut en essayer un autre.">
+              <Field label="Débrideur préféré" hint={settings.usenet ? 'Ce choix vaut pour les torrents. Les NZB passent toujours par TorBox.' : 'Si ce service refuse le torrent, Conveyarr peut en essayer un autre.'}>
                 {(id, hintId) => (
                   <select id={id} aria-describedby={hintId} className="select w-full" value={provider} onChange={(e) => setProvider(e.target.value)}>
                     <option value="">Automatique</option>

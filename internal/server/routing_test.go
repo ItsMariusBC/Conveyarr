@@ -30,22 +30,28 @@ func TestSearchCache(t *testing.T) {
 			{"protocol":"torrent","infoHash":%q,"downloadUrl":"http://index/?apikey=hidden"},
 			{"protocol":"torrent","magnetUrl":%q},
 			{"protocol":"torrent","infoHash":"bad","downloadUrl":"http://index/?apikey=hidden"},
-			{"protocol":"torrent","infoHash":%q,"downloadUrl":"http://index/?apikey=hidden"}
-		]`, strings.ToUpper(hash), film, strings.Repeat("b", 40))
+			{"protocol":"torrent","infoHash":%q,"downloadUrl":"http://index/?apikey=hidden"},
+			{"protocol":"usenet","infoHash":%q,"magnetUrl":%q,"downloadUrl":"http://index/?apikey=hidden"}
+		]`, strings.ToUpper(hash), film, strings.Repeat("b", 40), hash, film)
 	}))
 	defer index.Close()
 	r.eng.Config.Update(func(s *engine.Settings) error {
+		s.Usenet = true
 		s.Arrs = []arr.Instance{{ID: "p", Kind: arr.Prowlarr, URL: index.URL}}
 		return nil
 	})
 	code, body := r.api(c, "GET", "/search?q=Film", nil)
 	var results []struct{ Token string }
-	if code != 200 || json.Unmarshal([]byte(body), &results) != nil || len(results) != 4 || strings.Contains(body, "hidden") || fake.Calls()["torbox/torrents/checkcached"] != 0 {
+	if code != 200 || json.Unmarshal([]byte(body), &results) != nil || len(results) != 5 || strings.Contains(body, "hidden") || fake.Calls()["torbox/torrents/checkcached"] != 0 {
 		t.Fatal("unexpected search", body)
 	}
 	tokens := []string{"expired"}
 	for _, result := range results {
 		tokens = append(tokens, result.Token)
+	}
+	code, body = r.api(c, "POST", "/search/cache", tokens[len(tokens)-1:])
+	if code != 200 || strings.TrimSpace(body) != "{}" || fake.Calls()["torbox/torrents/checkcached"] != 0 || fake.Calls()["torbox/usenet/checkcached"] != 0 {
+		t.Fatal("checked the cache for an NZB", code, body)
 	}
 	code, body = r.api(c, "POST", "/search/cache", tokens)
 	var hits map[string][]string

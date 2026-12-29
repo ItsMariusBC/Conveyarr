@@ -187,8 +187,8 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
               </Empty>
             ) : isReady(state) ? (
               <Empty title="Aucun transfert en cours">
-                <p>Les torrents envoyés par tes applications apparaîtront ici. Tu peux aussi en ajouter un toi-même.</p>
-                <Button onClick={onAdd} className="mt-4">Ajouter un torrent</Button>
+                <p>Tes applications enverront leurs {state.usenet ? 'torrents et NZB' : 'torrents'} ici. Tu peux aussi en ajouter toi-même.</p>
+                <Button onClick={onAdd} className="mt-4">{state.usenet ? 'Ajouter un transfert' : 'Ajouter un torrent'}</Button>
               </Empty>
             ) : (
               <Empty title="Conveyarr n’est pas encore prêt">

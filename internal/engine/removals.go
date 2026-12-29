@@ -47,7 +47,7 @@ func removalFor(it *Item, set Settings) removal {
 		return removal{}
 	}
 	total, _ := it.size()
-	r := removal{Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
+	r := removal{RemoteHash: it.RemoteHash, Foreign: !it.Owned, Plan: it.Plan, Name: it.Name, Size: total, ID: it.RemoteID, Hash: it.Hash, Account: it.Account, Private: it.Private, SeedMinutes: it.SeedMinutes, DoneAt: it.RemoteDoneAt, After: it.KeepUntil}
 	r.extend(set)
 	return r
 }
@@ -118,7 +118,9 @@ func (e *Engine) needed(r removal) bool {
 }
 
 func (e *Engine) runRemovals(b *seedbox) {
-	e.followSharing(b)
+	if b.source == "" {
+		e.followSharing(b)
+	}
 	e.mu.Lock()
 	set := e.Config.Get()
 	if b.mutating || time.Now().Before(b.nextRemoval) {
@@ -173,8 +175,12 @@ func (e *Engine) runRemovals(b *seedbox) {
 				continue
 			}
 			t := ts[r.ID]
-			if !strings.EqualFold(t.Hash, r.Hash) || r.Hash == "" {
-				slog.Warn("torrent conservé sur "+dl.Name()+", empreinte non confirmée", "id", r.ID)
+			expected := r.Hash
+			if b.source != "" {
+				expected = r.RemoteHash
+			}
+			if !strings.EqualFold(t.Hash, expected) || expected == "" {
+				slog.Warn("transfert conservé sur "+dl.Name()+", empreinte non confirmée", "id", r.ID)
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}

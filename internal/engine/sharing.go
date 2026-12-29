@@ -377,7 +377,7 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 // Shared lists every torrent of the accounts in use.
 func (e *Engine) Shared(ctx context.Context) ([]Shared, []Box) {
 	e.mu.Lock()
-	boxes := slices.Clone(e.boxes)
+	boxes := e.boxesFor("")
 	e.mu.Unlock()
 	out, status := []Shared{}, make([]Box, len(boxes))
 	var wg sync.WaitGroup
@@ -441,12 +441,13 @@ var errLeft = errors.New("ce torrent n'est plus sur le débrideur")
 
 func (e *Engine) find(ctx context.Context, target Target) (found, error) {
 	e.mu.Lock()
-	n := slices.IndexFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == target.Provider })
+	boxes := e.boxesFor("")
+	n := slices.IndexFunc(boxes, func(b *seedbox) bool { return b.dl.ID() == target.Provider })
 	if n < 0 {
 		e.mu.Unlock()
 		return found{}, errors.New("ce service n'est pas utilisé")
 	}
-	b := e.boxes[n]
+	b := boxes[n]
 	dl := b.dl
 	e.mu.Unlock()
 	rows, err := e.listing(ctx, b, 30*time.Second)

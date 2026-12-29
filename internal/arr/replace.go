@@ -176,7 +176,7 @@ func diskRejection(s string) bool {
 	return strings.HasPrefix(s, "Existing file on disk and Quality Profile '") && strings.HasSuffix(s, "' does not allow upgrades")
 }
 
-func (i Instance) Alternative(ctx context.Context, old Original) (Choice, error) {
+func (i Instance) Alternative(ctx context.Context, old Original, protocol string) (Choice, error) {
 	q := url.Values{}
 	if old.MovieID > 0 {
 		q.Set("movieId", strconv.Itoa(old.MovieID))
@@ -197,7 +197,7 @@ func (i Instance) Alternative(ctx context.Context, old Original) (Choice, error)
 	var best Choice
 	var weight int
 	for _, r := range offers {
-		if r.Protocol != "torrent" || !r.DownloadAllowed || r.TemporarilyRejected || r.IndexerID <= 0 || r.GUID == "" ||
+		if !protocolMatches(r.Protocol, protocol) || !r.DownloadAllowed || r.TemporarilyRejected || r.IndexerID <= 0 || r.GUID == "" ||
 			r.GUID == old.GUID || strings.EqualFold(r.InfoHash, old.Hash) || strings.EqualFold(r.Title, old.Title) ||
 			r.MappedMovieID != old.MovieID || r.MappedSeriesID != old.SeriesID ||
 			!r.Approved && len(r.Rejections) == 0 || slices.ContainsFunc(r.Rejections, func(s string) bool { return !diskRejection(s) }) {

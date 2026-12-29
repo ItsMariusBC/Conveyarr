@@ -69,8 +69,8 @@ type Server struct {
 }
 
 type loginClient struct {
-	ip          netip.Addr
-	qbit, token bool
+	ip               netip.Addr
+	qbit, sab, token bool
 }
 
 type loginFails struct {
@@ -80,6 +80,7 @@ type loginFails struct {
 
 type cachedRelease struct {
 	download, magnet, hash string
+	nzb                    string
 	source                 arr.Instance
 	at                     time.Time
 }
@@ -92,6 +93,8 @@ func (s *Server) Handler() http.Handler {
 	s.accounts = map[string]*accountCheck{}
 	mux := http.NewServeMux()
 	s.qbitRoutes(mux)
+	mux.HandleFunc("GET /api", s.sab)
+	mux.HandleFunc("POST /api", s.sab)
 	s.apiRoutes(mux)
 	web, _ := fs.Sub(webFS, "dist")
 	files := http.FileServerFS(web)
@@ -127,7 +130,7 @@ func (s *Server) Handler() http.Handler {
 			http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
 		}
 		limit := int64(maxRequest)
-		if r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
+		if r.URL.Path == "/api" || r.URL.Path == "/api/add" || strings.HasPrefix(r.URL.Path, "/api/v2/") && r.URL.Path != "/api/v2/auth/login" {
 			limit = maxUpload
 		}
 		if r.ContentLength > limit {
@@ -435,13 +438,22 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 				note("", err)
 				continue
 			}
-			data, err := io.ReadAll(io.LimitReader(f, maxTorrent+1))
+			req := base
+			var data []byte
+			if !base.Automatic && strings.HasSuffix(strings.ToLower(fh.Filename), ".nzb") {
+				req.NZB = fh.Filename
+				data, err = readNZB(f)
+				if r.FormValue("mode") == "share" {
+					err = errors.New("un NZB ne peut pas être partagé")
+				}
+			} else {
+				data, err = io.ReadAll(io.LimitReader(f, maxTorrent+1))
+			}
 			f.Close()
 			if err == nil && len(data) > maxTorrent {
 				err = &engine.RejectError{Msg: "fichier .torrent trop gros"}
 			}
 			if err == nil {
-				req := base
 				req.File = data
 				note(add(req))
 			} else {

@@ -24,7 +24,9 @@ type Settings struct {
 	// OtherDebrids keeps the access to the other services.
 	OtherDebrids map[string]DebridAccess `json:"otherDebrids,omitempty"`
 	// Together uses every service that has a key.
-	Together bool `json:"together,omitempty"`
+	Together bool   `json:"together,omitempty"`
+	Usenet   bool   `json:"usenet,omitempty"`
+	SABKey   string `json:"sabKey,omitempty"`
 	// CachedOnly refuses torrents that the seedbox does not already have.
 	CachedOnly bool `json:"cachedOnly"`
 	// RemoveRemote deletes the torrents Conveyarr added from the seedbox once
@@ -192,6 +194,9 @@ func (s *Settings) normalize() {
 	maps.DeleteFunc(s.RevokedSessions, func(_ string, exp int64) bool { return exp <= now })
 	if s.SessionSecret == "" {
 		s.SessionSecret = RandomToken(32)
+	}
+	if s.SABKey == "" {
+		s.SABKey = RandomToken(16)
 	}
 	if s.ClientPass == "" {
 		s.ClientPass = RandomToken(16)

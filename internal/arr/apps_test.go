@@ -67,7 +67,7 @@ func TestImportClients(t *testing.T) {
 				t.Errorf("wrong category: %v, %v", ok, err)
 			}
 			q, err := i.Queue(t.Context())
-			if err != nil || q["abcd"].ID != 12 || q["abcd"].Reportable(ClientName, time.Time{}) != (tc.app != "Readarr") {
+			if err != nil || q["abcd"].ID != 12 || q["abcd"].Reportable(ClientName, "torrent", time.Time{}) != (tc.app != "Readarr") {
 				t.Errorf("queue: %v, %v", q, err)
 			}
 		})
