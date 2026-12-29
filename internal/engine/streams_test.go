@@ -317,3 +317,55 @@ func TestStreamUsenet(t *testing.T) {
 		}
 	}
 }
+
+type delayedMagnet struct {
+	debrid.Client
+	selections int
+	err        error
+}
+
+func (d *delayedMagnet) ID() string { return "realdebrid" }
+func (d *delayedMagnet) Add(_ context.Context, r debrid.Request) (debrid.Torrent, error) {
+	return debrid.Torrent{ID: "fresh", Hash: r.Hash, Status: debrid.StatusVerifying}, nil
+}
+
+func (d *delayedMagnet) Choose(_ context.Context, id string, _ []string) error {
+	if id == "fresh" {
+		d.selections++
+	}
+	return d.err
+}
+
+func TestStreamDelayedMagnet(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprint(failed), func(t *testing.T) {
+			t.Parallel()
+			e := fileEngine(t)
+			it := streamItem(t, e)
+			it.Magnet = "magnet:?xt=urn:btih:" + it.Hash
+			d := &delayedMagnet{Client: e.boxes[0].dl}
+			if failed {
+				d.err = errors.New("selection refused")
+			}
+			e.use(d)
+			e.finalize(it)
+			b := e.boxes[0]
+			b.seen.at = time.Now()
+			e.checkStreams(b)
+			if err := e.openStreams(); err != nil {
+				t.Fatal(err)
+			}
+			b.seen.at = time.Now()
+			b.seen.torrents = []debrid.Torrent{{ID: "fresh", Hash: it.Hash, Waiting: true}}
+			e.checkStreams(b)
+			if d.selections != 1 || (e.Streams()[0].State == "unavailable") != failed {
+				t.Fatal(d.selections, e.Streams())
+			}
+			b.seen.at = time.Now()
+			e.checkStreams(b)
+			if d.selections != 1 {
+				t.Fatal("repeated selection")
+			}
+		})
+	}
+}

@@ -16,21 +16,22 @@ import (
 // A title outlives both the transfer and the names given by the importer.
 // File order is permanent: the signed addresses use these indexes.
 type stream struct {
-	ID       string
-	Folder   string
-	Name     string
-	Category string
-	AppID    string
-	Hash     string
-	Magnet   string
-	Account  string
-	Provider string
-	RemoteID string
-	Created  time.Time
-	Files    []streamFile
-	State    string
-	Attempt  time.Time
-	checked  time.Time
+	ID         string
+	Folder     string
+	Name       string
+	Category   string
+	AppID      string
+	Hash       string
+	Magnet     string
+	Account    string
+	Provider   string
+	RemoteID   string
+	Created    time.Time
+	Files      []streamFile
+	State      string
+	Attempt    time.Time
+	AutoSelect bool
+	checked    time.Time
 }
 
 type streamFile struct {
@@ -171,6 +172,9 @@ func (e *Engine) updateStream(s *stream, id, state string) {
 			}
 		}
 	}
+	if state != "repairing" {
+		s.AutoSelect = false
+	}
 	s.RemoteID, s.State = id, state
 	if err := e.saveStream(s); err != nil {
 		slog.Error("état du streaming non enregistré", "err", err)
@@ -197,7 +201,28 @@ func (e *Engine) checkStreams(b *seedbox) {
 		if n >= 0 {
 			t := seen.torrents[n]
 			state := ""
-			if t.Failed {
+			// A magnet can finish conversion after Add. Only select files
+			// on our own new torrent, and only once, even across a restart.
+			if t.Waiting && s.AutoSelect && t.ID == s.RemoteID {
+				s.AutoSelect = false
+				if err := e.saveStream(s); err != nil {
+					return
+				}
+				dl := b.dl
+				b.mutating = true
+				e.mu.Unlock()
+				ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+				err := dl.Choose(ctx, t.ID, nil)
+				cancel()
+				e.mu.Lock()
+				b.mutating = false
+				b.stale()
+				if err != nil && debrid.Code(err) != "alreadyDone" && e.streams[s.ID] == s {
+					e.updateStream(s, t.ID, "unavailable")
+				}
+				return
+			}
+			if t.Failed || t.Waiting {
 				state = "unavailable"
 			} else if t.Percent < 100 || t.SrvMaint {
 				state = "repairing"
@@ -240,6 +265,7 @@ func (e *Engine) checkStreams(b *seedbox) {
 			e.updateStream(s, s.RemoteID, "unavailable")
 			return
 		}
+		s.AutoSelect = dl.ID() == "realdebrid" && !t.Existing && t.Status == debrid.StatusVerifying
 		state := "repairing"
 		if t.Percent >= 100 {
 			state = ""
