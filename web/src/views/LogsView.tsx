@@ -1,4 +1,4 @@
-import { Alert02Icon, AlertCircleIcon, ArrowDown01Icon, Bug01Icon, Calendar03Icon, DashboardSpeed01Icon, InformationCircleIcon, LeftToRightListBulletIcon, Share01Icon, Timer02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, AlertCircleIcon, ArrowDown01Icon, Bug01Icon, Calendar03Icon, DashboardSpeed01Icon, FileDownloadIcon, InformationCircleIcon, LeftToRightListBulletIcon, Share01Icon, Timer02Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { Fragment, memo, useEffect, useState, type ReactNode } from 'react'
 import { api, useApi, type Alert, type LogLine } from '../api'
@@ -48,6 +48,10 @@ export function LogsView({ section }: { section?: string }) {
             />
           </div>
           {wide && search('ml-auto w-64')}
+          <a href="./api/diagnostic" download title="Télécharger un diagnostic" className="btn border-base-300 max-xl:btn-square">
+            <Icon icon={FileDownloadIcon} />
+            <span className="max-xl:sr-only">Télécharger un diagnostic</span>
+          </a>
         </>
       )}
     >
