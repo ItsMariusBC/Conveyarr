@@ -26,7 +26,7 @@ func (s *Server) webdavRoutes(private func(string, http.HandlerFunc)) {
 			set.WebDAVUser, set.WebDAVHash, set.WebDAVMount = user, tokenHash(pass), ""
 			return nil
 		})
-		s.reply(w, err, map[string]string{"password": pass})
+		s.reply(w, err, map[string]any{"ok": true, "password": pass})
 	})
 	private("DELETE /api/webdav", func(w http.ResponseWriter, r *http.Request) {
 		err := s.Engine.Config.Update(func(set *engine.Settings) error {

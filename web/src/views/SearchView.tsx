@@ -97,7 +97,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
-      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category, streaming: r.source ? undefined : select.streaming })
+      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category, streaming: r.source ? undefined : select.streaming, plex: !r.source && select.streaming && select.plex })
       setSent((s) => ({ ...s, [r.token]: result }))
       const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
       toast(result.status === 'added' ? (r.source === 'usenet' ? 'NZB accepté' : 'Torrent accepté') : actions[result.status] + retry)
@@ -152,7 +152,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
         </Button>
         {select.streaming !== undefined && (!results || results.some((r) => !r.source)) && (
           <div className="col-span-full">
-            <Playback streaming={select.streaming} onChange={select.setStreaming} />
+            <Playback streaming={select.streaming} onChange={select.setStreaming} plex={select.plex} setPlex={select.setPlex} webdav={state.webdav} />
             {select.streaming && results?.some((r) => r.source === 'usenet') && <p className="mt-1 text-sm text-muted">Les fichiers Usenet restent sur le disque.</p>}
           </div>
         )}

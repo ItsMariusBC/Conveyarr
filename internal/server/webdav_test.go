@@ -51,9 +51,12 @@ func TestWebDAV(t *testing.T) {
 	}
 	edit("POST", "", `{"user":"a:b"}`, 400)
 	create := func() string {
-		var out struct{ Password string }
+		var out struct {
+			Password string
+			OK       bool
+		}
 		body := edit("POST", "", `{"user":"lecteur"}`, 200)
-		if json.Unmarshal([]byte(body), &out) != nil || len(out.Password) < 32 {
+		if json.Unmarshal([]byte(body), &out) != nil || !out.OK || len(out.Password) < 32 {
 			t.Fatal("missing password")
 		}
 		return out.Password

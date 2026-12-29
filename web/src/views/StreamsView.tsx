@@ -68,7 +68,7 @@ export function StreamsView({ refresh }: { refresh: RefreshState }) {
       </div>
       {selected && (
         <Dialog title="Arrêter le streaming ?" onClose={() => setSelected(undefined)} busy={!!busy}>
-          <p className="text-sm text-pretty wrap-anywhere"><strong>{selected.name}</strong> ne sera plus lisible dans Jellyfin ou Emby. Les fichiers .strm déjà importés resteront dans ta bibliothèque, mais leurs liens cesseront de fonctionner.</p>
+          <p className="text-sm text-pretty wrap-anywhere"><strong>{selected.name}</strong> ne sera plus lisible en streaming. Les liens et les fichiers .strm déjà importés resteront dans ta bibliothèque, mais cesseront de fonctionner.</p>
           <div className="modal-action">
             <Button onClick={() => setSelected(undefined)} disabled={!!busy}>Annuler</Button>
             <Button tone="danger" onClick={() => apply(selected, false)} busy={!!busy}>Arrêter le streaming</Button>
