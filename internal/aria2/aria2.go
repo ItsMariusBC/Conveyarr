@@ -31,6 +31,8 @@ type Tuning struct {
 	Connections   int // connections per file, 16 at most
 	MinSplitMB    int
 	LimitKB       int // global speed limit in kB/s, 0 = unlimited
+	UseHead       bool
+	RemoveControl bool
 }
 
 // Client is an aria2 JSON-RPC client.
@@ -374,6 +376,8 @@ func (c *Client) Add(ctx context.Context, gid, url, dir, out string, t Tuning) e
 		"split":                     strconv.Itoa(t.Connections),
 		"max-connection-per-server": strconv.Itoa(t.Connections),
 		"min-split-size":            strconv.Itoa(t.MinSplitMB) + "M",
+		"use-head":                  strconv.FormatBool(t.UseHead),
+		"remove-control-file":       strconv.FormatBool(t.RemoveControl),
 		"file-allocation":           c.alloc,
 		"continue":                  "false", // only resume from the control file
 		"allow-overwrite":           "true",

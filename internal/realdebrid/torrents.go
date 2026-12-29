@@ -261,6 +261,7 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 				if readErr == nil && r.CachedOnly && t.Status != debrid.StatusFinished {
 					return debrid.Torrent{}, cacheMiss()
 				}
+				t.Existing = true
 				return t, readErr
 			}
 		}

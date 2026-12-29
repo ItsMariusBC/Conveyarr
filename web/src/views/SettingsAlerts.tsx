@@ -20,17 +20,18 @@ const accounts = [
   { kind: 'shared', key: 'alertShared', label: 'Partage terminé', hint: 'À la date prévue, ou avant pour laisser une place.' },
   { kind: 'expiry', key: 'alertExpiry', label: 'Torrent bientôt expiré', hint: 'Trois jours avant que TorBox le supprime.' },
   { kind: 'full', key: 'alertFull', label: 'Compte presque plein', hint: 'À 90 % d’un quota, ou si un transfert attend.' },
+  { kind: 'subscription', key: 'alertSubscription', label: 'Fin d’abonnement', hint: '7 jours puis 24 heures avant, pour chaque service.' },
 ] as const
 const steps = [
   { kind: 'added', label: 'Transfert ajouté', hint: 'Ton débrideur vient de l’accepter.' },
   { kind: 'finished', label: 'Téléchargement terminé', hint: 'Les fichiers sont sur ton serveur.' },
-  { kind: 'imported', label: 'Import réussi', hint: 'Radarr ou Sonarr a rangé les fichiers.' },
+  { kind: 'imported', label: 'Import réussi', hint: 'Ton application a rangé les fichiers.' },
   { kind: 'failed', label: 'Échec', hint: 'Avec la raison, et la suite donnée.' },
   { kind: 'problem', label: 'Problème à régler', hint: 'Clé refusée, disque plein, application muette.' },
 ] as const
 const all: { kind: AlertKind; label: string }[] = [...steps, ...accounts]
 
-type Values = Pick<Settings, 'alertShared' | 'alertExpiry' | 'alertFull' | 'alertTo' | 'alertSend' | 'alertNames' | 'alertDetails' | 'alertPoster'>
+type Values = Pick<Settings, 'alertShared' | 'alertExpiry' | 'alertFull' | 'alertSubscription' | 'alertTo' | 'alertSend' | 'alertNames' | 'alertDetails' | 'alertPoster'>
 
 export function Alerts({ settings, reload, hidden }: { settings: Settings; reload: () => Promise<void>; hidden: boolean }) {
   const [changes, setChanges] = useState<Partial<Values>>({})
@@ -128,8 +129,8 @@ export function Alerts({ settings, reload, hidden }: { settings: Settings; reloa
             {steps.map(({ kind, label, hint }) => <Toggle key={kind} label={label} hint={hint} checked={s.alertSend.includes(kind)} onChange={(on) => send(kind, on)} />)}
           </Group>
           <Group title="Contenu du message">
-            <Toggle label="Nom" hint="Du film, de la série et du torrent. À masquer si d’autres personnes lisent tes alertes." checked={s.alertNames} onChange={(on) => set('alertNames', on)} />
-            <Toggle label="Affiche" hint="Celle que Radarr ou Sonarr connaît. Elle accompagne le nom." disabled={!s.alertNames} checked={s.alertNames && s.alertPoster} onChange={(on) => set('alertPoster', on)} />
+            <Toggle label="Nom" hint="Le titre et le nom du torrent. À masquer si d’autres personnes lisent tes alertes." checked={s.alertNames} onChange={(on) => set('alertNames', on)} />
+            <Toggle label="Affiche ou couverture" hint="Elle accompagne le titre si ton application la fournit." disabled={!s.alertNames} checked={s.alertNames && s.alertPoster} onChange={(on) => set('alertPoster', on)} />
             <Toggle label="Détails" hint="La qualité, la taille, la durée ou le débrideur, selon l’alerte." checked={s.alertDetails} onChange={(on) => set('alertDetails', on)} />
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
@@ -156,7 +157,7 @@ const Columns = ({ title, names }: { title: string; names: string[] }) => (
   </span>
 )
 
-const emojis: Record<AlertKind, string> = { added: '📥', finished: '📦', imported: '✅', failed: '❌', shared: '🌱', expiry: '⏳', full: '⚠️', problem: '🚨' }
+const emojis: Record<AlertKind, string> = { added: '📥', finished: '📦', imported: '✅', failed: '❌', shared: '🌱', expiry: '⏳', full: '⚠️', subscription: '📆', problem: '🚨' }
 
 /** The message as it will arrive, from the server that writes it. */
 function Preview({ to, query }: { to: Place; query: string }) {

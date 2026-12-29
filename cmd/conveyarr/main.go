@@ -17,10 +17,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ItsMariusBC/Conveyarr/internal/alldebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/aria2"
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
 	"github.com/ItsMariusBC/Conveyarr/internal/realdebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/server"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
@@ -165,7 +167,9 @@ func run(port string, logs *server.Logs) error {
 	services := []debrid.Client{
 		debridlink.New(os.Getenv("DEBRIDLINK_API_URL"), func() string { return "" }),
 		torbox.New(os.Getenv("TORBOX_API_URL")),
+		alldebrid.New(os.Getenv("ALLDEBRID_API_URL")),
 		realdebrid.New(os.Getenv("REALDEBRID_API_URL")),
+		premiumize.New(os.Getenv("PREMIUMIZE_API_URL")),
 	}
 	eng, err := engine.New(db, cfg, services, aria, downloads)
 	if err != nil {

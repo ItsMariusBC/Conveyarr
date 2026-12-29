@@ -28,7 +28,7 @@ const (
 	FailRejected   = "rejected"   // the seedbox refuses this torrent for good
 	FailStalled    = "stalled"    // nobody shares it
 	FailNoFiles    = "nofiles"    // only junk inside
-	FailExcluded   = "excluded"   // the user's settings drop every video
+	FailExcluded   = "excluded"   // the user's settings drop every media file
 	FailGone       = "gone"       // deleted from the seedbox
 	FailLocal      = "local"      // download or disk problem on this side
 )
@@ -58,6 +58,7 @@ type File struct {
 
 	received    string // stamp pending a fresh size from the seedbox
 	sizeRetried bool
+	badLength   bool // the control file has a wrong length and no progress
 	ariaState   string
 	pauseTries  int
 	url         string
@@ -123,10 +124,11 @@ type Item struct {
 	Stopping []string `json:"stopping,omitempty"` // wait for aria2 before reusing paths
 	Removing *bool    `json:"removing,omitempty"` // pending deletion, value is deleteFiles
 
-	Error     string `json:"error,omitempty"`
-	ErrorKind string `json:"errorKind,omitempty"`
-	Reported  bool   `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
-	Imported  bool   `json:"imported,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	ErrorKind string    `json:"errorKind,omitempty"`
+	BlockedAt time.Time `json:"blockedAt,omitzero"`
+	Reported  bool      `json:"reported,omitempty"` // Radarr/Sonarr know about the failure
+	Imported  bool      `json:"imported,omitempty"`
 
 	diskMu       sync.Mutex // publication and removal of this item
 	lost         bool       // no file left at startup, ask the application why
@@ -147,6 +149,7 @@ type Item struct {
 	addErr       error
 	busy         bool     // a goroutine is submitting or finalizing it
 	sending      *seedbox // the account of the submission in progress
+	canResolve   bool
 	arrState     string
 	arrReasons   []string
 	arrCheckedAt time.Time
@@ -250,6 +253,7 @@ type View struct {
 	Imported      bool       `json:"imported"`
 	Choosing      bool       `json:"choosing,omitempty"` // waits for ChooseFiles
 	AppID         string     `json:"appId,omitempty"`
+	CanResolve    bool       `json:"canResolve,omitempty"`
 	ArrState      string     `json:"arrState"`
 	ArrReasons    []string   `json:"arrReasons"`
 	SavePath      string     `json:"savePath"`
@@ -296,7 +300,8 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
 		Error: it.Error, ErrorKind: it.ErrorKind, Notice: it.notice, Imported: it.Imported,
-		AppID: it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
+		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
+		AppID:      it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
 		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files), Choosing: it.Choosing,
 	}
 	if details {
@@ -388,7 +393,7 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		v.SavePath, v.ContentPath = it.SavePath, filepath.Join(it.SavePath, it.Folder)
 	} else {
 		v.SavePath = e.categoryPath(it.Category)
-		v.ContentPath = filepath.Join(v.SavePath, folderName(it.Name))
+		v.ContentPath = filepath.Join(v.SavePath, e.folderName(it))
 	}
 	return v
 }

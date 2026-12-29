@@ -194,6 +194,7 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 			return nil, err
 		}
 	}
+	e.restoreHashes()
 	for _, name := range cats {
 		e.categories[name] = e.freeCategoryDir(name)
 	}
@@ -288,6 +289,7 @@ func (e *Engine) Start(ctx context.Context) {
 	loop(3*time.Second, e.kickSubmit, e.submitTick)
 	loop(2*time.Second, e.kickRemote, e.pollAccounts)
 	loop(15*time.Second, e.kickArr, e.arrTick)
+	e.resumeReplacements()
 }
 
 // Wait blocks until every loop and aria2 have stopped.
@@ -397,7 +399,9 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
-	if r.Plan.needsSeed() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.canSeed() && (r.Provider == "" || r.Provider == b.dl.ID()) }) {
+	if r.Plan.needsSharing() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
+		return b.canShare() && (r.Provider == "" || r.Provider == b.dl.ID())
+	}) {
 		e.mu.Unlock()
 		return "", debrid.ErrUnsupported
 	}
@@ -617,7 +621,7 @@ func (e *Engine) submit(it *Item, initial bool) error {
 func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool) (again bool, _ error) {
 	dl, account := b.dl, b.account
 	hash, magnet, name := it.Hash, it.Magnet, it.Name
-	seed := it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != ""
+	seed := b.canShare() && (it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != "")
 	never := it.Plan.Mode == PlanHours && it.Plan.Hours == 0
 	wait := it.Choosing
 	check := it.Submitting
@@ -670,12 +674,17 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: hash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: set.CachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
 	b.mutating = false
 	b.stale()
+	_, existed := present[t.ID]
+	if debrid.Code(err) == "notAddTorrent" && t.ID != "" && !existed {
+		// A cache miss needs cleanup even when normal removals are disabled.
+		e.queueRemoval(removal{ID: t.ID, Hash: hash, Account: account, Plan: Plan{Mode: PlanHours}})
+	}
 	if it.sending != b {
 		slog.Warn("ajout à vérifier sur l’ancien compte "+dl.Name(), "nom", name)
 		return false, nil
@@ -705,8 +714,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	it.busy = false
 	if err == nil {
 		it.Submitting = false
-		_, existed := present[t.ID]
-		owned := listErr == nil && known == "" && !existed || it.Owned && it.RemoteID == t.ID && it.Account == account
+		owned := listErr == nil && known == "" && !existed && !t.Existing || it.Owned && it.RemoteID == t.ID && it.Account == account
 		if it.RemoteID != t.ID {
 			if it.Owned {
 				slog.Warn("ancien torrent conservé sur "+dl.Name()+", identifiant modifié", "nom", name)
@@ -734,6 +742,9 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 			slog.Info("torrent déjà présent sur "+dl.Name()+", il y restera", "nom", name)
 		}
 		it.Account, it.Owned, it.Reselected = account, owned, t.Reselected
+		if !owned && !b.canShare() && it.Plan.ends() {
+			it.Plan = Plan{} // a plan from another service cannot authorize removal here
+		}
 		if e.items[hash] != it {
 			it.RemoteID = t.ID
 			if remoteComplete(t.Status, t.Percent) && it.RemoteDoneAt.IsZero() {
@@ -798,6 +809,8 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		return nil
 	}
 	switch code {
+	case "alreadyAdded":
+		return e.refuse(b, it, err.Error(), FailSubmission, time.Hour, initial)
 	case "notAddTorrent":
 		msg := err.Error()
 		if set.CachedOnly {
@@ -920,19 +933,8 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			it.replan(fs, set)
 		}
 		if !it.Incomplete && !it.Choosing && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
-			var excluded []string
-			video := false
-			for _, f := range it.Files {
-				ext := strings.ToLower(filepath.Ext(f.Path))
-				video = video || videoExt[ext]
-				if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
-					excluded = append(excluded, ext)
-				}
-			}
-			if list := strings.Join(excluded, ", "); video {
-				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent ("+list+"). Corrige les extensions, puis réessaie.")
-			} else {
-				it.setFailed(FailNoFiles, "Ce torrent ne contient aucune vidéo, seulement des fichiers exclus ("+list+").")
+			it.excluded(set)
+			if it.ErrorKind == FailNoFiles {
 				kick(e.kickArr)
 			}
 			return
@@ -956,7 +958,7 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 	for _, f := range it.Files {
 		old[f.Path] = f
 	}
-	it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
+	it.Files = planFiles(fs, set.ignoredExtensions(it.Category), set.SkipSamples)
 	if it.Wanted != nil {
 		for _, f := range it.Files {
 			f.Skip = !slices.Contains(it.Wanted, f.Path)
@@ -1140,7 +1142,7 @@ func (e *Engine) remoteTick(b *seedbox) {
 		if id == "" || it.Account != b.account || it.Paused || it.busy || it.Removing != nil {
 			continue
 		}
-		retention := (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
+		retention := (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && b.canShare() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
 		if it.Phase != Remote && it.Phase != Local && !retention {
 			continue
 		}

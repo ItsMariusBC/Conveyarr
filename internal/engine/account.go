@@ -32,10 +32,13 @@ type seedbox struct {
 	roomFor      []string  // the transfers that waited for it
 	nextExpiry   time.Time
 	nextQuota    time.Time
+	nextPlan     time.Time
 
 	mutating bool // only one change at a time, readers never wait on HTTP
 	polling  bool
 }
+
+func (b *seedbox) canShare() bool { return slices.Contains(b.dl.Actions(), debrid.ActionShare) }
 
 func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 
@@ -166,10 +169,32 @@ func (e *Engine) SetDebrid(ctx context.Context, provider, key, identity string, 
 	if err := e.openAccounts(); err != nil {
 		slog.Error("lecture des délais de la seedbox impossible", "err", err)
 	}
+	e.restoreHashes()
 	e.moveFrom(before)
 	e.mu.Unlock()
 	e.RetryAll()
 	return nil
+}
+
+// Premiumize lists transfers by ID only. Restore known hashes from this
+// account's own records before polling or checking a removal.
+func (e *Engine) restoreHashes() {
+	for _, b := range e.boxes {
+		c, ok := b.dl.(interface{ RememberHash(id, hash string) })
+		if !ok {
+			continue
+		}
+		for _, it := range e.items {
+			if it.Account == b.account && it.RemoteID != "" {
+				c.RememberHash(it.RemoteID, it.Hash)
+			}
+		}
+		for _, r := range e.removals {
+			if r.Account == b.account && r.Hash != "" {
+				c.RememberHash(r.ID, r.Hash)
+			}
+		}
+	}
 }
 
 // moveFrom frees the transfers of the accounts no longer in use.
@@ -269,7 +294,10 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 	}
 	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
-		return it.Plan.needsSeed() && !b.canSeed() || slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
+		if it.Plan.needsSharing() && !b.canShare() {
+			return true
+		}
+		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
 	})
 	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
 	return out
@@ -293,14 +321,19 @@ func (e *Engine) limited(b *seedbox, err error) time.Duration {
 	if place {
 		wait = 2 * time.Minute
 	}
-	if until := time.Now().Add(wait); until.After(b.quota.Until) {
+	until := time.Now().Add(wait)
+	var de *debrid.Error
+	if errors.As(err, &de) && de.RetryAt.After(time.Now()) {
+		until = de.RetryAt
+	}
+	if until.After(b.quota.Until) {
 		b.quota = rejection{Message: err.Error(), Until: until, Place: place}
 		e.saveQuota(b)
 	}
 	if !place {
 		e.tellOnce("limit:"+b.account, 20*time.Hour, AlertFull, b.dl.Name()+" n’accepte plus de torrent pour l’instant, "+err.Error())
 	}
-	return wait
+	return time.Until(until)
 }
 
 func (e *Engine) saveQuota(b *seedbox) {
@@ -322,9 +355,10 @@ func anotherMayAccept(err error) bool {
 
 // DebridStatus is the state of an account in use.
 type DebridStatus struct {
-	ID    string `json:"id"`
-	Error string `json:"error,omitempty"`
-	Full  bool   `json:"full"` // takes no other torrent for now
+	ID        string `json:"id"`
+	Error     string `json:"error,omitempty"`
+	Full      bool   `json:"full"` // takes no other torrent for now
+	NoSharing bool   `json:"noSharing,omitempty"`
 }
 
 // Providers returns the services in use, the main one first.

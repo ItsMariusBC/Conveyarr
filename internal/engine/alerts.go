@@ -18,9 +18,10 @@ import (
 
 // The kinds of Alert, which the user can turn off one by one.
 const (
-	AlertShared = "shared" // a sharing has ended
-	AlertExpiry = "expiry" // a service will soon delete a torrent
-	AlertFull   = "full"   // an account has reached its limit, or will soon
+	AlertShared       = "shared" // a sharing has ended
+	AlertExpiry       = "expiry" // a service will soon delete a torrent
+	AlertFull         = "full"   // an account has reached its limit, or will soon
+	AlertSubscription = "subscription"
 )
 
 // Alert is something the user may want to act on.
@@ -50,6 +51,8 @@ func (s Settings) wants(kind string) bool {
 		return s.AlertExpiry
 	case AlertFull:
 		return s.AlertFull
+	case AlertSubscription:
+		return s.AlertSubscription
 	}
 	return false
 }
@@ -62,23 +65,23 @@ func (e *Engine) tellOnce(key string, again time.Duration, kind, text string, na
 	if !e.Config.Get().tells(kind) {
 		return
 	}
-	if e.untold(key, again) {
+	if e.untold(key, time.Now(), again) {
 		e.tell(kind, text, names...)
 	}
 }
 
-func (e *Engine) untold(key string, again time.Duration) bool {
+func (e *Engine) untold(key string, at time.Time, again time.Duration) bool {
 	b := &e.alerts
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if time.Since(b.Told[key]) < again {
+	if at.Sub(b.Told[key]) < again {
 		return false
 	}
 	if b.Told == nil {
 		b.Told = map[string]time.Time{}
 	}
 	maps.DeleteFunc(b.Told, func(_ string, at time.Time) bool { return time.Since(at) > 60*24*time.Hour })
-	b.Told[key] = time.Now()
+	b.Told[key] = at
 	return true
 }
 
@@ -180,6 +183,10 @@ func (e *Engine) watch(b *seedbox) {
 	if quota {
 		b.nextQuota = now.Add(30 * time.Minute)
 	}
+	subscription := set.tells(AlertSubscription) && now.After(b.nextPlan)
+	if subscription {
+		b.nextPlan = now.Add(time.Hour)
+	}
 	refused := b.refused
 	e.mu.Unlock()
 	if refused {
@@ -187,6 +194,9 @@ func (e *Engine) watch(b *seedbox) {
 	}
 	if expiry {
 		e.watchExpiry(b, dl, set)
+	}
+	if subscription {
+		e.watchSubscription(b, dl)
 	}
 	if !quota {
 		return
@@ -209,6 +219,24 @@ func (e *Engine) watch(b *seedbox) {
 	}
 }
 
+func (e *Engine) watchSubscription(b *seedbox, dl debrid.Client) {
+	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
+	defer cancel()
+	a, err := dl.Account(ctx)
+	if err != nil || a.AccountType != 1 || a.PremiumLeft <= 0 || a.PremiumLeft > 7*86400 {
+		return
+	}
+	key, window := "week", "7 jours"
+	if a.PremiumLeft <= 86400 {
+		key, window = "day", "24 heures"
+	}
+	// Remember the expiry, allowing for rounding and the time the reply took.
+	end := time.Now().Add(time.Duration(a.PremiumLeft) * time.Second)
+	if e.untold("subscription:"+b.account+":"+key, end, time.Minute) {
+		e.tell(AlertSubscription, "Ton abonnement "+dl.Name()+" expire d’ici "+window)
+	}
+}
+
 func (e *Engine) watchExpiry(b *seedbox, dl debrid.Client, set Settings) {
 	rows, err := e.listing(e.ctx, b, time.Hour)
 	if err != nil {
@@ -226,7 +254,7 @@ func (e *Engine) watchExpiry(b *seedbox, dl debrid.Client, set Settings) {
 		if s := e.shared(b, t, set); s.Until > 0 && s.Until <= t.Expires {
 			continue // Conveyarr removes it before
 		}
-		if e.untold(key+strings.ToLower(t.Hash), 60*24*time.Hour) {
+		if e.untold(key+strings.ToLower(t.Hash), time.Now(), 60*24*time.Hour) {
 			names = append(names, cmp.Or(t.Name, t.Hash))
 		}
 	}

@@ -187,7 +187,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 			if !b.due(r, set, t.Ratio) {
 				continue
 			}
-			if b.canSeed() && (r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying)) {
+			if b.canShare() && (r.Wait && r.DoneAt.IsZero() || (set.SeedHours > 0 || r.Plan.Hours > 0) && r.DoneAt.IsZero() && t.Percent >= 100 && t.ErrorCode == 0 || r.SeedMinutes > 0 && r.DoneAt.IsZero() && (t.Percent >= 100 || t.SrvMaint || t.ErrorCode != 0 || t.Status != debrid.StatusDownloading && t.Status != debrid.StatusQueued && t.Status != debrid.StatusVerifying)) {
 				b.nextRemoval = time.Now().Add(time.Minute)
 				continue
 			}
@@ -225,7 +225,7 @@ func (e *Engine) runRemovals(b *seedbox) {
 			return false
 		}
 		delete(sent, r.ID)
-		if b.canSeed() && r.wasShared(set) {
+		if b.canShare() && r.wasShared(set) {
 			ended = append(ended, withRatio(cmp.Or(r.Name, r.Hash), b.ratio(r)))
 		}
 		return true

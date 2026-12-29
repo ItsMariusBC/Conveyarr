@@ -415,7 +415,7 @@ func TestAlreadyActive(t *testing.T) {
 		t.Error(err)
 	}
 	req.CachedOnly = false
-	if tor, err := c.Add(t.Context(), req); err != nil || tor.ID != "a" {
+	if tor, err := c.Add(t.Context(), req); err != nil || tor.ID != "a" || !tor.Existing {
 		t.Error(tor, err)
 	}
 }

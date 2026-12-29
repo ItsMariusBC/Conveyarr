@@ -130,6 +130,23 @@ func TestRealDebridNeverSeeds(t *testing.T) {
 	}
 }
 
+func TestRealDebridExistingCacheMiss(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { onRealDebrid(s); s.CachedOnly = true })
+	r.seed("Mine.mkv", 1024)
+	link, hash := magnet("Mine.mkv")
+	tor, err := r.eng.DebridClients()[0].Add(t.Context(), debrid.Request{Magnet: link, Hash: hash, Wait: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejected *engine.RejectError
+	if _, err := r.eng.Add(engine.AddRequest{Magnet: link}); !errors.As(err, &rejected) {
+		t.Fatal("expected a cache miss", err)
+	}
+	if s := r.shared("Mine.mkv"); s.ID != tor.ID || s.Managed {
+		t.Fatal("scheduled removal of an existing torrent", s)
+	}
+}
+
 func TestRealDebridExisting(t *testing.T) {
 	r := newRig(t, onRealDebrid)
 	r.seed("Mine/one.mkv", 1024)

@@ -42,8 +42,9 @@ type Settings struct {
 	MakeRoom bool `json:"makeRoom,omitempty"`
 	// AutoBlocklist tells Radarr/Sonarr that a release is bad so that they
 	// search for another one.
-	AutoBlocklist bool `json:"autoBlocklist"`
-	StallMinutes  int  `json:"stallMinutes"`
+	AutoBlocklist  bool `json:"autoBlocklist"`
+	BlockedMinutes int  `json:"blockedMinutes,omitempty"`
+	StallMinutes   int  `json:"stallMinutes"`
 
 	MaxConcurrent int `json:"maxConcurrent"`
 	Connections   int `json:"connections"`
@@ -53,9 +54,10 @@ type Settings struct {
 	IgnoreExt   []string `json:"ignoreExt"`
 	SkipSamples bool     `json:"skipSamples"`
 
-	AlertShared bool `json:"alertShared"`
-	AlertExpiry bool `json:"alertExpiry"`
-	AlertFull   bool `json:"alertFull"`
+	AlertShared       bool `json:"alertShared"`
+	AlertExpiry       bool `json:"alertExpiry"`
+	AlertFull         bool `json:"alertFull"`
+	AlertSubscription bool `json:"alertSubscription"`
 	// AlertTo is the kind of service that also receives them, if any. AlertURL
 	// is a secret: it lets anyone write there.
 	AlertTo  string `json:"alertTo,omitempty"`
@@ -109,13 +111,16 @@ func defaults() Settings {
 		MinSplitMB:    4,
 		IgnoreExt:     []string{"exe", "lnk", "url", "bat", "cmd", "scr", "msi", "ps1", "vbs", "txt", "html", "htm"},
 		SkipSamples:   true,
-		AlertShared:   true,
-		AlertExpiry:   true,
-		AlertFull:     true,
-		AlertNames:    true,
-		AlertDetails:  true,
-		AlertPoster:   true,
-		ClientUser:    "conveyarr",
+
+		AlertShared:       true,
+		AlertExpiry:       true,
+		AlertFull:         true,
+		AlertSubscription: true,
+		AlertNames:        true,
+		AlertDetails:      true,
+		AlertPoster:       true,
+
+		ClientUser: "conveyarr",
 	}
 }
 
@@ -140,6 +145,7 @@ func (s *Settings) normalize() {
 	s.Connections = clamp(s.Connections, 1, 16) // 16 is aria2's own limit
 	s.MinSplitMB = clamp(s.MinSplitMB, 1, 1024)
 	s.LimitKB = max(0, s.LimitKB)
+	s.BlockedMinutes = clamp(s.BlockedMinutes, 0, 7*24*60)
 	s.StallMinutes = clamp(s.StallMinutes, 0, 7*24*60)
 	s.SeedHours = clamp(s.SeedHours, 0, 60*24)
 	s.SeedPrivateHours = clamp(s.SeedPrivateHours, 0, 60*24)
@@ -155,7 +161,7 @@ func (s *Settings) normalize() {
 	for _, k := range kinds {
 		chosen := slices.Contains(s.AlertSend, k.id)
 		if s.AlertSend == nil && s.AlertTo != "" {
-			chosen = s.wants(k.id) // nothing new for those who already had a service
+			chosen = k.id != AlertSubscription && s.wants(k.id) // keep the previous selection
 		} else if s.AlertSend == nil {
 			chosen = k.usual
 		}

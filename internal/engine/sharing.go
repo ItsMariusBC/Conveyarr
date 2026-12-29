@@ -58,7 +58,7 @@ func (p *Plan) Check() error {
 // ends reports whether the torrent leaves one day, whatever the settings say.
 func (p Plan) ends() bool { return p.Mode == PlanRatio || p.Mode == PlanHours }
 
-func (p Plan) needsSeed() bool { return p.Mode == PlanRatio || p.Mode == PlanHours && p.Hours > 0 }
+func (p Plan) needsSharing() bool { return p.Mode == PlanRatio || p.Mode == PlanHours && p.Hours > 0 }
 
 func (p Plan) end(done time.Time) time.Time {
 	if p.From.After(done) {
@@ -70,10 +70,11 @@ func (p Plan) end(done time.Time) time.Time {
 	return done.Add(time.Duration(p.Hours) * time.Hour)
 }
 
-func (b *seedbox) canSeed() bool { return b.dl.ID() != "realdebrid" }
-
 // due reports whether the torrent may leave its seedbox.
 func (b *seedbox) due(r removal, set Settings, ratio float64) bool {
+	if !b.canShare() && r.Plan.Mode == "" {
+		return set.RemoveRemote
+	}
 	switch r.Plan.Mode {
 	case PlanKeep:
 		return false
@@ -84,9 +85,6 @@ func (b *seedbox) due(r removal, set Settings, ratio float64) bool {
 	}
 	if !set.RemoveRemote {
 		return false
-	}
-	if !b.canSeed() {
-		return true
 	}
 	enough := set.SeedRatio > 0 && ratio >= set.SeedRatio && !r.DoneAt.IsZero() && time.Now().After(r.After)
 	return enough || time.Now().After(r.until(set))
@@ -207,12 +205,12 @@ func (e *Engine) SeedCount() int {
 	defer e.mu.Unlock()
 	n := 0
 	for _, it := range e.items {
-		if b := e.seedbox(it.Account); b != nil && b.canSeed() && it.RemoteID != "" && it.Owned && it.Phase == Done {
+		if b := e.seedbox(it.Account); b != nil && b.canShare() && it.RemoteID != "" && it.Owned && it.Phase == Done {
 			n++
 		}
 	}
 	for _, r := range e.removals {
-		if b := e.seedbox(r.Account); b != nil && b.canSeed() && !r.DoneAt.IsZero() && !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
+		if b := e.seedbox(r.Account); b != nil && b.canShare() && !r.DoneAt.IsZero() && !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
 			n++
 		}
 	}
@@ -299,6 +297,9 @@ func state(t debrid.Torrent) string {
 }
 
 func magnet(t debrid.Torrent) string {
+	if t.Hash == "" {
+		return t.Magnet
+	}
 	return cmp.Or(t.Magnet, "magnet:?xt=urn:btih:"+strings.ToLower(t.Hash)+"&dn="+url.QueryEscape(t.Name))
 }
 
@@ -312,6 +313,9 @@ func unix(t time.Time) int64 {
 // owner returns what Conveyarr knows of a torrent: the transfer that uses it, or
 // its removal. Both are nil for the user's own torrents.
 func (e *Engine) owner(b *seedbox, t debrid.Torrent) (*Item, *removal) {
+	if t.Hash == "" {
+		return nil, nil
+	}
 	hash := strings.ToLower(t.Hash)
 	if it := e.items[e.resolveHash(hash)]; it != nil && it.Account == b.account && it.RemoteID != "" {
 		return it, nil
@@ -333,6 +337,7 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 	}
 	it, r := e.owner(b, t)
 	if it != nil {
+		s.Size = cmp.Or(s.Size, it.TotalSize)
 		s.Transfer, s.Busy, s.Private, s.Plan = true, it.Phase != Done, s.Private || it.Private, it.Plan
 		future := removalFor(it, set)
 		r = &future
@@ -341,7 +346,8 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 		return s
 	}
 	s.Managed, s.Private, s.Plan = true, s.Private || r.Private, r.Plan
-	if !b.canSeed() {
+	if !b.canShare() {
+		s.Until = unix(r.DoneAt)
 		return s
 	}
 	if r.After.After(time.Now()) {
@@ -441,6 +447,9 @@ func (e *Engine) find(ctx context.Context, target Target) (found, error) {
 	e.mu.Unlock()
 	rows, err := e.listing(ctx, b, 30*time.Second)
 	for _, t := range rows {
+		if t.Hash == "" && target.Hash == "" && target.ID == t.ID && t.ID != "" {
+			return found{b, dl, t}, nil
+		}
 		if target.Hash != "" && strings.EqualFold(t.Hash, target.Hash) {
 			return found{b, dl, t}, nil // TorBox gives another ID to a torrent that leaves its queue
 		}
@@ -487,7 +496,7 @@ func (e *Engine) SetPlan(ctx context.Context, targets []Target, p Plan) []error 
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if !f.b.canSeed() {
+		if !f.b.canShare() {
 			return debrid.ErrUnsupported
 		}
 		if p.Mode == PlanHours {
@@ -760,7 +769,11 @@ func (e *Engine) ChooseShared(ctx context.Context, target Target, unwanted []str
 // Fetch downloads torrents of an account to this server.
 func (e *Engine) Fetch(ctx context.Context, targets []Target, category string) []error {
 	return e.on(ctx, targets, func(f found) error {
-		_, err := e.Add(AddRequest{Magnet: magnet(f.t), Category: category, Provider: f.dl.ID()})
+		link := magnet(f.t)
+		if link == "" {
+			return debrid.ErrUnsupported
+		}
+		_, err := e.Add(AddRequest{Magnet: link, Category: category, Provider: f.dl.ID()})
 		return err
 	})
 }
@@ -791,15 +804,15 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		r.Plan.Mode = PlanKeep // the settings would remove it at once
 	}
 	accounts := e.choose(&Item{Hash: meta.Hash, Want: r.Provider}, set, nil)
-	available := len(accounts)
-	accounts = slices.DeleteFunc(accounts, func(b *seedbox) bool { return !b.canSeed() })
 	refused := e.nextFree(nil).Message
-	e.mu.Unlock()
-	if len(accounts) == 0 && available > 0 {
-		return "", debrid.ErrUnsupported
-	}
 	if len(accounts) == 0 {
+		e.mu.Unlock()
 		return "", errors.New(cmp.Or(refused, "aucun débrideur configuré"))
+	}
+	accounts = slices.DeleteFunc(accounts, func(b *seedbox) bool { return !b.canShare() })
+	e.mu.Unlock()
+	if len(accounts) == 0 {
+		return "", debrid.ErrUnsupported
 	}
 	for i, b := range accounts {
 		if err = e.shareOn(ctx, b, r, meta, set); err == nil || i == len(accounts)-1 || !anotherMayAccept(err) {

@@ -41,6 +41,7 @@ export interface Transfer {
   /** Waits for its files to be chosen. */
   choosing?: boolean
   appId?: string
+  canResolve?: boolean
   arrState: string
   arrReasons: string[] | null
   contentPath: string
@@ -51,7 +52,7 @@ export interface Transfer {
   wanted: number
 }
 
-export type AppKind = 'radarr' | 'sonarr' | 'prowlarr'
+export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
   id: string
@@ -60,15 +61,15 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox' | 'realdebrid'
+export type Provider = 'debridlink' | 'torbox' | 'alldebrid' | 'realdebrid' | 'premiumize'
 
-export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
+export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
-  realdebrid: { name: 'Real-Debrid', site: 'real-debrid.com', keys: 'https://real-debrid.com/apitoken' },
+  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
+  realdebrid: { name: 'Real-Debrid', site: 'real-debrid.com', keys: 'https://real-debrid.com/apitoken', noZip: true },
+  premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
-
-export const canSeed = (id: Provider) => id !== 'realdebrid'
 
 const list = new Intl.ListFormat('fr-FR')
 export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
@@ -78,6 +79,7 @@ export interface Account {
   error?: string
   type: number
   premiumDays: number
+  cooldownUntil?: number
   limitsAt?: number
   limits?: Record<string, { current: number; value: number }>
 }
@@ -89,6 +91,7 @@ export interface Debrid {
   error?: string
   /** It takes no other torrent for now. */
   full: boolean
+  noSharing?: boolean
 }
 
 export interface State {
@@ -153,7 +156,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export' | 'share'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -207,6 +210,9 @@ export interface Stats extends StatsTotals {
 export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
+  id?: number
+  replacement?: 'searching' | 'downloading' | 'importing' | 'replaced' | 'empty' | 'failed'
+  replacementError?: string
   name: string
   category: string
   /** Unknown for the oldest entries, as `app`. */
@@ -230,12 +236,12 @@ export interface LogLine {
   details?: [string, string][]
 }
 
-export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'problem'
+export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'subscription' | 'problem'
 
 export interface Alert {
   id: number
   at: number
-  kind: 'shared' | 'expiry' | 'full'
+  kind: 'shared' | 'expiry' | 'full' | 'subscription'
   text: string
   /** Of the torrents. */
   names?: string[]
@@ -283,6 +289,7 @@ export interface Settings {
   alertShared: boolean
   alertExpiry: boolean
   alertFull: boolean
+  alertSubscription: boolean
   alertTo: AlertTo
   hasAlertURL: boolean
   /** What alertTo receives, among alertKinds. */
@@ -293,6 +300,7 @@ export interface Settings {
   alertDetails: boolean
   alertPoster: boolean
   autoBlocklist: boolean
+  blockedMinutes: number
   stallMinutes: number
   maxConcurrent: number
   connections: number

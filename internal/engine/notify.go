@@ -52,6 +52,7 @@ var kinds = []struct {
 	{AlertShared, "Partage", "#2b9c8f", "seedling", true},
 	{AlertExpiry, "Expiration", "#e8a33d", "hourglass_flowing_sand", true},
 	{AlertFull, "Compte", "#e8a33d", "warning", true},
+	{AlertSubscription, "Abonnement", "#4a90e2", "calendar", true},
 	{AlertProblem, "Problème", "#e5484d", "rotating_light", true},
 }
 
@@ -102,9 +103,11 @@ type notice struct {
 	Details []Detail
 	At      int64
 
-	Release string       // the torrent, for a step of a transfer
-	Hidden  string       // instead of a Text that shows its name
-	App     arr.Instance // knows the film or the series
+	Release    string       // the torrent, for a step of a transfer
+	Hidden     string       // instead of a Text that shows its name
+	App        arr.Instance // knows the film or the series
+	FailedHash string
+	Added      time.Time
 }
 
 // step describes what has just happened to a transfer.
@@ -132,8 +135,8 @@ func step(kind string, it *Item, service string, app arr.Instance, set Settings)
 		if it.ErrorKind == FailLocal { // these errors name a file
 			n.Hidden = "Un problème de téléchargement ou de disque sur ton serveur."
 		}
-		if badRelease(it.ErrorKind) && set.AutoBlocklist && app.ID != "" {
-			n.Text = strings.TrimSuffix(n.Text, ".") + ".\n" + app.Name + " va chercher une autre version."
+		if badRelease(it.ErrorKind) && set.AutoBlocklist && app.SupportsActions() {
+			n.FailedHash, n.Added = it.Hash, it.AddedAt
 		}
 		n.Details = []Detail{size, {"Service", service}, {"Application", app.Name}}
 	}
@@ -416,6 +419,14 @@ func (e *Engine) sendQueue() {
 
 func (e *Engine) deliver(n notice) {
 	var media arr.Media
+	if n.FailedHash != "" {
+		ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+		active := n.App.CanRedownload(ctx, n.FailedHash, n.Added)
+		cancel()
+		if active {
+			n.Text = strings.TrimSuffix(n.Text, ".") + ".\nLa recherche automatique est active dans " + n.App.Name + "."
+		}
+	}
 	if set := e.Config.Get(); n.App.ID != "" && set.AlertNames {
 		ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 		media, _ = n.App.Media(ctx, n.Release) // the alert does without it
@@ -461,6 +472,9 @@ func Preview(kind string, set Settings) (Message, bool) {
 		n.Title, n.Names = "TorBox va supprimer un torrent d’ici trois jours", []string{release}
 	case AlertFull:
 		n.Title = "TorBox est plein, 2 transferts attendent une place"
+	case AlertSubscription:
+		n.Title = "Ton abonnement TorBox expire d’ici 7 jours"
+		return n.message(set, arr.Media{}), true
 	case AlertProblem:
 		n.Title = "Radarr ne répond plus, les imports attendent"
 	default:

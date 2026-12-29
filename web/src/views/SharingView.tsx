@@ -1,13 +1,13 @@
 import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, CloudIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Share01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
-import { canSeed, debrids, message, useApi, type Provider, type RefreshState, type Seedbox, type Shared, type State } from '../api'
+import { debrids, message, useApi, type Provider, type RefreshState, type Seedbox, type Shared, type State } from '../api'
 import { bytes, clock, count } from '../format'
 import { Segment } from '../Segment'
 import { Button, Dialog, Empty, Icon, IconButton, Loading, Name, Note, Page, useMedia, useToast } from '../ui'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
-import { EditDialog, exportTorrent, FetchDialog, LinkDialog, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
+import { allows, EditDialog, exportTorrent, FetchDialog, LinkDialog, path, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
 import { columns, ratio, SharingCards, SharingFiles, SharingGeneral, type Row } from './SharingDetails'
 import { FilterList } from './TransfersView'
 
@@ -31,9 +31,9 @@ const none: Seedbox = { torrents: [], services: [] }
 export function SharingView({ state, refreshState, onAdd }: { state: State; refreshState: RefreshState; onAdd: () => void }) {
   const { data, error, refresh } = useApi<Seedbox>('/seedbox', 30000)
   const { torrents, services } = data ?? none
-  const sharing = state.debrids.some((d) => canSeed(d.id))
-  const filters = sharing ? states : states.filter((f) => f.id !== 'sharing')
-  const visible = sharing ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded', 'end'].includes(c.id))
+  const canShare = state.debrids.some((d) => !d.noSharing)
+  const filters = canShare || torrents.some((s) => s.state === 'sharing') ? states : states.filter((f) => f.id !== 'sharing')
+  const visible = canShare ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded', 'peers', 'end'].includes(c.id))
   const wide = useMedia('(min-width: 48rem)')
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
   const [provider, setProvider] = useState<Provider>()
@@ -47,7 +47,9 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
   const [busy, setBusy] = useState(false)
   const toast = useToast()
 
-  const all = useMemo(() => torrents.map((s): Row => ({ id: `${s.provider}/${s.hash}`, name: s.name, s })), [torrents])
+  const all = useMemo(() => torrents.map((s): Row => ({
+    id: path(s), name: s.name, s, canShare: allows(s, 'plan', services.find((b) => b.id === s.provider)?.actions),
+  })), [torrents, services])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const matches = (r: Row, id: (typeof filters)[number]['id']) => filters.find((f) => f.id === id)?.states?.includes(r.s.state) ?? true
   const shown = sortRows(all.filter((r) => matches(r, filter)
@@ -88,7 +90,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
         <Segment label="Détail à afficher" value={tab} onChange={setTab} items={[{ value: 'general', label: 'Général' }, { value: 'files', label: 'Fichiers' }]} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5" tabIndex={0} role="region" aria-label="Contenu du détail">
-        {tab === 'general' ? <SharingGeneral s={current.s} /> : <SharingFiles key={current.id + current.s.state} s={current.s} refresh={refresh} />}
+        {tab === 'general' ? <SharingGeneral {...current} /> : <SharingFiles key={current.id + current.s.state} s={current.s} refresh={refresh} />}
       </div>
     </>
   )
@@ -99,12 +101,10 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       flush
       actions={
         <>
-          {sharing && (
-            <Button tone="strong" onClick={onAdd} className="btn-sm max-md:btn-square">
-              <Icon icon={PlusSignIcon} size={17} />
-              <span className="max-md:sr-only">Ajouter</span>
-            </Button>
-          )}
+          {canShare && <Button tone="strong" onClick={onAdd} className="btn-sm max-md:btn-square">
+            <Icon icon={PlusSignIcon} size={17} />
+            <span className="max-md:sr-only">Ajouter</span>
+          </Button>}
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
@@ -140,8 +140,9 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
           {all.length > 0 && (
             <div className="border-b border-base-300 px-4 py-2.5 md:px-5 lg:hidden">
               <Segment
+                key={filters.length}
                 label="Filtrer les torrents"
-                value={filter}
+                value={filter === 'sharing' && filters !== states ? 'all' : filter}
                 onChange={setFilter}
                 items={filters.map((f) => ({ value: f.id, label: <>{f.label} <span className="tabular-nums">{counted(f)}</span></> }))}
               />
@@ -187,7 +188,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
             ) : !services.some((b) => b.error) && (
               <Empty title="Aucun torrent sur ton compte">
                 <p>Les torrents restent ici tant qu’ils sont sur ton débrideur, même après leur téléchargement.</p>
-                {sharing && <Button onClick={onAdd} className="mt-4">Ajouter un torrent à partager</Button>}
+                {canShare && <Button onClick={onAdd} className="mt-4">Ajouter un torrent à partager</Button>}
               </Empty>
             )}
           </div>
@@ -214,7 +215,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       {menu && <ContextMenu at={menu.at} title={menu.ids.length > 1 ? count(menu.ids.length, 'torrent') : undefined} items={items(all.filter((r) => menu.ids.includes(r.id)).map((r) => r.s))} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
       {props && dialog.action === 'plan' && <PlanDialog {...props} />}
       {props && dialog.action === 'stop' && <StopDialog {...props} />}
-      {props && dialog.action === 'remove' && <RemoveDialog {...props} />}
+      {props && dialog.action === 'remove' && <RemoveDialog {...props} boxes={services} />}
       {props && dialog.action === 'edit' && <EditDialog {...props} />}
       {props && dialog.action === 'fetch' && <FetchDialog {...props} state={state} />}
       {props && dialog.action === 'zip' && <LinkDialog target={dialog.targets[0]} onClose={props.onClose} />}
