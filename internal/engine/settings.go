@@ -77,9 +77,12 @@ type Settings struct {
 	AlertDetails bool `json:"alertDetails"`
 	AlertPoster  bool `json:"alertPoster"`
 
-	Arrs      []arr.Instance `json:"arrs"`
-	StreamURL string         `json:"streamURL,omitempty"`
-	PublicURL string         `json:"publicURL"`
+	Arrs        []arr.Instance `json:"arrs"`
+	WebDAVUser  string         `json:"webdavUser,omitempty"`
+	WebDAVHash  string         `json:"webdavHash,omitempty"`
+	WebDAVMount string         `json:"webdavMount,omitempty"`
+	StreamURL   string         `json:"streamURL,omitempty"`
+	PublicURL   string         `json:"publicURL"`
 
 	Username        string           `json:"username"`
 	PasswordHash    string           `json:"passwordHash"`

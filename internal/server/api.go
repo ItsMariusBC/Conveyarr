@@ -91,6 +91,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	}))
 	s.sharingRoutes(private)
 	s.streamRoutes(private)
+	s.webdavRoutes(private)
 	s.tokenRoutes(mux, private)
 	s.speedTestRoutes(private)
 	s.applicationRoutes(private)
@@ -434,6 +435,8 @@ type publicSettings struct {
 	IgnoreExt     []string `json:"ignoreExt"`
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
+	WebDAVUser    string   `json:"webdavUser"`
+	WebDAVMount   string   `json:"webdavMount"`
 	StreamURL     string   `json:"streamURL"`
 	Username      string   `json:"username"`
 	HasToken      bool     `json:"hasToken"`
@@ -488,6 +491,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		AutoFetch: !set.FetchSince.IsZero(), FetchCategory: set.FetchCategory,
 		MinVideoMB: set.MinVideoMB, AllowExt: append([]string{}, set.AllowExt...),
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL, StreamURL: set.StreamURL,
+		WebDAVUser: set.WebDAVUser, WebDAVMount: set.WebDAVMount,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,

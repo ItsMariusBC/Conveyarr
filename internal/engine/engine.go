@@ -38,6 +38,7 @@ type Engine struct {
 	wg   sync.WaitGroup
 
 	streams      map[string]*stream
+	mounting     map[string]*stream // visible to PROPFIND during the mount check
 	streamSecret string
 
 	mu         sync.Mutex

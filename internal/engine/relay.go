@@ -116,9 +116,17 @@ func (e *Engine) ServeStream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	e.relay(w, r, s, i)
+}
+
+func (s *stream) etag(i int) string {
+	return fmt.Sprintf(`"%s-%d"`, s.ID, i)
+}
+
+func (e *Engine) relay(w http.ResponseWriter, r *http.Request, s *stream, i int) {
 	file := &s.Files[i]
 	size := file.Size
-	tag := fmt.Sprintf("%q", id+"-"+index)
+	tag := s.etag(i)
 	part := r.Header.Get("Range")
 	if cond := r.Header.Get("If-Range"); cond != "" && cond != tag {
 		part = ""
