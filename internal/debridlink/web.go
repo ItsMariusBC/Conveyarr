@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
@@ -74,8 +75,12 @@ func (d download) torrent() (debrid.Torrent, error) {
 	if !validID(d.ID) || d.Size < 0 {
 		return debrid.Torrent{}, errors.New("réponse Debrid-Link incomplète")
 	}
-	t := debrid.Torrent{ID: d.ID, Hash: debrid.WebHash(d.Original), TotalSize: d.Size, Status: debrid.StatusDownloading, Expired: d.Expired}
-	if d.Processing || d.Expired {
+	t := debrid.Torrent{ID: d.ID, Hash: debrid.WebHash(d.Original), TotalSize: d.Size, Status: debrid.StatusDownloading}
+	if d.Expired {
+		t.RetryAt, t.ErrorString = time.Now(), "Renouvellement du lien de téléchargement"
+		return t, nil
+	}
+	if d.Processing {
 		return t, nil
 	}
 	u, err := url.Parse(d.URL)

@@ -50,7 +50,7 @@ func (s Settings) cachedOnly(category string) bool {
 
 func (it *Item) accepts(b *seedbox) bool {
 	return it.Source == b.source && (it.Want == "" || it.Want == b.dl.ID()) &&
-		(it.Source != Web || hostStatus(b.hosts.domains, webDomain(it.Link)) == debrid.Online) &&
+		(it.Source != Web || (!it.Submitting || it.Account == b.account) && hostStatus(b.hosts.domains, webDomain(it.Link)) == debrid.Online) &&
 		(!it.Plan.needsSharing() || b.canShare()) &&
 		(!it.Private || it.Account == "" || it.Account == b.account) &&
 		!slices.Contains(it.Tried, b.dl.ID())

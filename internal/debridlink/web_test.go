@@ -20,3 +20,13 @@ func TestWebErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestWebHostQuota(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"success":false,"error":"maxDataHost"}`)
+	}).Web()
+	if _, err := c.Add(t.Context(), debrid.Request{Link: "https://host.example/film"}); debrid.Code(err) != "hostQuota" {
+		t.Fatal(err)
+	}
+}

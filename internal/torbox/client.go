@@ -486,14 +486,7 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torr
 	}
 	out := map[string]debrid.Torrent{}
 	for id, r := range found {
-		t := r.torrent()
-		if c.web && t.Failed {
-			t.ErrorString = "fichier introuvable ou lien expiré"
-			if r.WebError != "" {
-				t.ErrorString = webError(r.WebError).Message
-			}
-		}
-		out[id] = t
+		out[id] = c.transfer(r)
 	}
 	return out, missing
 }
@@ -518,7 +511,7 @@ func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
 	for _, r := range rows {
 		out[r.id()] = strings.ToLower(r.Hash)
-		if c.web && r.Original != "" {
+		if c.web && r.Original != "" && !r.failed() {
 			out[r.id()] = debrid.WebHash(r.Original)
 		}
 	}
@@ -591,7 +584,7 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 		}
 		for _, old := range rows {
 			if r.Hash != "" && strings.EqualFold(old.Hash, r.Hash) || c.web && old.Original == r.Link && r.Link != "" {
-				return old.torrent(), nil
+				return c.transfer(old), nil
 			}
 		}
 		if c.usenet {
@@ -622,6 +615,9 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	if err := json.Unmarshal(data, &results); err != nil {
 		return debrid.Torrent{}, errors.New("réponse TorBox illisible")
 	}
+	if c.web && len(results) > 1 {
+		return debrid.Torrent{}, failure("folder", debrid.FolderError)
+	}
 	i := slices.IndexFunc(results, func(a addition) bool {
 		return len(results) == 1 || r.Hash != "" && strings.EqualFold(a.Hash, r.Hash)
 	})
@@ -639,7 +635,7 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	switch {
 	case added.Details != nil && added.Details.ID > 0:
 		added.Details.Hash = cmp.Or(added.Details.Hash, hash)
-		return added.Details.torrent(), nil
+		return c.transfer(*added.Details), nil
 	case id > 0:
 		return row{ID: id, Hash: hash}.torrent(), nil
 	case added.Queued > 0:

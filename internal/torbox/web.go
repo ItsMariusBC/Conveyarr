@@ -3,6 +3,7 @@ package torbox
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
@@ -66,4 +67,20 @@ func webError(code string) *debrid.Error {
 		return failure(mapped, msg)
 	}
 	return failure("internalError", "requête de téléchargement refusée")
+}
+
+// A web download can also fail after creation, while TorBox checks the file.
+func (c *Client) transfer(r row) debrid.Torrent {
+	t := r.torrent()
+	if c.web && t.Failed {
+		err := webError(r.WebError)
+		t.ErrorString = err.Message
+		switch err.Code {
+		case "hostQuota", "hostDown":
+			t.Failed, t.RetryAt = false, time.Now().Add(15*time.Minute)
+		case "internalError":
+			t.ErrorString = "fichier introuvable ou lien expiré"
+		}
+	}
+	return t
 }

@@ -111,7 +111,9 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 	}
 	var env envelope
 	if res.StatusCode == http.StatusTooManyRequests {
-		env.Error = "floodDetected"
+		if !c.web || json.Unmarshal(raw, &env) != nil || !strings.HasPrefix(env.Error, "max") {
+			env.Error = "floodDetected"
+		}
 	} else if err := json.Unmarshal(raw, &env); err != nil || env.Success && (res.StatusCode/100 != 2 || env.Error != "" || len(env.Value) == 0 || string(env.Value) == "null") {
 		e := failure("internalError", fmt.Sprintf("réponse inattendue (HTTP %d)", res.StatusCode))
 		e.Status = res.StatusCode

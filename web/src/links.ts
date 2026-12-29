@@ -17,7 +17,7 @@ export function linksIn(text: string) {
 export function matchHosts(hosts: Hosts, domain: string, preferred = '') {
   const providers: Provider[] = []
   const limited: Provider[] = []
-  let reason = 'Aucun service ne prend en charge cet hébergeur.'
+  let reason = 'Aucun service n’accepte ce lien.'
   for (const id of Object.keys(hosts) as Provider[]) {
     if (preferred && preferred !== id) continue
     const list = hosts[id]

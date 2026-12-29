@@ -40,7 +40,10 @@ func (e *Engine) WebHosts(ctx context.Context) map[string]debrid.Hosts {
 			})
 			continue
 		}
-		dl := b.dl.(debrid.WebProvider)
+		dl, ok := b.dl.(debrid.WebProvider)
+		if !ok {
+			continue
+		}
 		b.hosts.loading = make(chan struct{})
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -115,9 +118,8 @@ func (it *Item) webFile(t debrid.Torrent) bool {
 	if it.RemoteHash == "" {
 		it.RemoteHash = t.Hash
 	}
-	if t.Expired {
-		it.Phase = Pending
-		it.notice = "Renouvellement du lien de téléchargement"
+	if !t.RetryAt.IsZero() {
+		it.Phase, it.nextTry, it.notice = Pending, t.RetryAt, t.ErrorString
 		return false
 	}
 	if len(t.Nodes) > 1 || t.IsZip {

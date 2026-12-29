@@ -122,3 +122,11 @@ func TestWebLegacyDatabase(t *testing.T) {
 		t.Error(v)
 	}
 }
+
+func TestWebLostResponseStaysOnItsAccount(t *testing.T) {
+	it := Item{Source: Web, Link: "https://file.example/film", Account: "one", Submitting: true}
+	other := &seedbox{account: "two", source: Web, dl: torbox.New(""), hosts: hostCache{domains: debrid.Hosts{"file.example": debrid.Online}}}
+	if it.accepts(other) {
+		t.Fatal("the initial provider has yet to confirm whether the download exists")
+	}
+}

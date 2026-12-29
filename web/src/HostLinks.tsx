@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api, names } from './api'
-import { linksIn, matchHosts, type Hosts } from './links'
+import { matchHosts, type Hosts, type linksIn } from './links'
 import { Bone, cx } from './ui'
 
-export function useLinks(text: string, provider: string) {
-  const lines = linksIn(text)
+export function useLinks(lines: ReturnType<typeof linksIn>, provider: string) {
   const web = lines.some((line) => line.kind === 'web')
   const [hosts, setHosts] = useState<Hosts>()
   const [failed, setFailed] = useState(false)
@@ -19,7 +18,9 @@ export function useLinks(text: string, provider: string) {
     const { providers, reason } = matchHosts(hosts, domain, provider)
     return [{ number, accepted: !!providers.length, text: [names(providers), reason].filter(Boolean).join(' · ') }]
   })
-  return { lines, hints, web }
+  const rejected = new Map(hints.filter((h) => !h.accepted).map((h) => [h.number - 1, h.text]))
+  const accepted = lines.filter((_, i) => !rejected.has(i))
+  return { hints, web, rejected, accepted, checking: web && !hosts && !failed }
 }
 
 export function LinkHints({ hints }: Pick<ReturnType<typeof useLinks>, 'hints'>) {

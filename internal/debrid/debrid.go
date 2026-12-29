@@ -330,8 +330,8 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
-	Expired    bool `json:"-"` // the hoster needs to regenerate the direct link
-	Reselected bool `json:"-"` // already retried after an archive
+	RetryAt    time.Time `json:"-"` // the hoster needs a fresh link
+	Reselected bool      `json:"-"` // already retried after an archive
 
 	// Add found a transfer that may not have appeared in the previous list.
 	Existing bool `json:"-"`

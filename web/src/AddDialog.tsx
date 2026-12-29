@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, debrids, message, type AddResult, type AppKind, type State } from './api'
 import { count } from './format'
 import { LinkHints, useLinks } from './HostLinks'
+import { linksIn } from './links'
 import { PlanFields, planOf, settingsPlan } from './PlanFields'
 import { Button, Dialog, Field, Icon, IconButton, Note, TextField, useToast } from './ui'
 
@@ -87,8 +88,9 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const sharing = state.debrids.filter((d) => !d.noSharing)
   const [shareOnly, setShare] = useState(!!prefill.share && sharing.length > 0)
   const [password, setPassword] = useState('')
-  const { lines, hints, web } = useLinks(links, provider)
+  const lines = linksIn(links)
   const hasNZB = lines.some((line) => line.kind === 'nzb') || files.some((f) => /\.nzb$/i.test(f.name))
+  const { hints, web, accepted, rejected, checking } = useLinks(lines, hasNZB ? '' : provider)
   const torrentsOnly = !web && !hasNZB
   const share = shareOnly && torrentsOnly
   const services = share ? sharing : state.debrids
@@ -113,8 +115,8 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     setError(undefined)
     setReport(undefined)
     const form = new FormData()
-    form.set('urls', lines.map((l) => l.text).join('\n'))
-    if (web && password) form.set('password', password)
+    form.set('urls', accepted.map((l) => l.text).join('\n'))
+    if (password && accepted.some((line) => line.kind === 'web')) form.set('password', password)
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
     if (canPlan && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
@@ -123,7 +125,9 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     for (const f of files) form.append('torrents', f)
     try {
       const { results } = await api<{ results: AddResult[] }>('POST', '/add', form)
-      if (results.length !== lines.length + files.length) throw new Error('Bilan incomplet. Vérifie les transferts.')
+      if (results.length !== accepted.length + files.length) throw new Error('Bilan incomplet. Vérifie les transferts.')
+      // Restore the original order, including links that stayed in the dialog.
+      for (const [i, error] of rejected) results.splice(i, 0, { status: 'rejected', error })
       const added = results.filter((r) => r.status === 'added').length
       const queued = results.filter((r) => r.status === 'queued').length
       const duplicates = results.filter((r) => r.status === 'duplicate').length
@@ -170,8 +174,8 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
               <textarea id={id} aria-describedby={hint} rows={4} autoFocus spellCheck={false} autoComplete="off" value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=… ou https://…" className="textarea w-full wrap-anywhere" />
             )}
           </Field>
-          <LinkHints hints={hints} />
-          {web && <TextField label="Mot de passe des liens (facultatif)" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
+          {!report && <LinkHints hints={hints} />}
+          {web && <TextField label="Mot de passe des liens (facultatif)" type="password" autoComplete="new-password" value={password} onChange={(e) => { setPassword(e.target.value); setReport(undefined) }} />}
           <div>
             <label className="btn focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
               <Icon icon={FileAddIcon} />
@@ -205,7 +209,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
               {!hasNZB && state.debrids.length > 1 && (
                 <Field label="Débrideur">
                   {(id) => (
-                    <select id={id} value={provider} onChange={(e) => setProvider(e.target.value)} className="select w-full">
+                    <select id={id} value={provider} onChange={(e) => { setProvider(e.target.value); setReport(undefined) }} className="select w-full">
                       <option value="">Le moins chargé</option>
                       {services.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
                     </select>
@@ -228,7 +232,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         {error && <Note tone="bad">{error}</Note>}
         <div className="modal-action">
           <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
-          <Button type="submit" tone="strong" busy={busy} disabled={!share && !destination.value || (!files.length && hints.filter((h) => !h.accepted).length === lines.length)}>
+          <Button type="submit" tone="strong" busy={busy} disabled={!share && !destination.value || checking || (!files.length && !accepted.length)}>
             {busy ? 'Ajout…' : 'Ajouter'}
           </Button>
         </div>

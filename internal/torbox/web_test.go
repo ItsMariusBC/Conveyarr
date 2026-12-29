@@ -41,3 +41,23 @@ func TestWebErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestWebFolderAndLateErrors(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/api/webdl/createwebdownload":
+			fmt.Fprint(w, `{"success":true,"data":[{"webdownload_id":1},{"webdownload_id":2}]}`)
+		case "/v1/api/webdl/mylist":
+			fmt.Fprint(w, `{"success":true,"data":[{"id":1,"download_state":"failed","error":"DOWNLOAD_LIMIT_REACHED"},{"id":2,"download_state":"failed","error":"FILE_NOT_FOUND"},{"id":3,"download_state":"failed","error":"https://host.example/private"}]}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}).(debrid.WebProvider).Web()
+	if _, err := c.Add(t.Context(), debrid.Request{Link: "https://host.example/folder"}); debrid.Code(err) != "folder" {
+		t.Error(err)
+	}
+	items, err := c.List(t.Context(), []string{"1", "2", "3"})
+	if err != nil || items["1"].Failed || !strings.Contains(items["1"].ErrorString, "quota") || !items["2"].Failed || !strings.Contains(items["2"].ErrorString, "introuvable") || !items["3"].Failed || strings.Contains(items["3"].ErrorString, "private") {
+		t.Error(items, err)
+	}
+}
