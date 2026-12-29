@@ -5,6 +5,7 @@ import { StatusBadge } from '../Belt'
 import { bytes, clock, cooldown, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { MagnetLinks } from './MagnetLinks'
 import { Token, Version } from './SettingsAccount'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
@@ -109,6 +110,7 @@ export function SettingsView({ section, state, refreshState, session, version }:
             </Section>
             <Section id="applications" hidden={current?.id !== 'applications'}>
               <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
+              <MagnetLinks />
             </Section>
             <Downloads categories={state?.categories ?? []} settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
             <Seeding unmanaged={unmanaged} settings={data} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
@@ -123,6 +125,7 @@ export function SettingsView({ section, state, refreshState, session, version }:
           <Section id={current.id} busy>
             <span role="status" className="sr-only">Chargement…</span>
             <SectionBones id={current.id} state={state} />
+            {current.id === 'applications' && <MagnetLinks />}
           </Section>
         )}
       </div>
@@ -134,7 +137,7 @@ const amount = <LineBones control="h-10! w-26 sm:w-32" />, toggle = <LineBones c
 const small = <LineBones control="h-5! w-16" />
 
 /** The same groups as the section, before their values. */
-function SectionBones({ id, state }: { id: SectionId; state?: State }) {
+export function SectionBones({ id, state }: { id: SectionId; state?: State }) {
   switch (id) {
     case 'debrideur':
       return (
@@ -196,7 +199,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
 type Use = Provider | 'together'
 const providers = Object.keys(debrids) as Provider[]
 
-function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
+export function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
   const used: Use = settings.together ? 'together' : settings.provider
   // Another choice, until the server uses it.
   const [choice, setChoice] = useState<Use>()
