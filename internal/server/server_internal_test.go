@@ -491,3 +491,21 @@ func TestExistingClientIsRecognized(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveImportApps(t *testing.T) {
+	s := appServer(t)
+	for _, name := range []string{"Lidarr", "Readarr", "Whisparr"} {
+		kind := strings.ToLower(name)
+		app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"appName":%q,"version":"3.0.0"}`, name)
+		}))
+		t.Cleanup(app.Close)
+		data := fmt.Sprintf(`{"kind":%q,"name":%q,"url":%q,"apiKey":"test-key"}`, kind, name, app.URL)
+		resp := httptest.NewRecorder()
+		s.apiSaveArr(resp, httptest.NewRequest("POST", "/", strings.NewReader(data)))
+		inst, ok := s.Engine.Config.Get().InstanceFor(kind)
+		if resp.Code != 200 || !ok || inst.Kind != kind || strings.Contains(resp.Body.String(), "test-key") {
+			t.Errorf("%s: %d %s", name, resp.Code, resp.Body)
+		}
+	}
+}
