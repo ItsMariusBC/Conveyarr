@@ -15,6 +15,7 @@ import { SearchView } from './views/SearchView'
 import { SettingsView } from './views/SettingsView'
 import { SetupView } from './views/SetupView'
 import { SharingView } from './views/SharingView'
+import { StreamsView } from './views/StreamsView'
 import { TransfersView } from './views/TransfersView'
 
 // The charts weigh as much as the rest of the interface.
@@ -222,7 +223,8 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
               <Loading error={error} retry={refresh} />
             </Page>
           )}
-          {tab === 'transferts' && state && <TransfersView state={state} refresh={refresh} onAdd={() => setAdding({})} />}
+          {tab === 'transferts' && state && section === 'streaming' && <StreamsView refresh={refresh} />}
+          {tab === 'transferts' && state && section !== 'streaming' && <TransfersView state={state} refresh={refresh} onAdd={() => setAdding({})} />}
           {tab === 'recherche' && state && <SearchView state={state} refresh={refresh} />}
           {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
           {tab === 'stats' && state && <Suspense><StatsView state={state} section={section} /></Suspense>}

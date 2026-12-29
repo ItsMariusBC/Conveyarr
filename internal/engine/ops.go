@@ -541,7 +541,7 @@ func (e *Engine) arrTick() {
 	e.mu.Lock()
 	for _, it := range e.items {
 		inst, ok := it.importer(set)
-		if !ok || it.Removing != nil {
+		if !ok || it.Removing != nil || it.KeepID != "" {
 			continue
 		}
 		bad := it.Phase == Failed && badRelease(it.ErrorKind) && set.AutoBlocklist && !it.Reported

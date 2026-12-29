@@ -95,7 +95,7 @@ func (e *Engine) queueRemoval(r removal) bool {
 }
 
 func (e *Engine) releaseRemote(it *Item, set Settings) {
-	if e.items[it.Hash] == it && e.queueRemoval(removalFor(it, set)) {
+	if !e.streaming(it.Account, it.RemoteID, it.Hash) && e.items[it.Hash] == it && e.queueRemoval(removalFor(it, set)) {
 		it.RemoteID, it.Owned = "", false
 	}
 }
@@ -109,6 +109,9 @@ func (e *Engine) saveRemovals() bool {
 }
 
 func (e *Engine) needed(r removal) bool {
+	if e.streaming(r.Account, r.ID, r.Hash) {
+		return true
+	}
 	for _, it := range e.items {
 		if it.RemoteID == r.ID && it.Account == r.Account || it.Hash == r.Hash && !it.Imported && !(it.Phase == Done && r.Plan.ends()) {
 			return true

@@ -92,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	s.releases = map[string]cachedRelease{}
 	s.accounts = map[string]*accountCheck{}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stream/", s.Engine.ServeStream)
 	s.qbitRoutes(mux)
 	mux.HandleFunc("GET /api", s.sab)
 	mux.HandleFunc("POST /api", s.sab)

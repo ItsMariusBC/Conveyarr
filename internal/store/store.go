@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	bStreams = []byte("streams")
 	bItems   = []byte("items")
 	bFiles   = []byte("torrents")
 	bMeta    = []byte("meta")
@@ -33,7 +34,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bItems, bFiles, bMeta, bHistory, bStats, bLogs} {
+		for _, b := range [][]byte{bStreams, bItems, bFiles, bMeta, bHistory, bStats, bLogs} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}

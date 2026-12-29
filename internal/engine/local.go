@@ -133,7 +133,7 @@ func (e *Engine) localTick() {
 	var finished *Item
 	if !e.publishing {
 		for _, it := range e.items {
-			if it.Phase != Local || !it.canStart() || slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
+			if it.StreamID != "" || it.Phase != Local || !it.canStart() || slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip && !f.Done }) {
 				continue
 			}
 			if finished == nil || byPriority(it, finished) < 0 {
@@ -210,7 +210,7 @@ func (e *Engine) nextFiles(slots int, pending int64) []ref {
 	}
 	var items []*Item
 	for _, it := range e.items {
-		if (it.Phase == Remote || it.Phase == Local) && it.canStart() {
+		if it.StreamID == "" && (it.Phase == Remote || it.Phase == Local) && it.canStart() {
 			items = append(items, it)
 		}
 	}
@@ -522,6 +522,10 @@ func (e *Engine) finalize(it *Item) {
 		return
 	}
 	err := e.publish(it)
+	if e.items[it.Hash] != it || it.Removing != nil {
+		e.mu.Unlock()
+		return
+	}
 	it.busy = false
 	if err != nil {
 		if cleanErr := e.cleanStage(it); cleanErr != nil {
@@ -544,7 +548,11 @@ func (e *Engine) finalize(it *Item) {
 	}
 	e.countFinished(it)
 	total, _ := it.size()
-	slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
+	if it.StreamID != "" {
+		slog.Info("streaming prêt", "nom", it.Name)
+	} else {
+		slog.Info("téléchargement terminé", "nom", it.Name, "dossier", filepath.Join(it.SavePath, it.Folder), "vitesse moyenne", rate(total, it.DoneAt.Sub(it.LocalStartAt)))
+	}
 	e.tellStep(AlertFinished, it)
 	kick(e.kickArr)
 	e.mu.Unlock()
@@ -599,6 +607,9 @@ func (e *Engine) publish(it *Item) error {
 		return err
 	}
 
+	if it.StreamID != "" {
+		return e.publishStream(it, tmp, filepath.Join(base, name))
+	}
 	var copies []*File
 	for _, f := range it.Files {
 		if f.Skip {

@@ -1,6 +1,7 @@
 import { Cancel01Icon, FileAddIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import { api, debrids, message, type AddResult, type AppKind, type State } from './api'
+import { canStream, Playback } from './Playback'
 import { count } from './format'
 import { LinkHints, useLinks } from './HostLinks'
 import { linksIn } from './links'
@@ -41,6 +42,7 @@ interface Destination {
   category: string
   name: string
   id?: string
+  streaming?: boolean
   kind?: AppKind
 }
 
@@ -62,8 +64,15 @@ export function useDestination(state: State, kind?: AppKind) {
   const options = destinations(state, kind)
   const [choice, setChoice] = useState(() => defaultChoice(options))
   const matches = (d: Destination) => d.category === choice.category && d.id === choice.id
-  const reset = (next?: AppKind) => setChoice(defaultChoice(destinations(state, next)))
-  return { options, value: options.find(matches), onChange: setChoice, reset }
+  const [override, setStreaming] = useState<boolean>()
+  const onChange = (next: Destination) => {
+    setChoice(next)
+    setStreaming(undefined)
+  }
+  const reset = (next?: AppKind) => onChange(defaultChoice(destinations(state, next)))
+  const value = options.find(matches)
+  const streaming = canStream(value?.kind) ? override ?? !!value?.streaming : undefined
+  return { options, value, onChange, reset, streaming, setStreaming }
 }
 
 export function CategorySelect({ options, value, onChange, id }: { options: Destination[]; value?: Destination; onChange: (v: Destination) => void; id?: string }) {
@@ -93,6 +102,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const { hints, web, accepted, rejected, checking } = useLinks(lines, hasNZB ? '' : provider)
   const torrentsOnly = !web && !hasNZB
   const share = shareOnly && torrentsOnly
+  const streaming = !share && torrentsOnly ? destination.streaming : undefined
   const services = share ? sharing : state.debrids
   const canPlan = torrentsOnly && services.length > 0 && !services.some((d) => d.noSharing && (!provider || d.id === provider))
   const [choose, setChoose] = useState(false)
@@ -119,6 +129,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     if (password && accepted.some((line) => line.kind === 'web')) form.set('password', password)
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
+    if (streaming !== undefined) form.set('streaming', String(streaming))
     if (canPlan && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
     if (!hasNZB && provider) form.set('provider', provider)
     if (choose && !share && !web) form.set('choose', '1')
@@ -197,6 +208,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
             )}
           </div>
           {!share && <Field label="Envoyer vers">{(id) => <CategorySelect id={id} {...destination} />}</Field>}
+          {streaming !== undefined && <Playback streaming={streaming} onChange={destination.setStreaming} />}
           {(!web || !hasNZB && services.length > 1) && <details open={prefill.share} className="rounded-field border border-base-300">
             <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
             <div className="space-y-4 px-4 pt-1 pb-4">

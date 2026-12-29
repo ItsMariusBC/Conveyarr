@@ -37,6 +37,9 @@ type Engine struct {
 	ctx  context.Context
 	wg   sync.WaitGroup
 
+	streams      map[string]*stream
+	streamSecret string
+
 	mu         sync.Mutex
 	boxes      []*seedbox // the accounts in use, the main one first
 	items      map[string]*Item
@@ -97,6 +100,9 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 		Config: cfg, services: services, Aria: aria, db: db, root: root,
 		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, arrDown: map[string]time.Time{},
 		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickLocal: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
+	}
+	if err := e.openStreams(); err != nil {
+		return nil, err
 	}
 	if err := e.openAccounts(); err != nil {
 		return nil, err
@@ -280,6 +286,7 @@ func (e *Engine) Start(ctx context.Context) {
 		})
 	}
 	loop(time.Second, e.kickLocal, func() {
+		e.publishStreams()
 		if !e.Aria.Ready() {
 			return
 		}
@@ -292,6 +299,7 @@ func (e *Engine) Start(ctx context.Context) {
 	loop(3*time.Second, e.kickSubmit, e.submitTick)
 	loop(2*time.Second, e.kickRemote, e.pollAccounts)
 	loop(15*time.Second, e.kickArr, e.arrTick)
+	loop(5*time.Second, nil, e.finishKeeps)
 	e.resumeReplacements()
 }
 
@@ -365,6 +373,7 @@ func (e *Engine) resolveHash(hash string) string {
 type AddRequest struct {
 	Link        string
 	Password    string
+	Streaming   *bool  // nil follows the application
 	NZB         string // original filename when File is an NZB
 	SeedMinutes int
 	Magnet      string
@@ -492,6 +501,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 		Link: r.Link, Password: r.Password, Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose,
+	}
+	if err := it.setStreaming(e.Config.Get(), r.Streaming); err != nil {
+		e.mu.Unlock()
+		return "", err
 	}
 	if err := e.register(it, r.File); err != nil {
 		e.mu.Unlock()
@@ -1236,6 +1249,7 @@ func (e *Engine) remoteTick(b *seedbox) {
 	e.fetchNew(b)
 	e.runRemovals(b)
 	if b.source == "" {
+		e.checkStreams(b)
 		e.makeRoom(b)
 		e.watch(b)
 	}
