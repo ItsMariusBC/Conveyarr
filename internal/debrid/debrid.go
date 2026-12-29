@@ -45,7 +45,7 @@ type Client interface {
 
 	// Torrents returns every torrent of the account. Its files may be missing.
 	Torrents(ctx context.Context) ([]Torrent, error)
-	// Actions lists what the service offers among the methods below.
+	// Actions lists the controls available for this service.
 	Actions() []string
 	// Do runs Reannounce, Resume, Start or Stop.
 	Do(ctx context.Context, id, action string) error
@@ -74,6 +74,7 @@ const (
 	ActionEdit   = "edit"
 	ActionChoose = "choose"
 	ActionExport = "export"
+	ActionShare  = "share" // can seed after completion
 )
 
 // ErrUnsupported is the answer to an action that is not in Actions.
@@ -326,6 +327,8 @@ type Torrent struct {
 	UpSpeed int64   `json:"uploadSpeed"`
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
+
+	Reselected bool `json:"-"` // already retried after an archive
 
 	// Add found a transfer that may not have appeared in the previous list.
 	Existing bool `json:"-"`

@@ -39,6 +39,9 @@ func (c *routeClient) Add(_ context.Context, r debrid.Request) (debrid.Torrent, 
 	}
 	return c.result, nil
 }
+func (c *routeClient) Choose(context.Context, string, []string) error {
+	return &debrid.Error{Code: "infringingFile"}
+}
 func (c *routeClient) List(_ context.Context, ids []string) (map[string]debrid.Torrent, error) {
 	return map[string]debrid.Torrent{ids[0]: c.result}, nil
 }
@@ -200,9 +203,61 @@ func TestRoutingFailedOnAdd(t *testing.T) {
 	}
 }
 
+func TestRoutingRemoteRejection(t *testing.T) {
+	for _, step := range []string{"status", "link", "selection"} {
+		t.Run(step, func(t *testing.T) {
+			e, clients := routingEngine(t, "a", "b", "c")
+			hash, err := e.Add(AddRequest{Magnet: seedMagnet("f")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := e.item(hash)
+			for i, c := range clients {
+				if len(c.adds) != 1 || it.RemoteID != c.id || it.Phase != Remote || len(e.kickArr) != 0 {
+					t.Fatalf("before %s: %v on %s, %d notifications", c.id, it.Phase, it.RemoteID, len(e.kickArr))
+				}
+				e.mu.Lock()
+				switch step {
+				case "status":
+					e.applyTorrent(it, debrid.Torrent{ID: c.id, Failed: true, ErrorString: "refus"}, e.Config.Get())
+				case "link":
+					e.linkFailed(e.boxes[i], it, &File{}, &debrid.Error{Code: "infringingFile"})
+				case "selection":
+					err = e.selectRemote(c, it, c.result, func(*Item, string) bool { return false })
+				}
+				e.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.submitTick()
+			}
+			if it.Phase != Failed || it.ErrorKind != FailRejected || len(e.kickArr) != 1 {
+				t.Fatal("last refusal", it.Phase, it.ErrorKind, len(e.kickArr))
+			}
+		})
+	}
+}
+
+func TestRoutingPrivateAtSelection(t *testing.T) {
+	e, c := routingEngine(t, "a", "b")
+	h, err := e.Add(AddRequest{Magnet: seedMagnet("f")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.item(h)
+	e.mu.Lock()
+	err = e.selectRemote(c[0], it, debrid.Torrent{ID: "a", Private: true}, func(*Item, string) bool { return false })
+	e.mu.Unlock()
+	e.submitTick()
+	if err != nil || !it.Private || it.ErrorKind != FailRejected || len(c[1].adds) != 0 {
+		t.Fatal("did not respect private flag at selection", it.Private, it.ErrorKind, err)
+	}
+}
+
 func TestRoutingSharingPlan(t *testing.T) {
 	e, c := routingEngine(t, "a", "b")
-	c[0].actions = []string{debrid.Stop}
+	c[0].actions = []string{debrid.ActionShare}
+	c[1].actions = []string{debrid.Stop}
 	h, err := e.Add(AddRequest{Magnet: seedMagnet("f"), Plan: Plan{Mode: PlanRatio, Ratio: 2}})
 	if err != nil {
 		t.Fatal(err)

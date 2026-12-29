@@ -138,7 +138,7 @@ func TestAllDebridFailure(t *testing.T) {
 	r.seed("FAILED.mkv", 1000)
 	hash := r.add("FAILED.mkv")
 	r.until("permanent failure", 15*time.Second, r.phase(hash, engine.Failed))
-	if v, _ := r.eng.Item(hash); v.ErrorKind != engine.FailSubmission || !strings.Contains(v.Error, "AllDebrid") {
+	if v, _ := r.eng.Item(hash); v.ErrorKind != engine.FailRejected || !strings.Contains(v.Error, "AllDebrid") {
 		t.Error(v)
 	}
 }

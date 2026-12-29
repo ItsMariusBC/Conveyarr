@@ -63,17 +63,18 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox' | 'premiumize' | 'alldebrid'
+export type Provider = 'debridlink' | 'torbox' | 'alldebrid' | 'realdebrid' | 'premiumize'
 
 export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
   alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
+  realdebrid: { name: 'Real-Debrid', site: 'real-debrid.com', keys: 'https://real-debrid.com/apitoken', noZip: true },
   premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 
-/** « Debrid-Link et TorBox » */
-export const names = (ids: Provider[]) => new Intl.ListFormat('fr').format(ids.map((id) => debrids[id].name))
+const list = new Intl.ListFormat('fr-FR')
+export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
@@ -157,7 +158,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export' | 'share'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -377,6 +378,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (path === '/seedbox/cleanup') return typeof data.id === 'string' && Array.isArray(data.rows) && data.rows.every((r) => typeof r?.eligible === 'boolean' && typeof r.name === 'string' && typeof r.reason === 'string' && String(r.provider) in debrids)
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent
+  if (path === '/speedtest') return !!data.tests && typeof data.tests === 'object'
   if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.allowExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
   if (path.startsWith('/alerts/preview?')) return typeof data.title === 'string' && Array.isArray(data.names) && Array.isArray(data.details)
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'

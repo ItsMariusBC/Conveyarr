@@ -55,13 +55,24 @@ func (it *Item) accepts(b *seedbox) bool {
 		!slices.Contains(it.Tried, b.dl.ID())
 }
 
+// A service at its quota can still take the transfer once the quota expires.
+func (e *Engine) hasTarget(it *Item, except *seedbox) bool {
+	return slices.ContainsFunc(e.choose(it, e.Config.Get(), nil), func(b *seedbox) bool { return b != except }) ||
+		!e.nextFree(it, except).Until.IsZero()
+}
+
+func (e *Engine) remoteRejected(it *Item, msg string) {
+	if !e.tryAnother(it, msg) {
+		it.setFailed(FailRejected, msg)
+		kick(e.kickArr)
+	}
+}
+
 // tryAnother is called before recording a failure. The caller saves the new
 // state under the same lock, so the next attempt also survives a restart.
 func (e *Engine) tryAnother(it *Item, reason string) bool {
 	current := e.seedbox(it.Account)
-	if current == nil || it.FromAccount || it.Private || it.Want != "" || !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
-		return b != current && it.accepts(b)
-	}) {
+	if current == nil || it.FromAccount || it.Private || it.Want != "" || !e.hasTarget(it, current) {
 		return false
 	}
 	it.Tried = append(it.Tried, current.dl.ID())
@@ -86,9 +97,7 @@ func (e *Engine) SendTo(hash, provider string, confirmed bool) error {
 	if it.Phase == Done || it.Removing != nil || it.busy || e.deleting[it.Hash] {
 		return errors.New("ce transfert ne peut pas changer de débrideur pour l’instant")
 	}
-	if len(e.boxes) < 2 || !slices.ContainsFunc(e.boxes, func(b *seedbox) bool {
-		return b.dl.ID() == provider && b.account != it.Account && (!it.Plan.needsSharing() || b.canShare())
-	}) {
+	if len(e.boxes) < 2 || provider == "" || !e.hasTarget(&Item{Want: provider, Plan: it.Plan}, e.seedbox(it.Account)) {
 		return errors.New("choisis un autre débrideur en cours d’utilisation")
 	}
 	if it.Private && !confirmed {

@@ -38,8 +38,7 @@ type seedbox struct {
 	polling  bool
 }
 
-// A service without seedbox controls cannot follow a sharing plan.
-func (b *seedbox) canShare() bool { return len(b.dl.Actions()) > 0 }
+func (b *seedbox) canShare() bool { return slices.Contains(b.dl.Actions(), debrid.ActionShare) }
 
 func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 
@@ -241,7 +240,7 @@ func (it *Item) resetAccount() {
 		it.Phase = Pending
 	}
 	it.busy, it.Cached, it.maint = false, false, false
-	it.Waiting, it.nextTry = false, time.Time{}
+	it.Waiting, it.Reselected, it.nextTry = false, false, time.Time{}
 	it.RemotePercent, it.remoteSpeed, it.peers, it.remoteStatus = 0, 0, 0, 0
 	it.Idle, it.observedAt = 0, time.Time{}
 	it.RemoteDoneAt, it.advancedAt, it.noURLSince = time.Time{}, time.Time{}, time.Time{}

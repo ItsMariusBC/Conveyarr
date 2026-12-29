@@ -126,6 +126,9 @@ func TestPremiumizeFailedTransfer(t *testing.T) {
 	r.seed("FAILED.mkv", 1200)
 	hash := r.add("FAILED.mkv")
 	r.until("failure reported by the service", 5*time.Second, r.phase(hash, engine.Failed))
+	if v, _ := r.eng.Item(hash); v.ErrorKind != engine.FailRejected {
+		t.Error(v)
+	}
 }
 
 func TestPremiumizePrivateSharing(t *testing.T) {
