@@ -44,7 +44,7 @@ Lidarr (musique), Readarr (livres) et Whisparr se branchent de la même façon.
 - 🛟 **Reprend après une coupure** là où il en était, même après un redémarrage.
 
 > [!NOTE]
-> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.1. Ils ont été testés avec de faux services, pas encore avec de vrais comptes. Le montage pour Plex n'a pas encore été essayé avec un vrai Plex. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
+> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.0.1. Ils ont été essayés avec de vrais Radarr, Sonarr, Jellyfin et Plex, mais de faux débrideurs, pas encore avec de vrais comptes. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
 
 ## 📸 En images
 
@@ -145,3 +145,7 @@ Oui, derrière un proxy en HTTPS. Le [guide](docs/guide.md#bon-à-savoir) expliq
 - 📟 [Tableau de bord](docs/api.md) : afficher Conveyarr dans Homepage
 - 🛠️ [Développer Conveyarr](docs/developper.md) : essayer sans Docker, lancer les tests, publier une version
 - 🐛 [Signaler un problème](https://github.com/ItsMariusBC/Conveyarr/issues)
+
+## 📄 Licence
+
+Conveyarr est distribué sous [licence MIT](LICENSE).

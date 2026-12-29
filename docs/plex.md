@@ -3,8 +3,8 @@
 Plex suit les liens symboliques que Radarr et Sonarr importent dans ta
 médiathèque. Leur cible est une vidéo sur le montage WebDAV de Conveyarr.
 Seul rclone monte ce dossier. Conveyarr ne lance rien et garde ses droits
-habituels. rclone lit bien les vidéos, mais le montage et Plex n’ont pas encore
-été essayés en vrai.
+habituels. La lecture a été essayée avec un vrai Plex et un vrai rclone, mais pas
+encore le partage du montage entre conteneurs décrit plus bas.
 
 **Si le montage disparaît, Radarr ou Sonarr peut croire les vidéos supprimées
 et les télécharger à nouveau.** Arrête Radarr, Sonarr et Plex avant toute
@@ -37,7 +37,7 @@ lancer le projet. Le conteneur rclone propage le montage à l’hôte avec
 
 ## Créer le projet
 
-Il faut Conveyarr 1.1 ou plus récent. Pour une nouvelle installation, enregistre
+Il faut Conveyarr 1.0.1 ou plus récent. Pour une nouvelle installation, enregistre
 ce fichier sous `compose.yaml`. Si tu as déjà un fichier Compose, garde-le.
 Ajoutes-y le service `rclone`, les volumes `/mnt` et les `depends_on`, puis
 retire `restart` : il relancerait les applications sans attendre le montage.
