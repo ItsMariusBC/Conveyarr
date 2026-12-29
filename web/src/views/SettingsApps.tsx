@@ -5,6 +5,7 @@ import { applications } from '../applications'
 import { StatusBadge, type Status } from '../Belt'
 import { KeyField } from '../KeyField'
 import { Bone, Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
+import { SearchWarning, type Redownload } from './AppActions'
 import { Group, TextSetting } from './SettingsParts'
 
 function checkAddress(address: string) {
@@ -124,7 +125,7 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
   onRemove: () => void
   onConnected: () => Promise<void>
 }) {
-  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; configured?: boolean; error?: string }>(`/arrs/${app.id}/status`)
+  const { data: status, error: statusError, refresh } = useApi<{ version?: string; connected?: boolean; configured?: boolean; redownload?: Redownload; redownloadError?: string; error?: string }>(`/arrs/${app.id}/status`)
   const connected = status?.connected && !pending
   const problem = statusError ?? (status?.error && message(status.error))
   const [busy, setBusy] = useState(false)
@@ -179,6 +180,8 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
         </div>
       </div>
       {error && <Note tone="bad">{error}</Note>}
+      {status?.redownload && <SearchWarning app={app} config={status.redownload} refresh={refresh} />}
+      {status?.redownloadError && <Note tone="bad">{message(status.redownloadError)}</Note>}
       {result?.warning && <Note>{result.warning}</Note>}
       {result?.folderError && <Note>Impossible de vérifier le dossier. {result.folderError}</Note>}
       {result?.sharedFolder === true && <Note tone="good">{app.name} voit le fichier de test dans {result.folder}. Les droits de déplacement restent à vérifier.</Note>}

@@ -56,7 +56,7 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
     setError(undefined)
   }
 
-  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
+  const amount = (k: 'maxConcurrent' | 'connections' | 'minSplitMB' | 'stallMinutes' | 'blockedMinutes' | 'seedHours' | 'seedPrivateHours' | 'seedRatio' | 'limitKB', label: string, max: number | undefined, { unit, hint, min = 0, scale = 1, decimals = 0 }: { unit?: string; hint?: string; min?: number; scale?: number; decimals?: number } = {}) => (
     <Setting label={label} hint={hint}>
       {(id, hintId) => (
         <div className="input w-26 sm:w-32">
@@ -98,6 +98,7 @@ export function Downloads(props: Props) {
         {toggle('cachedOnly', 'N’accepter que les torrents déjà en cache', 'Les autres sont refusés dès l’ajout, sans mise en liste noire.')}
         {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${names(inUse(props.settings))}. 0 pour ne jamais abandonner.` })}
         {toggle('autoBlocklist', 'Signaler les échecs à l’application', 'L’application peut mettre le torrent en liste noire et relancer une recherche.')}
+        {amount('blockedMinutes', 'Refuser un import bloqué après', 10080, { unit: 'min', hint: 'Supprime les fichiers et relance la recherche dans Radarr ou Sonarr. 0 pour ne jamais refuser automatiquement.' })}
       </Group>
       <Group title="Fichiers">
         {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}

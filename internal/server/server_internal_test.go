@@ -73,8 +73,8 @@ func TestTuningUnavailable(t *testing.T) {
 	}
 	s := &Server{Engine: &engine.Engine{Config: cfg, Aria: aria2.Remote(t.Context(), rpc.URL, "", dir)}}
 	res := httptest.NewRecorder()
-	s.apiSaveSettings(res, httptest.NewRequest("PUT", "/api/settings", strings.NewReader(`{"limitKB":42}`)))
-	if res.Code != 200 || !strings.Contains(res.Body.String(), `"applied":false`) || cfg.Get().LimitKB != 42 {
+	s.apiSaveSettings(res, httptest.NewRequest("PUT", "/api/settings", strings.NewReader(`{"limitKB":42,"blockedMinutes":30}`)))
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"applied":false`) || cfg.Get().LimitKB != 42 || cfg.Get().BlockedMinutes != 30 {
 		t.Fatalf("tuning: %d %s", res.Code, res.Body)
 	}
 	s.retryTuning(t.Context())
@@ -243,6 +243,8 @@ func TestApplicationSettings(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /radarr/api/v3/system/status":
 			fmt.Fprint(w, `{"appName":"Radarr","version":"7.1"}`)
+		case "GET /radarr/api/v3/config/downloadclient":
+			fmt.Fprint(w, `{"id":1,"autoRedownloadFailed":true,"autoRedownloadFailedFromInteractiveSearch":false,"extra":"secret"}`)
 		case "GET /radarr/api/v3/downloadclient":
 			if client == nil {
 				fmt.Fprint(w, "[]")
@@ -310,7 +312,7 @@ func TestApplicationSettings(t *testing.T) {
 	status := func(connected bool) {
 		t.Helper()
 		got := call(s.apiArrStatus, id, "", 200)
-		if !strings.Contains(got, fmt.Sprintf(`"connected":%v`, connected)) || !strings.Contains(got, `"configured":true`) {
+		if !strings.Contains(got, fmt.Sprintf(`"connected":%v`, connected)) || !strings.Contains(got, `"configured":true`) || !strings.Contains(got, `"autoRedownloadFailedFromInteractiveSearch":false`) || strings.Contains(got, "secret") {
 			t.Errorf("status: %s", got)
 		}
 	}
