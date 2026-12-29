@@ -15,6 +15,7 @@ import { Files, General } from './TransferDetails'
 import { columns, TransferCards, type Row } from './TransferTable'
 
 function importer(t: Transfer, apps: AppRef[]) {
+  if (t.source === 'web') return
   return apps.find((a) => a.id === t.appId) ?? apps.find((a) => t.category && a.category === t.category)
 }
 

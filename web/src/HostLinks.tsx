@@ -1,0 +1,37 @@
+import { useEffect, useState } from 'react'
+import { api, names } from './api'
+import { linksIn, matchHosts, type Hosts } from './links'
+import { Bone, cx } from './ui'
+
+export function useLinks(text: string, provider: string) {
+  const lines = linksIn(text)
+  const web = lines.some((line) => line.kind === 'web')
+  const [hosts, setHosts] = useState<Hosts>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (web && !hosts) api<Hosts>('GET', '/hosts').then(setHosts).catch(() => setFailed(true))
+  }, [web, hosts])
+  const hints = lines.flatMap(({ kind, domain }, i) => {
+    const number = i + 1
+    if (kind === 'invalid') return [{ number, accepted: false, text: 'Lien invalide.' }]
+    if (!domain) return []
+    if (!hosts) return [{ number, accepted: false, text: failed ? 'Liste des hébergeurs indisponible.' : '' }]
+    const { providers, reason } = matchHosts(hosts, domain, provider)
+    return [{ number, accepted: !!providers.length, text: [names(providers), reason].filter(Boolean).join(' · ') }]
+  })
+  return { lines, hints, web }
+}
+
+export function LinkHints({ hints }: Pick<ReturnType<typeof useLinks>, 'hints'>) {
+  if (!hints.length) return null
+  return (
+    <ul role="status" className="grid max-h-40 auto-rows-fr gap-1 overflow-y-auto text-sm">
+      {hints.map(({ number, accepted, text }) => (
+        <li key={number} className="flex items-center gap-3">
+          <span className="shrink-0 text-muted tabular-nums">Lien {number}</span>
+          {text ? <span className={cx(!accepted && 'text-error')}>{text}</span> : <Bone className="w-28" />}
+        </li>
+      ))}
+    </ul>
+  )
+}

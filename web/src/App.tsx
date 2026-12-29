@@ -139,7 +139,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     const onPaste = (e: ClipboardEvent) => {
       if (adding || (e.target instanceof HTMLElement && e.target.closest('input, textarea, dialog'))) return
       const text = e.clipboardData?.getData('text') ?? ''
-      if (/^\s*magnet:/i.test(text)) setAdding({ links: text.trim() })
+      if (/^\s*(magnet:|https?:\/\/)/im.test(text)) setAdding({ links: text.trim() })
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
