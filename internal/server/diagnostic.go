@@ -76,6 +76,9 @@ func (s *Server) diagnostic(ctx context.Context, now time.Time) string {
 	line("Refus d’un import bloqué (minutes, 0 jamais)", set.BlockedMinutes)
 	line("Extraits ignorés", set.SkipSamples)
 	line("Extensions exclues", len(set.IgnoreExt))
+	line("Extensions permises (0 toutes)", len(set.AllowExt))
+	line("Taille minimale d’une vidéo (Mo, 0 sans)", set.MinVideoMB)
+	line("Récupération des ajouts faits sur le débrideur", !set.FetchSince.IsZero())
 	line("Retrait du débrideur", set.RemoveRemote)
 	line("Partage (heures)", set.SeedHours)
 	line("Partage des trackers privés (heures)", set.SeedPrivateHours)
@@ -203,13 +206,14 @@ var (
 	plainWord = regexp.MustCompile(`^[(«]*((\p{L}{1,20}['’-])*(\p{L}{1,20}|aria2)|aria2\.conf|\.torrent|\d{1,4}|[:;,.!?»–-])?[:;,.!?)»]*$`)
 
 	plainDetails = map[string]*regexp.Regexp{
-		"nombre":            regexp.MustCompile(`^\d{1,6}$`),
-		"essai":             regexp.MustCompile(`^\d{1,6}$`),
-		"en cache":          regexp.MustCompile(`^(true|false)$`),
-		"nouvel essai dans": regexp.MustCompile(`^(\d+h)?(\d+m)?\d+s$`),
-		"vitesse moyenne":   regexp.MustCompile(`^\d+\.\d Mo/s$`),
-		"version":           plainVersion,
-		"sujet":             regexp.MustCompile(`^(` + strings.Join(engine.AlertKinds(), "|") + `)$`),
+		"nombre":             regexp.MustCompile(`^\d{1,6}$`),
+		"retraits confirmés": regexp.MustCompile(`^\d{1,6}$`),
+		"essai":              regexp.MustCompile(`^\d{1,6}$`),
+		"en cache":           regexp.MustCompile(`^(true|false)$`),
+		"nouvel essai dans":  regexp.MustCompile(`^(\d+h)?(\d+m)?\d+s$`),
+		"vitesse moyenne":    regexp.MustCompile(`^\d+\.\d Mo/s$`),
+		"version":            plainVersion,
+		"sujet":              regexp.MustCompile(`^(` + strings.Join(engine.AlertKinds(), "|") + `)$`),
 	}
 
 	// plainReason finds the known parts of an error, whose rest may hold an
@@ -224,7 +228,7 @@ var (
 			"clé API refusée", "redirige vers une autre page", "aucune API", "la réponse n'est pas celle d'une API",
 			"aucune progression", "a disparu de", "ne fournit pas de lien", "ne fournit aucun fichier", "aucune vidéo", "excluent tous les fichiers",
 			"alreadyAdded", "n’a pas confirmé", "ne trouve aucun fichier à importer", "impossible d’associer", "impossible de retrouver", "active la recherche automatique",
-			"fichiers absents", "fichier existant conservé", "dossier remplacé", "source modifiée",
+			"fichiers absents", "plus disponible sur le compte", "fichier existant conservé", "dossier remplacé", "source modifiée",
 		})))
 	// serviceCode is the end of an error of a service whose code has no French
 	// explanation.
@@ -300,6 +304,10 @@ func (m mask) detail(key, value string) string {
 	case "app":
 		if label := m.apps[value]; label != "" {
 			return label
+		}
+	case "service":
+		if slices.Contains(m.services, value) {
+			return value
 		}
 	default:
 		if plain := plainDetails[key]; plain != nil && plain.MatchString(value) {
