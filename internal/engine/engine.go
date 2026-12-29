@@ -194,6 +194,7 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 			return nil, err
 		}
 	}
+	e.restoreHashes()
 	for _, name := range cats {
 		e.categories[name] = e.freeCategoryDir(name)
 	}
@@ -756,6 +757,10 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		it.confirming = nil
 		e.applyTorrent(it, t, set)
 		it.confirming = nil // /add can return preliminary metadata
+		if it.Phase == Pending { // Keep the removal queued by tryAnother.
+			e.save(it)
+			return false, nil
+		}
 		it.Cached = it.Phase == Local
 		slog.Info("ajouté sur "+dl.Name(), "nom", it.Name, "en cache", it.Cached)
 		if it.Resubmits == 0 {
@@ -870,6 +875,13 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	it.RemoteID = t.ID
 	it.Private = it.Private || t.Private
+	if t.Failed && t.ErrorString != "" {
+		msg := e.service(it) + " : " + t.ErrorString
+		if !e.tryAnother(it, msg) {
+			it.setFailed(FailSubmission, msg)
+		}
+		return
+	}
 	switch {
 	case t.ErrorString != "":
 		it.notice = e.service(it) + " : " + t.ErrorString
@@ -921,19 +933,8 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			it.replan(fs, set)
 		}
 		if !it.Incomplete && !it.Choosing && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
-			var excluded []string
-			video := false
-			for _, f := range it.Files {
-				ext := strings.ToLower(filepath.Ext(f.Path))
-				video = video || videoExt[ext]
-				if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
-					excluded = append(excluded, ext)
-				}
-			}
-			if list := strings.Join(excluded, ", "); video {
-				it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent ("+list+"). Corrige les extensions, puis réessaie.")
-			} else {
-				it.setFailed(FailNoFiles, "Ce torrent ne contient aucune vidéo, seulement des fichiers exclus ("+list+").")
+			it.excluded(set)
+			if it.ErrorKind == FailNoFiles {
 				kick(e.kickArr)
 			}
 			return
@@ -957,7 +958,7 @@ func (it *Item) replan(fs []debrid.File, set Settings) {
 	for _, f := range it.Files {
 		old[f.Path] = f
 	}
-	it.Files = planFiles(fs, set.IgnoreExt, set.SkipSamples)
+	it.Files = planFiles(fs, set.ignoredExtensions(it.Category), set.SkipSamples)
 	if it.Wanted != nil {
 		for _, f := range it.Files {
 			f.Skip = !slices.Contains(it.Wanted, f.Path)

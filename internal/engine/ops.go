@@ -471,7 +471,7 @@ func (e *Engine) Status() Status {
 	defer e.mu.Unlock()
 	s := Status{Debrids: []DebridStatus{}, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
 	for _, b := range e.boxes {
-		s.Debrids = append(s.Debrids, DebridStatus{ID: b.dl.ID(), Error: b.err, Full: b.full()})
+		s.Debrids = append(s.Debrids, DebridStatus{ID: b.dl.ID(), Error: b.err, Full: b.full(), NoSharing: !b.canShare()})
 	}
 	return s
 }

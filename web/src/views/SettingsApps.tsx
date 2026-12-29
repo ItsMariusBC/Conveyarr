@@ -1,16 +1,11 @@
-import { Delete02Icon, Film01Icon, PencilEdit02Icon, PlusSignIcon, Search01Icon, Tv01Icon } from '@hugeicons/core-free-icons'
+import { Delete02Icon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import { api, debrids, inUse, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
+import { applications } from '../applications'
 import { StatusBadge, type Status } from '../Belt'
 import { KeyField } from '../KeyField'
 import { Bone, Button, Dialog, Field, Icon, IconButton, Note, TextField, useToast } from '../ui'
 import { Group, TextSetting } from './SettingsParts'
-
-const kinds: Record<AppKind, { name: string; port: number; icon: typeof Film01Icon }> = {
-  radarr: { name: 'Radarr', port: 7878, icon: Film01Icon },
-  sonarr: { name: 'Sonarr', port: 8989, icon: Tv01Icon },
-  prowlarr: { name: 'Prowlarr', port: 9696, icon: Search01Icon },
-}
 
 function checkAddress(address: string) {
   if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
@@ -61,15 +56,7 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
         {settings.arrs.map((a) => (
           <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
         ))}
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="mr-auto text-sm text-muted @max-xl:w-full">{settings.arrs.length ? 'Ajouter une application' : 'Commence par ajouter Radarr ou Sonarr.'}</p>
-          {(Object.keys(kinds) as AppKind[]).map((k) => (
-            <Button key={k} aria-label={`Ajouter ${kinds[k].name}`} onClick={() => setEditing({ kind: k })} className="px-3 md:btn-sm">
-              <Icon icon={PlusSignIcon} size={16} />
-              {kinds[k].name}
-            </Button>
-          ))}
-        </div>
+        <AppChoices onChoose={(kind) => setEditing({ kind })} />
       </Group>
       <SearchOnly apps={settings.arrs} />
       <Group title="Adresse de Conveyarr">
@@ -89,8 +76,24 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
 }
 
 export const SearchOnly = ({ apps }: { apps: { kind: AppKind }[] }) => apps.some((a) => a.kind === 'prowlarr') && (
-  <p className="-mt-3 text-sm text-pretty text-muted">Prowlarr sert à la recherche : ses envois directs ne sont pas importés par Radarr ou Sonarr.</p>
+  <p className="-mt-3 text-sm text-pretty text-muted">Prowlarr sert à la recherche. Les autres applications n’importent pas les torrents qu’il envoie directement.</p>
 )
+
+export function AppChoices({ onChoose }: { onChoose?: (kind: AppKind) => void }) {
+  return (
+    <div>
+      <p className="mb-2 text-sm font-medium">Ajouter une application</p>
+      <div className="grid grid-cols-2 gap-2 @sm:grid-cols-3 @2xl:grid-cols-6">
+        {(Object.keys(applications) as AppKind[]).map((kind) => onChoose ? (
+          <Button key={kind} aria-label={`Ajouter ${applications[kind].name}`} onClick={() => onChoose(kind)} className="px-2 md:btn-sm">
+            <Icon icon={applications[kind].icon} size={16} />
+            {applications[kind].name}
+          </Button>
+        ) : <Bone key={kind} className="h-10! rounded-field md:h-8!" />)}
+      </div>
+    </div>
+  )
+}
 
 /** An application that loads. */
 export const AppBones = () => (
@@ -151,9 +154,9 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
   }
 
   return (
-    <div className="space-y-3">
+    <div role="group" aria-label={app.name} className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <Icon icon={kinds[app.kind].icon} size={20} className="text-muted @max-xl:hidden" />
+        <Icon icon={applications[app.kind].icon} size={20} className="text-muted @max-xl:hidden" />
         <div className="min-w-0 flex-1 basis-64 text-sm">
           <p role="status" className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span className="font-medium wrap-anywhere">{app.name}</span>
@@ -223,7 +226,7 @@ function RemoveDialog({ app, onClose, reload }: { app: AppConfig; onClose: () =>
 }
 
 function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig> & { kind: AppKind }; settings: Settings; onClose: () => void; reload: () => Promise<void> }) {
-  const label = kinds[app.kind].name
+  const label = applications[app.kind].name
   const services = inUse(settings)
   const [name, setName] = useState(app.name ?? label)
   const [url, setURL] = useState(app.url ?? '')
@@ -256,14 +259,14 @@ function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig>
           save()
         }}
       >
-        <TextField label="Adresse" required autoFocus value={url} onChange={(e) => setURL(e.target.value)} placeholder={`http://${app.kind}:${kinds[app.kind].port}`} />
+        <TextField label="Adresse" required autoFocus value={url} onChange={(e) => setURL(e.target.value)} placeholder={`http://${app.kind}:${applications[app.kind].port}`} />
         <KeyField
           label="Clé API"
           required={!app.id}
           value={apiKey}
           onChange={setKey}
           placeholder={app.id ? 'Laisse vide pour la garder' : 'Colle la clé ici'}
-          hint={`Dans ${label} : Settings, General, API Key.`}
+          hint={`Dans ${label}, ouvre Settings, puis General et copie API Key.`}
         />
         <TextField label="Nom" required value={name} onChange={(e) => setName(e.target.value)} />
         {app.kind !== 'prowlarr' && (

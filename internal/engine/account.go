@@ -37,6 +37,9 @@ type seedbox struct {
 	polling  bool
 }
 
+// A service without seedbox controls cannot follow a sharing plan.
+func (b *seedbox) canShare() bool { return len(b.dl.Actions()) > 0 }
+
 func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 
 // note remembers the last API error for the interface.
@@ -166,10 +169,32 @@ func (e *Engine) SetDebrid(ctx context.Context, provider, key, identity string, 
 	if err := e.openAccounts(); err != nil {
 		slog.Error("lecture des délais de la seedbox impossible", "err", err)
 	}
+	e.restoreHashes()
 	e.moveFrom(before)
 	e.mu.Unlock()
 	e.RetryAll()
 	return nil
+}
+
+// Premiumize lists transfers by ID only. Restore known hashes from this
+// account's own records before polling or checking a removal.
+func (e *Engine) restoreHashes() {
+	for _, b := range e.boxes {
+		c, ok := b.dl.(interface{ RememberHash(id, hash string) })
+		if !ok {
+			continue
+		}
+		for _, it := range e.items {
+			if it.Account == b.account && it.RemoteID != "" {
+				c.RememberHash(it.RemoteID, it.Hash)
+			}
+		}
+		for _, r := range e.removals {
+			if r.Account == b.account && r.Hash != "" {
+				c.RememberHash(r.ID, r.Hash)
+			}
+		}
+	}
 }
 
 // moveFrom frees the transfers of the accounts no longer in use.
@@ -344,9 +369,10 @@ func anotherMayAccept(err error) bool {
 
 // DebridStatus is the state of an account in use.
 type DebridStatus struct {
-	ID    string `json:"id"`
-	Error string `json:"error,omitempty"`
-	Full  bool   `json:"full"` // takes no other torrent for now
+	ID        string `json:"id"`
+	Error     string `json:"error,omitempty"`
+	Full      bool   `json:"full"` // takes no other torrent for now
+	NoSharing bool   `json:"noSharing,omitempty"`
 }
 
 // Providers returns the services in use, the main one first.

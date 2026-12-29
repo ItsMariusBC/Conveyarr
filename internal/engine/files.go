@@ -63,11 +63,18 @@ func withSuffix(s, suffix string) string {
 
 // folderName is the name of the folder that receives a torrent. A single-file
 // torrent is named after its file, whose extension must not end up on a folder.
-func folderName(name string) string {
-	if ext := path.Ext(name); videoExt[strings.ToLower(ext)] {
-		name = strings.TrimSuffix(name, ext)
+func (e *Engine) folderName(it *Item) string {
+	ext := path.Ext(it.Name)
+	lower := strings.ToLower(ext)
+	strip := videoExt[lower]
+	if audioExt[lower] || bookExt[lower] {
+		app, _ := e.Config.Get().InstanceFor(it.Category)
+		strip = mediaFile(app.Kind, lower)
 	}
-	return CleanName(name)
+	if strip {
+		return CleanName(strings.TrimSuffix(it.Name, ext))
+	}
+	return CleanName(it.Name)
 }
 
 // fold gives one key to the composed and decomposed spellings of an accent,

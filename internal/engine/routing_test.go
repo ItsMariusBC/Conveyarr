@@ -182,6 +182,19 @@ func TestRoutingPrivateRefusal(t *testing.T) {
 	}
 }
 
+func TestRoutingFailedOnAdd(t *testing.T) {
+	e, c := routingEngine(t, "a", "b")
+	c[0].result.Failed, c[0].result.ErrorString = true, "échec du transfert"
+	h, err := e.Add(AddRequest{Magnet: seedMagnet("f")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.submitTick()
+	if e.item(h).RemoteID != "b" || len(e.removals) != 1 || e.removals[0].ID != "a" {
+		t.Fatal("lost the failed transfer or its replacement", e.item(h), e.removals)
+	}
+}
+
 func TestRoutingPrivateAccountRemoved(t *testing.T) {
 	e, c := routingEngine(t, "a", "b", "c")
 	c[0].result.Private = true
