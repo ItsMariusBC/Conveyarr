@@ -79,14 +79,14 @@ func checkLibrary(ctx context.Context, apps []arr.Instance, rows []CleanupRow) [
 	if len(rows) == 0 {
 		return rows
 	}
-	unknown := "Aucun Radarr ou Sonarr configuré."
+	unknown := "Aucune application d’import configurée."
 	used := map[string]bool{}
 	absent, doubt := map[string]string{}, map[string]string{}
 	for _, app := range apps {
 		if !app.Imports() {
 			continue
 		}
-		unknown = "Empreinte inconnue de Radarr et Sonarr."
+		unknown = "Empreinte inconnue des applications."
 		queue, err := app.Queue(ctx)
 		checked := map[string]bool{}
 		for _, row := range rows {
@@ -106,7 +106,7 @@ func checkLibrary(ctx context.Context, apps []arr.Instance, rows []CleanupRow) [
 			state, err := app.LibraryFiles(ctx, h)
 			switch {
 			case err != nil:
-				doubt[h] = "Historique incomplet ou inaccessible dans " + app.Name + "."
+				doubt[h] = "Vérification incomplète dans " + app.Name + "."
 			case state == arr.Present:
 				used[h] = true
 			case state == arr.Missing:
