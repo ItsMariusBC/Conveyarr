@@ -36,7 +36,7 @@ func (e *Engine) saveBaseline(b *seedbox, since time.Time, rows []debrid.Torrent
 // PrepareFetch takes a fresh inventory before the setting takes effect.
 func (e *Engine) PrepareFetch(ctx context.Context) (time.Time, error) {
 	e.mu.Lock()
-	boxes := slices.Clone(e.boxes)
+	boxes := e.boxesFor("")
 	e.mu.Unlock()
 	since := time.Now().UTC()
 	for _, b := range boxes {
@@ -73,7 +73,7 @@ func (e *Engine) ignoreFetch(hashes ...string) error {
 }
 
 func (e *Engine) fetchNew(b *seedbox) {
-	if e.Config.Get().FetchSince.IsZero() {
+	if b.source != "" || e.Config.Get().FetchSince.IsZero() {
 		return
 	}
 	if _, err := e.listing(e.ctx, b, time.Minute); err != nil {

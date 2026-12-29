@@ -4,9 +4,10 @@ import { useMemo, useState } from 'react'
 import { debrids, useApi, type HistoryEntry, type State } from '../api'
 import { applications } from '../applications'
 import { byDay, bytes, count, dayTitle, duration, hour, when } from '../format'
-import { Bone, boneWidths, Button, cx, Empty, Icon, Loading, Name, Note, Page } from '../ui'
+import { Bone, boneWidths, Button, cx, Empty, Icon, Loading, Note, Page } from '../ui'
 import { Replacement } from './AppActions'
 import { Filtered, matches, SearchField } from './Filtered'
+import { TransferName } from './TransferName'
 import { FilterList } from './TransfersView'
 
 type Result = HistoryEntry['result']
@@ -177,7 +178,7 @@ function Day({ rows, refresh }: { rows: Row[]; refresh: () => Promise<unknown> }
               <div className="flex gap-3">
                 <span title={label} className={cx('mt-px', tone)}><Icon icon={icon} size={18} /><span className="sr-only">{label}</span></span>
                 <div className="min-w-0 flex-1 wrap-anywhere">
-                  <p className="truncate font-medium" title={h.name}><Name>{h.name}</Name></p>
+                  <p className="font-medium" title={h.name}><TransferName name={h.name} source={h.source} truncate /></p>
                   <div className="flex min-h-6 items-center gap-x-3 text-xs">
                     {h.error && <span tabIndex={0} title={h.error} className="truncate text-error first-letter:uppercase focus:whitespace-normal">{h.error}</span>}
                     {(h.id || h.replacement) && <Replacement entry={h} refresh={refresh} />}

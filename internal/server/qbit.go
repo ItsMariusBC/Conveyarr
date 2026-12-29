@@ -26,7 +26,7 @@ const (
 // Only the manual import may replace a shortcut. Keep the local copy out
 // of automatic imports and callbacks for the original download.
 func (s *Server) qbitList() []engine.View {
-	return slices.DeleteFunc(s.Engine.List(), func(v engine.View) bool { return v.Keeping })
+	return slices.DeleteFunc(s.Engine.List(), func(v engine.View) bool { return v.Source != "" || v.Keeping })
 }
 
 func (s *Server) qbitRoutes(mux *http.ServeMux) {
@@ -153,7 +153,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 		return func(w http.ResponseWriter, r *http.Request) {
 			var failed error
 			for _, h := range s.hashes(r.FormValue("hashes")) {
-				if v, ok := s.Engine.Item(h); ok && v.Keeping {
+				if v, ok := s.Engine.Item(h); ok && (v.Source != "" || v.Keeping) {
 					continue
 				}
 				if err := fn(r, h); err != nil && !errors.Is(err, engine.ErrNotFound) {
@@ -490,9 +490,7 @@ func (s *Server) qbitItem(w http.ResponseWriter, r *http.Request) (engine.View, 
 		return engine.View{}, false
 	}
 	v, ok := s.Engine.Item(s.Engine.ResolveHash(r.FormValue("hash")))
-	if v.Keeping {
-		ok = false
-	}
+	ok = ok && v.Source == "" && !v.Keeping
 	if !ok {
 		http.Error(w, "Not Found", http.StatusNotFound)
 	}

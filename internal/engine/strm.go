@@ -24,7 +24,7 @@ func (s Settings) streamBase() string {
 
 func (it *Item) setStreaming(set Settings, override *bool) error {
 	app, _ := set.InstanceFor(it.Category)
-	if override != nil && !*override || override == nil && !app.Streaming {
+	if it.Source != "" || override != nil && !*override || override == nil && !app.Streaming {
 		return nil
 	}
 	if !app.CanStream() {

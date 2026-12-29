@@ -58,8 +58,8 @@ func (it *Item) excluded(set Settings) {
 		list = " (" + strings.Join(excluded, ", ") + ")"
 	}
 	if useful || len(set.AllowExt) != 0 {
-		it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
+		it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce transfert"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
 		return
 	}
-	it.setFailed(FailNoFiles, "Ce torrent ne contient que des fichiers exclus"+list+".")
+	it.setFailed(FailNoFiles, "Ce transfert ne contient que des fichiers exclus"+list+".")
 }

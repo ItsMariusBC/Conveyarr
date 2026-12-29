@@ -23,6 +23,7 @@ type Flow struct {
 
 // Finished is a transfer whose files have arrived.
 type Finished struct {
+	Source   string `json:"source,omitempty"`
 	At       int64  `json:"at"`
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
@@ -166,7 +167,7 @@ func (e *Engine) countFinished(it *Item) {
 	h := e.stats()
 	h.flow(provider, app).Done++
 	h.Finished = append(h.Finished, Finished{
-		At: it.DoneAt.Unix(), Name: it.Name, Size: total, Provider: provider, App: app, Cached: it.Cached,
+		Source: it.Source, At: it.DoneAt.Unix(), Name: it.Name, Size: total, Provider: provider, App: app, Cached: it.Cached,
 		Seconds: int64(it.DoneAt.Sub(it.attemptStart()).Seconds()),
 	})
 	e.saveStats()

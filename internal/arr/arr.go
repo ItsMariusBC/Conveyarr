@@ -38,6 +38,7 @@ type Instance struct {
 	APIKey     string `json:"apiKey"`
 	Category   string `json:"category"`
 	ClientID   int    `json:"clientId,omitempty"`
+	SABID      int    `json:"sabId,omitempty"`
 	Provider   string `json:"provider,omitempty"`
 	CachedOnly *bool  `json:"cachedOnly,omitempty"` // nil inherits the general setting
 	Streaming  bool   `json:"streaming,omitempty"`
@@ -235,6 +236,7 @@ type Endpoint struct {
 	URL      string // e.g. http://conveyarr:8585
 	Username string
 	Password string
+	SABKey   string
 }
 
 func (ep Endpoint) fields(category string) (map[string]any, error) {
@@ -297,17 +299,30 @@ func (c downloadClient) has(want map[string]any, keys ...string) bool {
 	return true
 }
 
-// Newer Lidarr versions use the protocol class name.
-func torrentProtocol(protocol any) bool {
-	return protocol == "torrent" || protocol == "TorrentDownloadProtocol"
+type clientKind struct {
+	implementation, protocol, name string
+	id                             int
 }
 
-func (c downloadClient) isQbit() bool {
-	return c.id() > 0 && c["implementation"] == "QBittorrent" && torrentProtocol(c["protocol"])
+func (i Instance) qbit() clientKind {
+	return clientKind{"QBittorrent", "torrent", ClientName, i.ClientID}
+}
+
+func (i Instance) sab() clientKind {
+	return clientKind{"Sabnzbd", "usenet", ClientName + " Usenet", i.SABID}
+}
+
+// Newer Lidarr versions use the protocol class name.
+func protocolMatches(got any, want string) bool {
+	return got == want || want == "torrent" && got == "TorrentDownloadProtocol" || want == "usenet" && got == "UsenetDownloadProtocol"
+}
+
+func (c downloadClient) is(k clientKind) bool {
+	return c.id() > 0 && c["implementation"] == k.implementation && protocolMatches(c["protocol"], k.protocol)
 }
 
 // matches reports whether the client is enabled with the requested settings.
-func (c downloadClient) matches(ep Endpoint, i Instance) bool {
+func (c downloadClient) matches(ep Endpoint, i Instance, k clientKind) bool {
 	want, err := ep.fields(i.Category)
 	category := "category"
 	switch i.Kind {
@@ -323,13 +338,13 @@ func (c downloadClient) matches(ep Endpoint, i Instance) bool {
 			category = "movieCategory"
 		}
 	}
-	return err == nil && c["enable"] == true && c.has(want, "host", "port", "useSsl", "urlBase", category)
+	return err == nil && c.is(k) && c["enable"] == true && c.has(want, "host", "port", "useSsl", "urlBase", category)
 }
 
 // client finds our download client by its address, or by its ID as long as it
 // keeps its name. The user may rename it, and an application outlives a new
-// installation of Conveyarr. It also returns the other enabled torrent clients.
-func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, []string, error) {
+// installation of Conveyarr. It also returns the other enabled clients of that protocol.
+func (i Instance) client(ctx context.Context, k clientKind, urls ...string) (downloadClient, []string, error) {
 	var clients []downloadClient
 	if err := i.do(ctx, "GET", "/downloadclient", nil, nil, &clients); err != nil {
 		return nil, nil, err
@@ -340,7 +355,7 @@ func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, [
 	var target downloadClient
 	best := 0
 	for _, c := range clients {
-		if !c.isQbit() {
+		if !c.is(k) {
 			continue
 		}
 		rank := 0
@@ -349,10 +364,10 @@ func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, [
 				rank = 1
 			}
 		}
-		if c["name"] == ClientName && (rank > 0 || c.id() == i.ClientID) {
+		if c["name"] == k.name && (rank > 0 || c.id() == k.id) {
 			rank = 2
 		}
-		if rank > 0 && c.id() == i.ClientID {
+		if rank > 0 && c.id() == k.id {
 			rank = 3
 		}
 		if rank > best {
@@ -364,9 +379,9 @@ func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, [
 		name, _ := c["name"].(string)
 		switch {
 		case target != nil && c.id() == target.id():
-		case strings.EqualFold(name, ClientName):
-			return nil, nil, fmt.Errorf("un autre client s’appelle Conveyarr dans %s. Renomme-le puis réessaie", i.Name)
-		case c["enable"] == true && torrentProtocol(c["protocol"]):
+		case strings.EqualFold(name, k.name):
+			return nil, nil, fmt.Errorf("un autre client s’appelle %s dans %s. Renomme-le puis réessaie", k.name, i.Name)
+		case c["enable"] == true && protocolMatches(c["protocol"], k.protocol):
 			others = append(others, name)
 		}
 	}
@@ -376,25 +391,54 @@ func (i Instance) client(ctx context.Context, urls ...string) (downloadClient, [
 // ClientStatus returns the ID and name of our client in the application, empty
 // if there is none, and whether it has the requested settings.
 func (i Instance) ClientStatus(ctx context.Context, ep Endpoint) (id int, name string, connected bool, err error) {
-	c, _, err := i.client(ctx, ep.URL)
+	return i.status(ctx, ep, i.qbit())
+}
+
+func (i Instance) SABStatus(ctx context.Context, ep Endpoint) (int, string, bool, error) {
+	return i.status(ctx, ep, i.sab())
+}
+
+func (i Instance) status(ctx context.Context, ep Endpoint, k clientKind) (id int, name string, connected bool, err error) {
+	c, _, err := i.client(ctx, k, ep.URL)
 	name, _ = c["name"].(string)
-	return c.id(), name, c.matches(ep, i), err
+	return c.id(), name, c.matches(ep, i, k), err
 }
 
 type Connection struct {
+	SABID   int
 	ID      int
 	Others  []string
 	Warning string
 }
 
-// Connect creates or updates the Conveyarr client and checks the saved resource.
+// Connect creates or updates the clients and checks the saved resources.
 func (i Instance) Connect(ctx context.Context, ep Endpoint, previousURL string) (Connection, error) {
+	result, err := i.connect(ctx, ep, previousURL, i.qbit())
+	if err != nil || !i.Imports() || ep.SABKey == "" {
+		return result, err
+	}
+	sab, err := i.connect(ctx, ep, previousURL, i.sab())
+	if err != nil {
+		return result, fmt.Errorf("qBittorrent est configuré, mais la connexion SABnzbd a échoué. %s", strings.ReplaceAll(err.Error(), ep.SABKey, "***"))
+	}
+	result.SABID = sab.ID
+	result.Others = append(result.Others, sab.Others...)
+	if sab.Warning != "" {
+		result.Warning = strings.TrimSpace(result.Warning + " " + strings.ReplaceAll(sab.Warning, ep.SABKey, "***"))
+	}
+	return result, nil
+}
+
+func (i Instance) connect(ctx context.Context, ep Endpoint, previousURL string, k clientKind) (Connection, error) {
 	var result Connection
 	set, err := ep.fields(i.Category)
 	if err != nil {
 		return result, err
 	}
-	target, others, err := i.client(ctx, previousURL, ep.URL)
+	if k.protocol == "usenet" {
+		set["username"], set["password"], set["apiKey"] = "", "", ep.SABKey
+	}
+	target, others, err := i.client(ctx, k, previousURL, ep.URL)
 	if err != nil {
 		return result, err
 	}
@@ -406,14 +450,14 @@ func (i Instance) Connect(ctx context.Context, ep Endpoint, previousURL string) 
 			return result, err
 		}
 		for _, s := range schemas {
-			if s["implementation"] == "QBittorrent" {
+			if s["implementation"] == k.implementation {
 				target = s
 			}
 		}
 		if target == nil {
-			return result, fmt.Errorf("%s ne propose pas de client qBittorrent", i.Name)
+			return result, fmt.Errorf("%s ne propose pas de client %s", i.Name, k.implementation)
 		}
-		target["name"] = ClientName
+		target["name"] = k.name
 		target["priority"] = 1
 		target["removeCompletedDownloads"] = true
 		target["removeFailedDownloads"] = true
@@ -436,7 +480,7 @@ func (i Instance) Connect(ctx context.Context, ep Endpoint, previousURL string) 
 	if err != nil {
 		return result, err
 	}
-	if !saved.isQbit() || method == "PUT" && saved.id() != target.id() || saved["name"] != target["name"] || !saved.matches(ep, i) {
+	if method == "PUT" && saved.id() != target.id() || saved["name"] != target["name"] || !saved.matches(ep, i, k) {
 		return result, errors.New("vérifie le client dans l’application, les réglages demandés ne sont pas confirmés")
 	}
 	result.ID = saved.id()
@@ -511,8 +555,8 @@ func (q QueueItem) Fresh(added time.Time) bool {
 
 // Reportable reports whether the entry is a grab handled by our own client. The
 // application deletes the data of a blocklisted entry, whoever holds it.
-func (q QueueItem) Reportable(client string, added time.Time) bool {
-	return q.ID > 0 && client != "" && q.Client == client && torrentProtocol(q.Protocol) && !q.Added.IsZero() && q.Fresh(added)
+func (q QueueItem) Reportable(client, protocol string, added time.Time) bool {
+	return q.ID > 0 && client != "" && q.Client == client && protocolMatches(q.Protocol, protocol) && !q.Added.IsZero() && q.Fresh(added)
 }
 
 // Reasons returns the import messages without duplicates.
@@ -793,8 +837,8 @@ type Release struct {
 	} `json:"categories"`
 }
 
-// Search queries every indexer of Prowlarr and keeps the torrents.
-func (i Instance) Search(ctx context.Context, query string, categories []string) ([]Release, error) {
+// Search keeps releases that Conveyarr can download.
+func (i Instance) Search(ctx context.Context, query string, categories []string, usenet bool) ([]Release, error) {
 	q := url.Values{"query": {query}, "type": {"search"}, "limit": {"200"}}
 	for _, c := range categories {
 		q.Add("categories", c)
@@ -805,7 +849,7 @@ func (i Instance) Search(ctx context.Context, query string, categories []string)
 	}
 	out := all[:0]
 	for _, r := range all {
-		if r.Protocol == "torrent" && (r.DownloadURL != "" || r.MagnetURL != "") {
+		if r.Protocol == "torrent" && (r.DownloadURL != "" || r.MagnetURL != "") || usenet && r.Protocol == "usenet" && r.DownloadURL != "" {
 			out = append(out, r)
 		}
 	}

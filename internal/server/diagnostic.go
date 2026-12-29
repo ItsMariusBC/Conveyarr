@@ -66,6 +66,7 @@ func (s *Server) diagnostic(ctx context.Context, now time.Time) string {
 	}
 	line("Clés enregistrées", orNone(strings.Join(saved, ", ")))
 	line("Débrideurs utilisés ensemble", set.Together)
+	line("Usenet", set.UsenetEnabled())
 	line("Seulement ce qui est en cache", set.CachedOnly)
 	line("Fichiers à la fois", set.MaxConcurrent)
 	line("Connexions par fichier", set.Connections)

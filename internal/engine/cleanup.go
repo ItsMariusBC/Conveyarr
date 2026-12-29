@@ -133,7 +133,7 @@ func (e *Engine) PreviewCleanup(ctx context.Context) (*Cleanup, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	e.mu.Lock()
-	boxes := slices.Clone(e.boxes)
+	boxes := e.boxesFor("")
 	e.mu.Unlock()
 	set := e.Config.Get()
 	p := &Cleanup{ID: RandomToken(12), Rows: []CleanupRow{}, apps: set.Arrs}
@@ -217,7 +217,7 @@ func (e *Engine) cleanAccount(ctx context.Context, b *seedbox, group map[string]
 	set := e.Config.Get()
 	dl := b.dl
 	var ids []string
-	if slices.Contains(e.boxes, b) && slices.Equal(apps, set.Arrs) && ctx.Err() == nil {
+	if slices.Contains(e.boxesFor(""), b) && slices.Equal(apps, set.Arrs) && ctx.Err() == nil {
 		for _, t := range ts {
 			r, selected := group[t.ID]
 			if !selected || !strings.EqualFold(t.Hash, r.hash) || t.Created != r.created || cmp.Or(t.Name, r.hash) != r.Name {

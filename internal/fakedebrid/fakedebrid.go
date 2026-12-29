@@ -68,6 +68,7 @@ type Server struct {
 
 type entry struct {
 	id, name, hash string
+	usenet         bool
 	added          time.Time
 	created        time.Time
 	files          []file

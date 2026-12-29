@@ -1,7 +1,7 @@
 import type { AppRef, Transfer } from '../api'
 import { eta, MiniBelt, StatusBadge, type Status } from '../Belt'
 import { bytes, duration, speed, when } from '../format'
-import { Name } from '../ui'
+import { TransferName } from './TransferName'
 import type { Column } from './DataTable'
 
 export interface Row {
@@ -14,7 +14,7 @@ export interface Row {
 
 // The width of the table decides which columns fit, not that of the window.
 export const columns: Column<Row>[] = [
-  { id: 'name', label: 'Nom', className: '', value: (r) => r.name, cell: (r) => r.name },
+  { id: 'name', label: 'Nom', className: '', value: (r) => r.name, cell: (r) => <TransferName name={r.name} source={r.t.source} truncate /> },
   { id: 'size', label: 'Taille', className: 'w-22 text-right', cellClass: 'tabular-nums', value: ({ t }) => t.size, cell: ({ t }) => t.size > 0 && bytes(t.size) },
   { id: 'progress', label: 'Progression', className: 'w-44', value: ({ t }) => t.progress, cell: ({ t, app }) => <MiniBelt transfer={t} app={app} /> },
   { id: 'status', label: 'Statut', className: 'w-42', value: (r) => r.status.label, cell: (r) => <StatusBadge status={r.status} /> },
@@ -30,7 +30,7 @@ export function TransferCards({ rows, open }: { rows: Row[]; open: (hash: string
       {rows.map(({ t, app, name, status }) => (
         <li key={t.hash} className="[contain-intrinsic-size:auto_7rem] [content-visibility:auto]">
           <button type="button" aria-haspopup="dialog" onClick={() => open(t.hash)} className="block w-full cursor-pointer space-y-2 px-4 py-3 text-left">
-            <span className="block text-sm font-medium wrap-anywhere"><Name>{name}</Name></span>
+            <span className="block text-sm font-medium wrap-anywhere"><TransferName name={name} source={t.source} /></span>
             <MiniBelt transfer={t} app={app} />
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
               <StatusBadge status={status} />

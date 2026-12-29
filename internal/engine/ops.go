@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 // Record describes a transfer when it leaves the queue.
 type Record struct {
+	Source         string `json:"source,omitempty"`
 	Name           string `json:"name"`
 	Category       string `json:"category"`
 	Provider       string `json:"provider,omitempty"`
@@ -31,7 +33,7 @@ type Record struct {
 	EndedAt        int64  `json:"endedAt"`
 
 	ID               uint64        `json:"id,omitempty"`
-	Source           *importSource `json:"source,omitempty"`
+	Import           *importSource `json:"import,omitempty"`
 	Replacement      string        `json:"replacement,omitempty"`
 	ReplacementError string        `json:"replacementError,omitempty"`
 }
@@ -354,9 +356,11 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 		e.mu.Unlock()
 		return ErrNotFound
 	}
-	if err := e.ignoreFetch(hash, it.HashV2, accountKey(it.Account, it.RemoteID)); err != nil {
-		e.mu.Unlock()
-		return err
+	if it.Source == "" {
+		if err := e.ignoreFetch(hash, it.HashV2, accountKey(it.Account, it.RemoteID)); err != nil {
+			e.mu.Unlock()
+			return err
+		}
 	}
 	if it.Private || it.SeedMinutes > 0 {
 		if err := e.db.PutMeta("sharing:"+hash, sharing{it.Private, it.SeedMinutes}); err != nil {
@@ -390,7 +394,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	inst, tracked := it.importer(set)
 	rec := record(it, tracked)
 	if tracked && inst.SupportsActions() && (rec.Result == "imported" || rec.Result == "unverified") {
-		rec.Source = &importSource{AppID: inst.ID, Hash: hash, Added: it.AddedAt}
+		rec.Import = &importSource{AppID: inst.ID, Hash: hash, Added: it.AddedAt}
 	}
 	rec.Provider, rec.App = e.origin(it)
 	e.mu.Unlock()
@@ -452,7 +456,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 
 func record(it *Item, tracked bool) Record {
 	total, _ := it.size()
-	r := Record{Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: it.Removing}
+	r := Record{Source: it.Source, Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: it.Removing}
 	switch {
 	case it.Imported:
 		r.Result = "imported"
@@ -482,7 +486,7 @@ func (e *Engine) Status() Status {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := Status{Debrids: []DebridStatus{}, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
-	for _, b := range e.boxes {
+	for _, b := range e.boxesFor("") {
 		s.Debrids = append(s.Debrids, DebridStatus{ID: b.dl.ID(), Error: b.err, Full: b.full(), NoSharing: !b.canShare()})
 	}
 	return s
@@ -588,22 +592,24 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 
 	// Reports take priority over history, with a separate time budget.
 	var imports []arrJob
-	var checked, connected bool
-	var client string
+	clients := map[string]string{}
 	for _, j := range jobs {
 		q := queue[j.it.Hash]
-		if !checked && q.ID > 0 && (j.failure != "" || inst.SupportsActions() && blocked(q)) {
-			_, client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+		protocol := cmp.Or(j.it.Source, "torrent")
+		if _, checked := clients[protocol]; !checked && q.ID > 0 && (j.failure != "" || inst.SupportsActions() && blocked(q)) {
+			_, client, connected, err := clientStatus(ctx, inst, set.PublicURL, protocol)
+			clients[protocol] = ""
 			if err != nil {
 				slog.Warn("client impossible à vérifier", "app", inst.Name)
+			} else if connected {
+				clients[protocol] = client
 			}
-			checked = true
 		}
 		if j.failure == "" {
 			imports = append(imports, j)
 			continue
 		}
-		e.reportBad(inst, j, q, connected && q.Reportable(client, j.it.AddedAt), set.PublicURL)
+		e.reportBad(inst, j, q, q.Reportable(clients[protocol], protocol, j.it.AddedAt), set.PublicURL)
 	}
 	if len(imports) == 0 {
 		return
@@ -625,7 +631,8 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 				}
 				e.updateImport(inst, j, q, imported, err)
 				if inst.SupportsActions() && !imported {
-					e.followBlocked(inst, j, connected && blocked(q) && q.Reportable(client, j.it.AddedAt))
+					protocol := cmp.Or(j.it.Source, "torrent")
+					e.followBlocked(inst, j, blocked(q) && q.Reportable(clients[protocol], protocol, j.it.AddedAt))
 				}
 			}
 		})

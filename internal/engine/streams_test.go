@@ -305,3 +305,15 @@ func TestStreamDeleteDuringPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStreamUsenet(t *testing.T) {
+	t.Parallel()
+	set := Settings{PublicURL: "https://player.test", Arrs: []arr.Instance{{Kind: arr.Radarr, Category: "films", Streaming: true}}}
+	enabled := true
+	for _, override := range []*bool{nil, &enabled} {
+		it := &Item{Source: Usenet, Category: "films"}
+		if err := it.setStreaming(set, override); err != nil || it.StreamID != "" {
+			t.Error("NZB must stay on disk", err)
+		}
+	}
+}

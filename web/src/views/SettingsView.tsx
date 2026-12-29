@@ -157,6 +157,7 @@ export function SectionBones({ id, state }: { id: SectionId; state?: State }) {
             <AppChoices />
           </Group>
           <SearchOnly apps={state?.apps ?? []} />
+          {state?.debrids.some((d) => d.id === 'torbox') && <Group>{toggle}</Group>}
           <Group title="Adresse de Conveyarr">{text}</Group>
         </>
       )

@@ -47,15 +47,15 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   useEffect(() => {
     reset()
     return () => request.current?.abort()
-  }, [prowlarr?.id, destination?.category])
+  }, [prowlarr?.id, destination?.category, state.usenet])
 
   useEffect(() => {
     if (!results?.length) return
     const controller = new AbortController()
     const check = async () => {
-      for (let i = 0; i < results.length; i += 100) {
-        const tokens = results.slice(i, i + 100).map((r) => r.token)
-        const hits = await api<Record<string, Provider[]>>('POST', '/search/cache', tokens, controller.signal)
+      const tokens = results.filter((r) => !r.source).map((r) => r.token)
+      for (let i = 0; i < tokens.length; i += 100) {
+        const hits = await api<Record<string, Provider[]>>('POST', '/search/cache', tokens.slice(i, i + 100), controller.signal)
         if (controller.signal.aborted) return
         if (Object.keys(hits).length) setCached((prev) => ({ ...prev, ...hits }))
       }
@@ -97,10 +97,10 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
     if (!destination) return
     setSent((s) => ({ ...s, [r.token]: 'busy' }))
     try {
-      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category, streaming: select.streaming })
+      const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category, streaming: r.source ? undefined : select.streaming })
       setSent((s) => ({ ...s, [r.token]: result }))
       const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
-      toast(result.status === 'added' ? 'Torrent accepté' : actions[result.status] + retry)
+      toast(result.status === 'added' ? (r.source === 'usenet' ? 'NZB accepté' : 'Torrent accepté') : actions[result.status] + retry)
       refresh()
     } catch (e) {
       setSent(({ [r.token]: _, ...rest }) => rest)
@@ -150,7 +150,12 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
         <Button type="submit" tone="strong" busy={busy} disabled={!destination} className="max-lg:col-span-2">
           {busy ? 'Recherche…' : 'Chercher'}
         </Button>
-        {select.streaming !== undefined && <div className="col-span-full"><Playback streaming={select.streaming} onChange={select.setStreaming} /></div>}
+        {select.streaming !== undefined && (!results || results.some((r) => !r.source)) && (
+          <div className="col-span-full">
+            <Playback streaming={select.streaming} onChange={select.setStreaming} />
+            {select.streaming && results?.some((r) => r.source === 'usenet') && <p className="mt-1 text-sm text-muted">Les fichiers Usenet restent sur le disque.</p>}
+          </div>
+        )}
       </form>
 
       <p className="sr-only" role="status">{results && (results.length ? count(results.length, 'résultat') : 'Aucun résultat')}</p>
@@ -191,8 +196,8 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
                   const result = sent[r.token]
                   let status = result === 'busy' ? result : result?.status
                   if (result !== 'busy' && status === 'queued' && ['remote', 'local', 'done'].includes(queued.get(result.hash) ?? '')) status = 'added'
-                  const label = status ? actions[status] : select.streaming ? 'Ajouter' : 'Télécharger'
-                  const hit = cached[r.token] && `En cache chez ${names(cached[r.token])}`
+                  const label = status ? actions[status] : !r.source && select.streaming ? 'Ajouter' : 'Télécharger'
+                  const hit = !r.source && cached[r.token] && `En cache chez ${names(cached[r.token])}`
                   return (
                     <tr key={r.token} className="hover:bg-base-200">
                       <td className="pl-4 wrap-anywhere md:pl-5">
@@ -205,13 +210,13 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
                             ) : <Name>{r.title}</Name>}
                           </div>
                           <p className="truncate text-xs text-muted tabular-nums md:hidden">
-                            {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
+                            {[bytes(r.size), r.source === 'usenet' ? 'Usenet' : r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
                           </p>
                           {hit && <p className="truncate text-xs font-medium text-success" title={hit}>{hit}</p>}
                         </div>
                       </td>
                       <td className="text-right tabular-nums max-md:hidden">{bytes(r.size)}</td>
-                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.seeders > 0 ? r.seeders : 'Aucune'}</td>
+                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.source === 'usenet' ? 'Usenet' : r.seeders > 0 ? r.seeders : 'Aucune'}</td>
                       <td className="truncate max-lg:hidden">{r.indexer}</td>
                       <td className="text-muted tabular-nums max-xl:hidden">{r.date > 0 && day(r.date)}</td>
                       <td className="pr-4 text-right max-md:w-28 md:pr-5">

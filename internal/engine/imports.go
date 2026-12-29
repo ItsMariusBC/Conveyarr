@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,14 @@ import (
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 )
+
+func clientStatus(ctx context.Context, inst arr.Instance, publicURL, protocol string) (int, string, bool, error) {
+	status := inst.ClientStatus
+	if protocol == Usenet {
+		status = inst.SABStatus
+	}
+	return status(ctx, arr.Endpoint{URL: publicURL})
+}
 
 func blocked(q arr.QueueItem) bool {
 	return (q.State == "importBlocked" || q.State == "importPending") && len(q.Reasons()) > 0
@@ -79,7 +88,8 @@ func (e *Engine) resolveImport(ctx context.Context, it *Item, reject, automatic 
 		e.mu.Unlock()
 	}()
 
-	_, client, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL})
+	protocol := cmp.Or(it.Source, "torrent")
+	_, client, connected, err := clientStatus(ctx, inst, set.PublicURL, protocol)
 	if err != nil || !connected {
 		return fmt.Errorf("vérifie la connexion de %s à Conveyarr", inst.Name)
 	}
@@ -89,7 +99,7 @@ func (e *Engine) resolveImport(ctx context.Context, it *Item, reject, automatic 
 			return 0, fmt.Errorf("impossible de vérifier la file de %s", inst.Name)
 		}
 		q := queue[it.Hash]
-		if !blocked(q) || !q.Reportable(client, it.AddedAt) {
+		if !blocked(q) || !q.Reportable(client, protocol, it.AddedAt) {
 			return 0, changed
 		}
 		return q.ID, nil

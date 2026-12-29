@@ -302,7 +302,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	}
 	apps := []app{}
 	for _, i := range set.Arrs {
-		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0, i.Streaming})
+		apps = append(apps, app{i.ID, i.Kind, i.Name, i.Category, i.ClientID > 0 && (!i.Imports() || !set.UsenetEnabled() || i.SABID > 0), i.Streaming})
 	}
 	type service struct {
 		engine.DebridStatus
@@ -319,7 +319,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"streams": s.Engine.StreamCount(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
+		"usenet": set.UsenetEnabled(), "streams": s.Engine.StreamCount(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
 		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo, "update": s.update(),
 	})
@@ -395,6 +395,7 @@ func (s *Server) addResult(known map[string]bool, hash string, err error) addRes
 // publicSettings is what the interface may see and change. Secrets are write
 // only.
 type publicSettings struct {
+	Usenet        bool     `json:"usenet"`
 	Provider      string   `json:"provider"`
 	SavedKeys     []string `json:"savedKeys"` // services that have a key
 	Together      bool     `json:"together"`  // they are all in use
@@ -481,7 +482,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		}
 	}
 	return publicSettings{
-		Provider: set.Provider, SavedKeys: saved, Together: set.Together,
+		Provider: set.Provider, SavedKeys: saved, Together: set.Together, Usenet: set.Usenet,
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
 		BlockedMinutes: set.BlockedMinutes, StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		AutoFetch: !set.FetchSince.IsZero(), FetchCategory: set.FetchCategory,
@@ -555,6 +556,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 			return errors.New("adresse de streaming invalide")
 		}
 		set.MakeRoom, set.CheckUpdates = in.MakeRoom, in.CheckUpdates
+		set.Usenet = in.Usenet
 		set.BlockedMinutes = in.BlockedMinutes
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
@@ -713,7 +715,7 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		for i, o := range set.Arrs {
 			if o.ID == inst.ID && inst.ID != "" {
 				if appURL(o.URL) == inst.URL && o.Kind == inst.Kind {
-					inst.ClientID = o.ClientID
+					inst.ClientID, inst.SABID = o.ClientID, o.SABID
 				}
 				set.Arrs[i] = inst
 				return nil
@@ -743,15 +745,29 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.Engine.Config.Get()
-	id, _, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
-	out := map[string]any{"version": version, "connected": connected, "configured": id != 0}
+	ep := arr.Endpoint{URL: set.PublicURL}
+	id, _, connected, err := inst.ClientStatus(ctx, ep)
+	configured := id != 0
+	if configured && !connected {
+		id = inst.ClientID
+	}
+	sabID := inst.SABID
+	if err == nil && inst.Imports() && set.UsenetEnabled() {
+		var sabConnected bool
+		sabID, _, sabConnected, err = inst.SABStatus(ctx, ep)
+		if sabID != 0 && !sabConnected {
+			sabID = inst.SABID
+		}
+		connected = connected && sabConnected
+	}
+	out := map[string]any{"version": version, "connected": connected, "configured": configured}
 	if err != nil {
 		out["error"] = err.Error()
-	} else if (connected || id == 0) && id != inst.ClientID {
+	} else if id != inst.ClientID || sabID != inst.SABID {
 		// The client may have been declared by hand, or deleted since.
 		if err := s.Engine.Config.Update(func(set *engine.Settings) error {
 			if n := slices.Index(set.Arrs, inst); n >= 0 {
-				set.Arrs[n].ClientID = id
+				set.Arrs[n].ClientID, set.Arrs[n].SABID = id, sabID
 			}
 			return nil
 		}); err != nil {
@@ -793,7 +809,11 @@ func (s *Server) apiArrConnect(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	result, err := inst.Connect(ctx, arr.Endpoint{URL: pub, Username: set.ClientUser, Password: set.ClientPass}, set.PublicURL)
+	ep := arr.Endpoint{URL: pub, Username: set.ClientUser, Password: set.ClientPass}
+	if inst.Imports() && set.UsenetEnabled() {
+		ep.SABKey = set.SABKey
+	}
+	result, err := inst.Connect(ctx, ep, set.PublicURL)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -802,6 +822,9 @@ func (s *Server) apiArrConnect(w http.ResponseWriter, r *http.Request) {
 		for n, a := range set.Arrs {
 			if a == inst {
 				set.Arrs[n].ClientID = result.ID
+				if result.SABID > 0 {
+					set.Arrs[n].SABID = result.SABID
+				}
 				set.PublicURL = pub
 				return nil
 			}
@@ -843,6 +866,7 @@ func (s *Server) sharedFolder(ctx context.Context, inst arr.Instance) (string, b
 }
 
 type searchResult struct {
+	Source   string `json:"source,omitempty"`
 	Token    string `json:"token"`
 	Title    string `json:"title"`
 	Size     int64  `json:"size"`
@@ -875,7 +899,7 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	if c := r.URL.Query().Get("cat"); c != "" {
 		cats = strings.Split(c, ",")
 	}
-	found, err := prowlarr.Search(r.Context(), q, cats)
+	found, err := prowlarr.Search(r.Context(), q, cats, s.Engine.Config.Get().UsenetEnabled())
 	if err != nil {
 		fail(w, http.StatusBadGateway, err.Error())
 		return
@@ -896,7 +920,14 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	out := make([]searchResult, 0, len(found))
 	for _, f := range found {
 		t := engine.RandomToken(8)
-		s.releases[t] = cachedRelease{f.DownloadURL, f.MagnetURL, f.InfoHash, *prowlarr, time.Now()}
+		release := cachedRelease{download: f.DownloadURL, magnet: f.MagnetURL, hash: f.InfoHash, source: *prowlarr, at: time.Now()}
+		source := ""
+		if f.Protocol == engine.Usenet {
+			release.nzb = cmp.Or(f.Title, "Téléchargement Usenet")
+			source = engine.Usenet
+			f.InfoURL = "" // indexers can include credentials even in NZB details links
+		}
+		s.releases[t] = release
 		cat := ""
 		if len(f.Categories) > 0 {
 			cat = f.Categories[0].Name
@@ -904,7 +935,7 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(f.InfoURL, "http://") && !strings.HasPrefix(f.InfoURL, "https://") {
 			f.InfoURL = ""
 		}
-		out = append(out, searchResult{t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, max(0, f.PublishDate.Unix()), f.InfoURL, cat})
+		out = append(out, searchResult{source, t, f.Title, f.Size, f.Indexer, f.Seeders, f.Leechers, max(0, f.PublishDate.Unix()), f.InfoURL, cat})
 	}
 	s.mu.Unlock()
 	writeJSON(w, 200, out)
@@ -928,19 +959,27 @@ func (s *Server) apiGrab(w http.ResponseWriter, r *http.Request) {
 	}
 	req := engine.AddRequest{Category: in.Category, Streaming: in.Streaming}
 	var err error
-	// Only the file can carry the private flag. Fall back before submission.
-	if c.download != "" {
-		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.download)
-		if err == nil && c.magnet != "" {
-			if req.Magnet != "" {
-				_, err = torrent.ParseMagnet(req.Magnet)
-			} else {
-				_, err = torrent.ParseFile(req.File)
+	if c.nzb != "" {
+		if !s.Engine.Config.Get().UsenetEnabled() {
+			fail(w, http.StatusBadRequest, "Usenet est désactivé")
+			return
+		}
+		req.File, req.NZB, err = fetchNZB(r.Context(), c.download, c.nzb)
+	} else {
+		// Only the file can carry the private flag. Fall back before submission.
+		if c.download != "" {
+			req.Magnet, req.File, err = fetchTorrent(r.Context(), c.download)
+			if err == nil && c.magnet != "" {
+				if req.Magnet != "" {
+					_, err = torrent.ParseMagnet(req.Magnet)
+				} else {
+					_, err = torrent.ParseFile(req.File)
+				}
 			}
 		}
-	}
-	if c.download == "" || err != nil && c.magnet != "" && c.magnet != c.download {
-		req.Magnet, req.File, err = fetchTorrent(r.Context(), c.magnet)
+		if c.download == "" || err != nil && c.magnet != "" && c.magnet != c.download {
+			req.Magnet, req.File, err = fetchTorrent(r.Context(), c.magnet)
+		}
 	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())

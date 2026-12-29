@@ -14,6 +14,7 @@ export interface TransferFile {
 
 export interface Transfer {
   streaming?: boolean
+  source?: 'usenet'
   hash: string
   name: string
   category: string
@@ -100,6 +101,7 @@ export interface Debrid {
 
 export interface State {
   streams: number
+  usenet: boolean
   items: Transfer[]
   status: { ariaReady: boolean; diskFree: number; diskTotal: number }
   apps: (AppRef & { connected: boolean })[]
@@ -118,6 +120,7 @@ export const release = (version: string) => `https://github.com/ItsMariusBC/Conv
 
 /** The service of a transfer, if one already has it. */
 export const serviceOf = (t: Transfer, { debrids: used }: State) => {
+  if (t.source === 'usenet') return debrids.torbox.name
   const id = t.provider ?? (used.length === 1 ? used[0].id : undefined)
   return id ? debrids[id].name : 'Débrideur'
 }
@@ -211,7 +214,7 @@ export interface Stats extends StatsTotals {
   seconds: number
   flows: { provider: Provider | ''; app: string; received: number; done: number; failed: number }[]
   bySent: Partial<Record<Provider, number>>
-  biggest: { at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
+  biggest: { source?: 'usenet'; at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
   /** The period of the same length just before, if it was measured. */
   before?: StatsTotals
 }
@@ -219,6 +222,7 @@ export interface Stats extends StatsTotals {
 export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
+  source?: 'usenet'
   id?: number
   replacement?: 'searching' | 'downloading' | 'importing' | 'replaced' | 'empty' | 'failed'
   replacementError?: string
@@ -283,6 +287,7 @@ export interface AppConfig extends AppRef {
 }
 
 export interface Settings {
+  usenet: boolean
   provider: Provider
   savedKeys: Provider[]
   /** Uses all the services that have a key. */
@@ -344,6 +349,7 @@ export interface Addition {
 export type AddResult = Addition | { status: 'rejected'; error: string }
 
 export interface Release {
+  source?: 'usenet'
   token: string
   title: string
   size: number

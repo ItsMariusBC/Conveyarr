@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +25,12 @@ type importSource struct {
 }
 
 func (r Record) application(set Settings) (arr.Instance, bool) {
-	if r.Result == "imported" && r.Source != nil && r.Source.Hash != "" {
+	if r.Source == Usenet && !set.UsenetEnabled() && !r.replacing() {
+		return arr.Instance{}, false
+	}
+	if r.Result == "imported" && r.Import != nil && r.Import.Hash != "" {
 		for _, i := range set.Arrs {
-			if i.ID == r.Source.AppID && i.SupportsActions() {
+			if i.ID == r.Import.AppID && i.SupportsActions() {
 				return i, true
 			}
 		}
@@ -54,7 +58,7 @@ func (e *Engine) History() []Record {
 		if _, ok := r.application(set); !ok {
 			out[n].ID = 0
 		}
-		out[n].Source = nil
+		out[n].Import = nil
 	}
 	return out
 }
@@ -77,7 +81,7 @@ func (e *Engine) Replace(id uint64) error {
 			return errors.New("un remplacement a déjà été demandé")
 		}
 		r.Replacement, r.ReplacementError = "searching", ""
-		r.Source = &importSource{AppID: r.Source.AppID, Hash: r.Source.Hash, Added: r.Source.Added, Started: time.Now()}
+		r.Import = &importSource{AppID: r.Import.AppID, Hash: r.Import.Hash, Added: r.Import.Added, Started: time.Now()}
 		if err := e.db.UpdateHistory(id, r); err != nil {
 			return err
 		}
@@ -127,7 +131,7 @@ func (e *Engine) replaceStep(r *Record) error {
 	if !ok {
 		return errors.New("application retirée entre-temps")
 	}
-	src := r.Source
+	src := r.Import
 	if src.Next == "" {
 		return e.searchReplacement(r, inst, set)
 	}
@@ -135,7 +139,7 @@ func (e *Engine) replaceStep(r *Record) error {
 	it := e.items[src.Next]
 	if it != nil {
 		owner, tracked := it.importer(set)
-		if !tracked || owner != inst || it.AddedAt.Before(src.Started.Add(-time.Minute)) || it.Phase == Failed {
+		if !tracked || owner != inst || it.Source != r.Source || it.AddedAt.Before(src.Started.Add(-time.Minute)) || it.Phase == Failed {
 			e.mu.Unlock()
 			return errors.New("nouveau téléchargement en échec ou suivi par un autre client")
 		}
@@ -176,9 +180,10 @@ func (e *Engine) replaceStep(r *Record) error {
 }
 
 func (e *Engine) searchReplacement(r *Record, inst arr.Instance, set Settings) error {
-	src := r.Source
+	src := r.Import
 	ctx := e.ctx
-	clientID, client, connected, err := inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL})
+	protocol := cmp.Or(r.Source, "torrent")
+	clientID, client, connected, err := clientStatus(ctx, inst, set.PublicURL, protocol)
 	if err != nil || !connected || client == "" {
 		return fmt.Errorf("vérifie la connexion de %s à Conveyarr", inst.Name)
 	}
@@ -202,7 +207,7 @@ func (e *Engine) searchReplacement(r *Record, inst arr.Instance, set Settings) e
 			return err
 		}
 		if src.Next == "" {
-			choice, err := inst.Alternative(ctx, old)
+			choice, err := inst.Alternative(ctx, old, protocol)
 			if err != nil {
 				return err
 			}
