@@ -180,6 +180,7 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 	}))
 	defer app.Close()
 	if err := s.Engine.Config.Update(func(set *engine.Settings) error {
+		set.BlockedMinutes = 90
 		set.AlertTo, set.AlertURL = "discord", "https://discord.com/api/webhooks/1/abc"
 		set.Arrs = []arr.Instance{
 			{ID: "1", Kind: arr.Radarr, Name: "Chez Paul", URL: app.URL, APIKey: "good", Category: "a", ClientID: 3},
@@ -193,6 +194,7 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 	}
 	slog.New(s.Logs).Warn("client impossible à vérifier", "app", "Chez Paul 2", "err", errors.New("Chez Paul 2 injoignable : connection refused"))
 	slog.New(s.Logs).Warn("liste du compte illisible", "err", errors.New("liste Premiumize incomplète"))
+	slog.New(s.Logs).Warn("import bloqué conservé", "app", "Chez Paul", "err", errors.New("Chez Paul n’a pas confirmé la demande d’import"))
 	h, out := s.Handler(), ""
 	for range 100 { // the account is read in the background
 		if out = diagnose(t, s, h); strings.Contains(out, "badToken") {
@@ -200,7 +202,7 @@ func TestDiagnosticOfTheServices(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	for _, shown := range []string{"Debrid-Link : clé API invalide ou expirée, badToken", "radarr 1 : version 5.1.2.3, client enregistré", "sonarr 2 : clé API refusée", "lidarr 3 : clé API refusée", "application 4 : ", "err=incomplète", "aria2 : ne répond pas", "app=sonarr 2", "Alertes vers : discord"} {
+	for _, shown := range []string{"Debrid-Link : clé API invalide ou expirée, badToken", "radarr 1 : version 5.1.2.3, client enregistré", "sonarr 2 : clé API refusée", "lidarr 3 : clé API refusée", "application 4 : ", "err=incomplète", "import bloqué conservé app=radarr 1 err=n’a pas confirmé", "Refus d’un import bloqué (minutes, 0 jamais) : 90", "aria2 : ne répond pas", "app=sonarr 2", "Alertes vers : discord"} {
 		if !strings.Contains(out, shown) {
 			t.Errorf("%q is missing", shown)
 		}

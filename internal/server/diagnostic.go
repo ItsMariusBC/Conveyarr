@@ -73,6 +73,7 @@ func (s *Server) diagnostic(ctx context.Context, now time.Time) string {
 	line("Vitesse maximale (Ko/s, 0 sans limite)", set.LimitKB)
 	line("Abandon sans progression (minutes)", set.StallMinutes)
 	line("Liste noire automatique", set.AutoBlocklist)
+	line("Refus d’un import bloqué (minutes, 0 jamais)", set.BlockedMinutes)
 	line("Extraits ignorés", set.SkipSamples)
 	line("Extensions exclues", len(set.IgnoreExt))
 	line("Retrait du débrideur", set.RemoveRemote)
@@ -222,6 +223,7 @@ var (
 			"injoignable", "réponse interrompue", "réponse inattendue", "incomplète", "import incomplet", "sans identifiant", "aucun fichier disponible", "illisible", "adresse invalide",
 			"clé API refusée", "redirige vers une autre page", "aucune API", "la réponse n'est pas celle d'une API",
 			"aucune progression", "a disparu de", "ne fournit pas de lien", "ne fournit aucun fichier", "aucune vidéo", "excluent tous les fichiers",
+			"alreadyAdded", "n’a pas confirmé", "ne trouve aucun fichier à importer", "impossible d’associer", "impossible de retrouver", "active la recherche automatique",
 			"fichiers absents", "fichier existant conservé", "dossier remplacé", "source modifiée",
 		})))
 	// serviceCode is the end of an error of a service whose code has no French
