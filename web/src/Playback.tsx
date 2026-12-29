@@ -30,7 +30,7 @@ export function Playback({ streaming, onChange, plex, setPlex, webdav }: {
         <p className="min-w-0 flex-1 basis-72 text-sm text-pretty text-muted">
           {plex
             ? webdav ? 'Conveyarr crée un lien symbolique vers chaque vidéo du montage WebDAV.' : 'Vérifie le montage WebDAV dans Réglages, puis Téléchargement. Le transfert attendra jusque-là.'
-            : 'Jellyfin et Emby lisent les fichiers .strm via Conveyarr.'}
+            : 'Jellyfin et Emby lisent les fichiers .strm via Conveyarr. Pour Plex, qui les lit mal, utilise WebDAV.'}
         </p>
       )}
     </div>
