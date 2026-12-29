@@ -83,7 +83,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	post("app/setPreferences", unsupported)
 
 	handle("transfer/info", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, s.qbitTransfer(s.Engine.List(), s.Engine.Status()))
+		writeJSON(w, 200, s.qbitTransfer(s.qbitList(), s.Engine.Status()))
 	})
 	handle("transfer/speedLimitsMode", text("0"))
 	handle("transfer/downloadLimit", func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +93,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 
 	var rid atomic.Uint32
 	handle("sync/maindata", func(w http.ResponseWriter, r *http.Request) {
-		list := s.Engine.List()
+		list := s.qbitList()
 		torrents := map[string]any{}
 		for i, v := range list {
 			t := qbitTorrent(v)
@@ -110,7 +110,7 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 	})
 
 	handle("torrents/info", s.qbitInfo)
-	handle("torrents/count", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, strconv.Itoa(len(s.Engine.List()))) })
+	handle("torrents/count", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, strconv.Itoa(len(s.qbitList()))) })
 	handle("torrents/properties", s.qbitProperties)
 	handle("torrents/files", s.qbitFiles)
 	handle("torrents/trackers", s.qbitEmptyFor)
@@ -141,12 +141,15 @@ func (s *Server) qbitRoutes(mux *http.ServeMux) {
 			http.Error(w, err.Error(), http.StatusConflict)
 		}
 	}, "categories")
-	handle("torrents/tags", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, qbitTags(s.Engine.List())) })
+	handle("torrents/tags", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, qbitTags(s.qbitList())) })
 
 	each := func(fn func(r *http.Request, hash string) error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			var failed error
 			for _, h := range s.hashes(r.FormValue("hashes")) {
+				if v, ok := s.Engine.Item(h); ok && v.Source != "" {
+					continue
+				}
 				if err := fn(r, h); err != nil && !errors.Is(err, engine.ErrNotFound) {
 					failed = err
 				}
@@ -284,10 +287,14 @@ func qbitTags(list []engine.View) []string {
 	return out
 }
 
+func (s *Server) qbitList() []engine.View {
+	return slices.DeleteFunc(s.Engine.List(), func(v engine.View) bool { return v.Source != "" })
+}
+
 func (s *Server) hashes(v string) []string {
 	if v == "all" {
 		var out []string
-		for _, it := range s.Engine.List() {
+		for _, it := range s.qbitList() {
 			out = append(out, it.Hash)
 		}
 		return out
@@ -412,7 +419,7 @@ func matchFilter(filter, state string) bool {
 func (s *Server) qbitInfo(w http.ResponseWriter, r *http.Request) {
 	want := s.hashes(r.FormValue("hashes"))
 	out := []map[string]any{}
-	for i, v := range s.Engine.List() {
+	for i, v := range s.qbitList() {
 		t := qbitTorrent(v)
 		t["priority"] = i + 1
 		if r.Form.Has("category") && v.Category != r.FormValue("category") ||
@@ -481,6 +488,7 @@ func (s *Server) qbitItem(w http.ResponseWriter, r *http.Request) (engine.View, 
 		return engine.View{}, false
 	}
 	v, ok := s.Engine.Item(s.Engine.ResolveHash(r.FormValue("hash")))
+	ok = ok && v.Source == ""
 	if !ok {
 		http.Error(w, "Not Found", http.StatusNotFound)
 	}

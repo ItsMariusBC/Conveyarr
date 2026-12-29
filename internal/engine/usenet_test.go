@@ -1,0 +1,140 @@
+package engine_test
+
+import (
+	"crypto/sha1"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/engine"
+)
+
+const nzb = `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file subject="video"><segments><segment bytes="123" number="1">example@news</segment></segments></file></nzb>`
+
+func TestUsenetDownload(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { together(s); s.Usenet = true; s.SeedHours = 72 })
+	film := r.seed("QUEUED.Film/Film.mkv", 2<<20)
+	r.seed("QUEUED.Film/note.txt", 50)
+	req := engine.AddRequest{File: []byte(nzb), NZB: "QUEUED.Film.nzb", Category: "radarr", Paused: true}
+	hash, err := r.eng.Add(req)
+	if err != nil || hash != fmt.Sprintf("%x", sha1.Sum([]byte(nzb))) {
+		t.Fatal(hash, err)
+	}
+	if _, err := r.eng.Add(req); err != nil || len(r.eng.List()) != 1 {
+		t.Fatal("duplicate", err)
+	}
+	r.stop()
+	r.start(func(s *engine.Settings) { s.SeedHours = 72 })
+	if err := r.eng.SetPaused(hash, false); err != nil {
+		t.Fatal(err)
+	}
+	r.until("TorBox queue", 10*time.Second, r.phase(hash, engine.Remote))
+	if v, _ := r.eng.Item(hash); v.Source != "usenet" || v.Provider != "torbox" || v.Name != "QUEUED.Film" {
+		t.Fatal(v)
+	}
+	r.until("aria2", 35*time.Second, r.phase(hash, engine.Done))
+	r.same("radarr/QUEUED.Film/Film.mkv", film)
+	stats := r.stats("all")
+	if stats.Done != 1 || stats.Received != int64(len(film)) || len(stats.Biggest) != 1 || stats.Biggest[0].Source != engine.Usenet || stats.Biggest[0].Provider != "torbox" {
+		t.Error(stats.Biggest, stats.Done, stats.Received)
+	}
+	shared, boxes := r.eng.Shared(t.Context())
+	if len(shared) != 0 || len(boxes) != 2 || r.eng.SeedCount() != 0 || len(r.eng.DebridClients()) != 2 {
+		t.Fatal("NZB counted as a torrent", shared, boxes)
+	}
+	if err := r.eng.Delete(hash, true); err != nil {
+		t.Fatal(err)
+	}
+	r.until("removed without sharing", 10*time.Second, func() bool { return len(r.fake.BoxNames()) == 0 })
+	calls := r.fake.Calls()
+	for _, p := range []string{"createusenetdownload", "requestdl", "mylist", "myitem", "controlusenetdownload"} {
+		if calls["torbox/usenet/"+p] == 0 {
+			t.Errorf("%s was not called", p)
+		}
+	}
+}
+
+func TestUsenetRequiresTorBox(t *testing.T) {
+	r := newRig(t, together)
+	req := engine.AddRequest{NZB: "Film.nzb", File: []byte(nzb)}
+	if _, err := r.eng.Add(req); err == nil {
+		t.Fatal("Usenet enabled by default")
+	}
+	r.eng.Config.Update(func(s *engine.Settings) error { s.Usenet = true; s.CachedOnly = true; return nil })
+	for _, bad := range []string{"<html/>", "<nzb/>", "<nzb><file>", "<nzb><file><segments><segment/></segments></file></nzb>"} {
+		if _, err := r.eng.Add(engine.AddRequest{NZB: "x.nzb", File: []byte(bad)}); err == nil || !strings.Contains(err.Error(), "NZB") {
+			t.Error(bad, err)
+		}
+	}
+	r.seed("SLOW.mkv", 200)
+	req.NZB = "SLOW.mkv.nzb"
+	if _, err := r.eng.Add(req); err == nil || !strings.Contains(err.Error(), "cache") {
+		t.Fatal(err)
+	}
+	req.Paused = true
+	hash, err := r.eng.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.SetDebrid(t.Context(), "debridlink", "test", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.SetPaused(hash, false); err != nil {
+		t.Fatal(err)
+	}
+	r.until("waiting for TorBox", 8*time.Second, func() bool {
+		v, _ := r.eng.Item(hash)
+		return v.Phase == engine.Pending && strings.Contains(v.Notice, "TorBox")
+	})
+	if _, err := r.eng.Add(req); err == nil {
+		t.Error("allowed another NZB without TorBox")
+	}
+	if len(r.fake.Names()) != 0 || r.fake.Calls()["POST /seedbox/add"] > 0 {
+		t.Error("NZB sent to Debrid-Link")
+	}
+}
+
+func TestUsenetFailureAndRetry(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { onTorBox(s); s.Usenet = true })
+	r.seed("FAILED.mkv", 200)
+	h, err := r.eng.Add(engine.AddRequest{File: []byte(nzb), NZB: "FAILED.mkv.nzb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.until("remote failure", 10*time.Second, r.phase(h, engine.Failed))
+	if v, _ := r.eng.Item(h); v.ErrorKind != engine.FailRejected || v.Error == "" {
+		t.Error(v)
+	}
+	if err := r.eng.Retry(h); err != nil {
+		t.Fatal(err)
+	}
+	r.until("retry", 10*time.Second, func() bool { return r.fake.Calls()["torbox/usenet/createusenetdownload"] >= 2 })
+	r.until("new failure after retry", 6*time.Second, r.phase(h, engine.Failed))
+	if !slices.Equal(r.fake.BoxNames(), []string{"FAILED.mkv"}) {
+		t.Error(r.fake.BoxNames())
+	}
+}
+
+func TestUsenetExistingNZB(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { onTorBox(s); s.Usenet = true })
+	film := r.seed("Film.mkv", 200)
+	user := r.eng.DebridClients()[0].(interface{ Usenet() debrid.Client }).Usenet()
+	if _, err := user.Add(t.Context(), debrid.Request{Name: "Film.mkv", File: []byte(nzb)}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.eng.Add(engine.AddRequest{File: []byte(nzb), NZB: "Film.mkv.nzb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.until("reused", 15*time.Second, r.phase(h, engine.Done))
+	r.same("Film/Film.mkv", film)
+	if err := r.eng.Delete(h, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.fake.BoxNames()) != 1 || r.fake.Calls()["torbox/usenet/controlusenetdownload"] != 0 {
+		t.Fatal("foreign NZB deleted")
+	}
+}

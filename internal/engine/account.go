@@ -15,6 +15,7 @@ import (
 
 // seedbox is an account in use, with what the engine knows of it.
 type seedbox struct {
+	source   string // services can reuse IDs across inventories
 	dl       debrid.Client
 	account  string // on every item and removal that belongs to it
 	rejected map[string]rejection
@@ -89,13 +90,24 @@ func (e *Engine) Service(id string) debrid.Client {
 // Services returns every service the user can choose, without key.
 func (e *Engine) Services() []debrid.Client { return e.services }
 
+func (e *Engine) boxesFor(source string) []*seedbox {
+	var boxes []*seedbox
+	for _, b := range e.boxes {
+		if b.source == source {
+			boxes = append(boxes, b)
+		}
+	}
+	return boxes
+}
+
 // DebridClients returns those in use, the main one first. Even a paginated
 // request uses just one key.
 func (e *Engine) DebridClients() []debrid.Client {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]debrid.Client, len(e.boxes))
-	for i, b := range e.boxes {
+	boxes := e.boxesFor("")
+	out := make([]debrid.Client, len(boxes))
+	for i, b := range boxes {
 		out[i] = b.dl
 	}
 	return out
@@ -113,14 +125,22 @@ func (e *Engine) openAccounts() error {
 			continue
 		}
 		access := set.Debrid(id)
-		b := e.seedbox(dl.Endpoint() + "/" + access.Scope)
-		if b == nil {
-			b = &seedbox{dl: dl.ForAccount(access.Key), account: dl.Endpoint() + "/" + access.Scope, rejected: map[string]rejection{}}
-			errs = errors.Join(errs, e.restoreLimits(b))
-		} else {
-			b.dl = b.dl.WithKey(access.Key)
+		open := func(dl debrid.Client, source, account string) {
+			b := e.seedbox(account)
+			if b == nil {
+				b = &seedbox{dl: dl.ForAccount(access.Key), source: source, account: account, rejected: map[string]rejection{}}
+				errs = errors.Join(errs, e.restoreLimits(b))
+			} else {
+				b.dl = b.dl.WithKey(access.Key)
+			}
+			boxes = append(boxes, b)
 		}
-		boxes = append(boxes, b)
+		account := dl.Endpoint() + "/" + access.Scope
+		open(dl, "", account)
+		// Keep following accepted NZBs even after the user disables new ones.
+		if u, ok := dl.(interface{ Usenet() debrid.Client }); ok {
+			open(u.Usenet(), Usenet, account+"/usenet")
+		}
 	}
 	e.boxes = boxes
 	return errs
@@ -176,9 +196,14 @@ func (e *Engine) SetDebrid(ctx context.Context, provider, key, identity string, 
 func (e *Engine) moveFrom(before []*seedbox) {
 	var names []string
 	for _, b := range e.boxes {
-		names = append(names, b.dl.Name())
-		if len(e.boxes) > 1 && !slices.Contains(before, b) {
+		if b.source == "" {
+			names = append(names, b.dl.Name())
+		}
+		if len(e.boxesFor(b.source)) > 1 && !slices.Contains(before, b) {
 			for _, o := range e.boxes { // it may accept what the others refused
+				if o.source != b.source {
+					continue
+				}
 				clear(o.rejected)
 				e.saveRejected(o)
 			}
@@ -201,7 +226,7 @@ func (e *Engine) moveFrom(before []*seedbox) {
 }
 
 func (it *Item) resetAccount() {
-	it.Account, it.RemoteID, it.Owned, it.Submitting = "", "", false, false
+	it.Account, it.RemoteID, it.RemoteHash, it.Owned, it.Submitting = "", "", "", false, false
 	if it.Phase == Done || it.Removing != nil || it.Phase == Local && it.busy {
 		return
 	}
@@ -255,8 +280,9 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 	if b := e.seedbox(it.Account); b != nil && it.Submitting {
 		return []*seedbox{b} // the previous request may have succeeded
 	}
+	boxes := e.boxesFor(it.Source)
 	order := map[*seedbox]int{}
-	for _, b := range e.boxes {
+	for _, b := range boxes {
 		if it.RemoteID != "" && it.Account == b.account || slices.ContainsFunc(e.removals, func(r removal) bool { return r.Account == b.account && r.Hash == it.Hash }) {
 			order[b] = -1
 			continue
@@ -267,8 +293,8 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 			}
 		}
 	}
-	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
-	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
+	inUse := slices.ContainsFunc(boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
+	out := slices.DeleteFunc(boxes, func(b *seedbox) bool {
 		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
 	})
 	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
@@ -276,10 +302,10 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 }
 
 // nextFree returns the quota that ends first, but for that of an account.
-func (e *Engine) nextFree(but *seedbox) rejection {
+func (e *Engine) nextFree(but *seedbox, source string) rejection {
 	var first rejection
 	for _, b := range e.boxes {
-		if b != but && b.full() && (first.Until.IsZero() || b.quota.Until.Before(first.Until)) {
+		if b.source == source && b != but && b.full() && (first.Until.IsZero() || b.quota.Until.Before(first.Until)) {
 			first = b.quota
 		}
 	}

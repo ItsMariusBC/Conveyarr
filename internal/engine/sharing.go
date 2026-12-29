@@ -70,6 +70,9 @@ func (p Plan) end(done time.Time) time.Time {
 
 // due reports whether the torrent may leave its seedbox.
 func (r removal) due(set Settings, ratio float64) bool {
+	if r.Source != "" {
+		return set.RemoveRemote
+	}
 	switch r.Plan.Mode {
 	case PlanKeep:
 		return false
@@ -200,12 +203,12 @@ func (e *Engine) SeedCount() int {
 	defer e.mu.Unlock()
 	n := 0
 	for _, it := range e.items {
-		if e.seedbox(it.Account) != nil && it.RemoteID != "" && it.Owned && it.Phase == Done {
+		if it.Source == "" && e.seedbox(it.Account) != nil && it.RemoteID != "" && it.Owned && it.Phase == Done {
 			n++
 		}
 	}
 	for _, r := range e.removals {
-		if b := e.seedbox(r.Account); b != nil && !r.DoneAt.IsZero() && !r.due(set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
+		if b := e.seedbox(r.Account); r.Source == "" && b != nil && !r.DoneAt.IsZero() && !r.due(set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
 			n++
 		}
 	}
@@ -357,7 +360,7 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 // Shared lists every torrent of the accounts in use.
 func (e *Engine) Shared(ctx context.Context) ([]Shared, []Box) {
 	e.mu.Lock()
-	boxes := slices.Clone(e.boxes)
+	boxes := e.boxesFor("")
 	e.mu.Unlock()
 	out, status := []Shared{}, make([]Box, len(boxes))
 	var wg sync.WaitGroup
@@ -775,7 +778,7 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		r.Plan.Mode = PlanKeep // the settings would remove it at once
 	}
 	accounts := e.choose(&Item{Hash: meta.Hash, Want: r.Provider}, set, nil)
-	refused := e.nextFree(nil).Message
+	refused := e.nextFree(nil, "").Message
 	e.mu.Unlock()
 	if len(accounts) == 0 {
 		return "", errors.New(cmp.Or(refused, "aucun débrideur configuré"))

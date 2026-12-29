@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 // Record describes a transfer when it leaves the queue.
 type Record struct {
+	Source         string `json:"source,omitempty"`
 	Name           string `json:"name"`
 	Category       string `json:"category"`
 	Provider       string `json:"provider,omitempty"`
@@ -439,7 +441,7 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 
 func record(it *Item, tracked bool) Record {
 	total, _ := it.size()
-	r := Record{Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: *it.Removing}
+	r := Record{Source: it.Source, Name: it.Name, Category: it.Category, Size: total, Cached: it.Cached, Error: it.Error, EndedAt: time.Now().Unix(), Result: "removed", DeleteFiles: *it.Removing}
 	switch {
 	case it.Imported:
 		r.Result = "imported"
@@ -469,7 +471,7 @@ func (e *Engine) Status() Status {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := Status{Debrids: []DebridStatus{}, AriaReady: e.Aria.Ready(), DiskFree: free, DiskTotal: total}
-	for _, b := range e.boxes {
+	for _, b := range e.boxesFor("") {
 		s.Debrids = append(s.Debrids, DebridStatus{ID: b.dl.ID(), Error: b.err, Full: b.full()})
 	}
 	return s
@@ -575,22 +577,28 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 
 	// Reports take priority over history, with a separate time budget.
 	var imports []arrJob
-	var checked, connected bool
-	var client string
+	clients := map[string]string{}
 	for _, j := range jobs {
 		if j.failure == "" {
 			imports = append(imports, j)
 			continue
 		}
 		q := queue[j.it.Hash]
-		if !checked && q.ID > 0 {
-			_, client, connected, err = inst.ClientStatus(ctx, arr.Endpoint{URL: set.PublicURL, Username: set.ClientUser})
+		protocol := cmp.Or(j.it.Source, "torrent")
+		if _, checked := clients[protocol]; !checked && q.ID > 0 {
+			status := inst.ClientStatus
+			if protocol == Usenet {
+				status = inst.SABStatus
+			}
+			_, name, connected, err := status(ctx, arr.Endpoint{URL: set.PublicURL})
+			clients[protocol] = ""
 			if err != nil {
 				slog.Warn("client impossible à vérifier", "app", inst.Name, "err", err)
+			} else if connected {
+				clients[protocol] = name
 			}
-			checked = true
 		}
-		e.reportBad(inst, j, q, connected && q.Reportable(client, j.it.AddedAt), set.PublicURL)
+		e.reportBad(inst, j, q, q.Reportable(clients[protocol], protocol, j.it.AddedAt), set.PublicURL)
 	}
 	if len(imports) == 0 {
 		return
