@@ -49,14 +49,17 @@ func (it *Item) excluded(set Settings) {
 	for _, f := range it.Files {
 		ext := strings.ToLower(path.Ext(f.Path))
 		useful = useful || mediaFile(app.Kind, ext)
-		if slices.Contains(set.IgnoreExt, strings.TrimPrefix(ext, ".")) && !slices.Contains(excluded, ext) {
+		if ext != "" && set.excludes(ext) && !slices.Contains(excluded, ext) {
 			excluded = append(excluded, ext)
 		}
 	}
-	list := strings.Join(excluded, ", ")
-	if useful {
-		it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent ("+list+"). Corrige les extensions, puis réessaie.")
+	list := ""
+	if len(excluded) != 0 {
+		list = " (" + strings.Join(excluded, ", ") + ")"
+	}
+	if useful || len(set.AllowExt) != 0 {
+		it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce torrent"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
 		return
 	}
-	it.setFailed(FailNoFiles, "Ce torrent ne contient que des fichiers exclus ("+list+").")
+	it.setFailed(FailNoFiles, "Ce torrent ne contient que des fichiers exclus"+list+".")
 }

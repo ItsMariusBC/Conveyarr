@@ -420,6 +420,10 @@ type publicSettings struct {
 	Connections   int      `json:"connections"`
 	MinSplitMB    int      `json:"minSplitMB"`
 	LimitKB       int      `json:"limitKB"`
+	AutoFetch     bool     `json:"autoFetch"`
+	FetchCategory string   `json:"fetchCategory"`
+	MinVideoMB    int      `json:"minVideoMB"`
+	AllowExt      []string `json:"allowExt"`
 	IgnoreExt     []string `json:"ignoreExt"`
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
@@ -468,6 +472,8 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		Provider: set.Provider, SavedKeys: saved, Together: set.Together,
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
 		BlockedMinutes: set.BlockedMinutes, StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
+		AutoFetch: !set.FetchSince.IsZero(), FetchCategory: set.FetchCategory,
+		MinVideoMB: set.MinVideoMB, AllowExt: append([]string{}, set.AllowExt...),
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
@@ -490,6 +496,18 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The initial account inventory can take time. Read the other settings
+	// again afterwards, under the usual lock.
+	var change struct{ AutoFetch bool }
+	var since time.Time
+	if json.Unmarshal(raw, &change) == nil && change.AutoFetch && s.Engine.Config.Get().FetchSince.IsZero() {
+		var err error
+		since, err = s.Engine.PrepareFetch(r.Context())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	s.tuningMu.Lock()
 	defer s.tuningMu.Unlock()
 	// Decode over the current values so a missing field stays untouched.
@@ -503,6 +521,13 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if key := strings.TrimSpace(in.DebridKey); key != "" || in.Provider != current.Provider || in.Together != current.Together {
 		s.saveKey(w, r, in.Provider, cmp.Or(key, current.Debrid(in.Provider).Key), in.Together)
 		return
+	}
+	in.FetchCategory = strings.TrimSpace(in.FetchCategory)
+	if in.AutoFetch && (current.FetchSince.IsZero() || current.FetchCategory != in.FetchCategory) {
+		if err := s.Engine.AddCategory(in.FetchCategory); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
 		address, err := in.alertAddress(*set)
@@ -518,6 +543,16 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
+		if !in.AutoFetch {
+			set.FetchSince = time.Time{}
+		} else if set.FetchSince.IsZero() {
+			if since.IsZero() {
+				return errors.New("réglages modifiés, réessaie")
+			}
+			set.FetchSince = since
+		}
+		set.FetchCategory = in.FetchCategory
+		set.MinVideoMB, set.AllowExt = in.MinVideoMB, in.AllowExt
 		set.MinSplitMB, set.LimitKB, set.IgnoreExt, set.SkipSamples = in.MinSplitMB, in.LimitKB, in.IgnoreExt, in.SkipSamples
 		return nil
 	})
