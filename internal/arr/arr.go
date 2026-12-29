@@ -41,7 +41,10 @@ type Instance struct {
 	SABID      int    `json:"sabId,omitempty"`
 	Provider   string `json:"provider,omitempty"`
 	CachedOnly *bool  `json:"cachedOnly,omitempty"` // nil inherits the general setting
+	Streaming  bool   `json:"streaming,omitempty"`
 }
+
+func (i Instance) CanStream() bool { return i.Kind == Radarr || i.Kind == Sonarr || i.Kind == Whisparr }
 
 // Imports reports whether the application imports files (Prowlarr does not).
 func (i Instance) Imports() bool {

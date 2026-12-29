@@ -40,12 +40,14 @@ func badRelease(kind string) bool {
 
 // File is one file of a torrent.
 type File struct {
-	ID      string  `json:"id"`
-	Path    string  `json:"path"`
-	Size    int64   `json:"size"`
-	Percent float64 `json:"percent"` // on the seedbox
-	Skip    bool    `json:"skip"`
-	Done    bool    `json:"done"`
+	Strm     string  `json:"strm,omitempty"`
+	StrmSize int64   `json:"strmSize,omitempty"`
+	ID       string  `json:"id"`
+	Path     string  `json:"path"`
+	Size     int64   `json:"size"`
+	Percent  float64 `json:"percent"` // on the seedbox
+	Skip     bool    `json:"skip"`
+	Done     bool    `json:"done"`
 	// Completed is the number of bytes on this side. aria2 knows better, this
 	// only fills the gap after a restart.
 	Completed int64 `json:"completed,omitempty"`
@@ -74,6 +76,10 @@ func (f *File) ready() bool { return !f.Skip && !f.Done && (f.empty || f.Percent
 
 // Item is a transfer handled by Conveyarr.
 type Item struct {
+	KeepID        string    `json:"keepId,omitempty"`
+	KeepRequested time.Time `json:"keepRequested,omitzero"`
+	StreamID      string    `json:"streamId,omitempty"`
+
 	Source     string `json:"source,omitempty"`     // empty for torrents, including older databases
 	RemoteHash string `json:"remoteHash,omitempty"` // TorBox identifies NZBs independently
 
@@ -220,7 +226,7 @@ func (it *Item) stuck() bool {
 
 func (it *Item) needsURL() bool {
 	for _, f := range it.Files {
-		if f.ready() && f.url == "" && f.GID == "" && !f.empty {
+		if !it.streamVideo(f) && f.ready() && f.url == "" && f.GID == "" && !f.empty {
 			return true
 		}
 	}
@@ -229,6 +235,8 @@ func (it *Item) needsURL() bool {
 
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
+	Keeping       bool       `json:"-"`
+	Streaming     bool       `json:"streaming,omitempty"`
 	Source        string     `json:"source,omitempty"`
 	Hash          string     `json:"hash"`
 	HashV2        string     `json:"-"`
@@ -304,7 +312,9 @@ func (e *Engine) view(it *Item) View {
 func (e *Engine) itemView(it *Item, details bool) View {
 	total, have := it.size()
 	v := View{
-		Source: it.Source, Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
+		Keeping:   it.KeepID != "",
+		Streaming: it.StreamID != "",
+		Source:    it.Source, Hash: it.Hash, HashV2: it.HashV2, Name: it.Name, Category: it.Category, Tags: append([]string{}, it.Tags...),
 		Private: it.Private, Phase: it.Phase, Paused: it.Paused, Cached: it.Cached, Priority: it.Priority,
 		NeedsSharing: it.Plan.needsSharing(), FromAccount: it.FromAccount,
 		Size: total, Completed: have, RemotePercent: it.RemotePercent, RemoteSpeed: it.remoteSpeed, Peers: it.peers,
@@ -348,6 +358,9 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		}
 		if !details {
 			continue
+		}
+		if it.Phase == Done {
+			f = f.output()
 		}
 		fv := FileView{Path: f.Path, Size: f.Size, Completed: min(f.Completed, f.Size), Remote: f.Percent, Speed: f.speed, Skip: f.Skip, Done: f.Done}
 		if f.Done {

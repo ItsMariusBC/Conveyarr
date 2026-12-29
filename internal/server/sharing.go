@@ -179,6 +179,13 @@ func checkEdit(e *debrid.Edit, targets int) error {
 
 // addOptions reads what the user chose for one addition.
 func addOptions(r *http.Request, req *engine.AddRequest) error {
+	if raw := r.FormValue("streaming"); raw != "" {
+		if raw != "true" && raw != "false" {
+			return errors.New("choix de lecture invalide")
+		}
+		v := raw == "true"
+		req.Streaming = &v
+	}
 	req.Provider, req.Choose = r.FormValue("provider"), r.FormValue("choose") == "1"
 	if raw := r.FormValue("plan"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &req.Plan); err != nil {

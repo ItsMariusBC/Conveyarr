@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, debrids, inUse, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
 import { applications } from '../applications'
 import { StatusBadge, type Status } from '../Belt'
+import { Playback, canStream } from '../Playback'
 import { KeyField } from '../KeyField'
 import { Bone, Button, Dialog, Field, Icon, IconButton, Note, TextField, useToast } from '../ui'
 import { SearchWarning, type Redownload } from './AppActions'
@@ -203,7 +204,7 @@ function AppRow({ app, publicURL, pending, auto, onConnect, onEdit, onRemove, on
             <StatusBadge status={badge} />
           </p>
           <p className="mt-0.5 text-muted wrap-anywhere @xl:truncate">
-            {[app.url, `catégorie ${app.category}`, status?.version && `version ${status.version}`].filter(Boolean).join(' · ')}
+            {[app.url, app.streaming && 'En streaming', `catégorie ${app.category}`, status?.version && `version ${status.version}`].filter(Boolean).join(' · ')}
           </p>
           {problem && <p className="mt-0.5 text-error wrap-anywhere">{problem}</p>}
         </div>
@@ -280,6 +281,7 @@ function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig>
   const [name, setName] = useState(app.name ?? label)
   const [url, setURL] = useState(app.url ?? '')
   const [apiKey, setKey] = useState('')
+  const [streaming, setStreaming] = useState(!!app.streaming)
   const [category, setCategory] = useState(app.category ?? '')
   const [provider, setProvider] = useState(app.provider ?? '')
   const [cache, setCache] = useState(app.cachedOnly?.toString() ?? '')
@@ -291,7 +293,7 @@ function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig>
     setError(undefined)
     try {
       checkAddress(url)
-      const { id } = await api<{ id: string }>('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category, provider, cachedOnly: cache === '' ? null : cache === 'true' })
+      const { id } = await api<{ id: string }>('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category, streaming, provider, cachedOnly: cache === '' ? null : cache === 'true' })
       await reload(id)
       onClose()
     } catch (e) {
@@ -342,6 +344,7 @@ function AppDialog({ app, settings, onClose, reload }: { app: Partial<AppConfig>
             </Field>
           </>
         )}
+        {canStream(app.kind) && <Playback streaming={streaming} onChange={setStreaming} />}
         {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
         {error && (
           <Note tone="bad">
