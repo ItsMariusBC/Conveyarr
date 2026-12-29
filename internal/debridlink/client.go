@@ -341,7 +341,9 @@ func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
 }
 
 // Actions implements debrid.Client.
-func (c *Client) Actions() []string { return []string{debrid.ActionChoose} }
+func (c *Client) Actions() []string {
+	return []string{debrid.ActionChoose, debrid.ActionShare, debrid.ActionZip}
+}
 
 // Do implements debrid.Client.
 func (c *Client) Do(context.Context, string, string) error { return debrid.ErrUnsupported }

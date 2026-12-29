@@ -538,7 +538,7 @@ func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
 
 // Actions implements debrid.Client.
 func (c *Client) Actions() []string {
-	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport}
+	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport, debrid.ActionShare, debrid.ActionZip}
 }
 
 // Do implements debrid.Client.
