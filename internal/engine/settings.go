@@ -50,6 +50,10 @@ type Settings struct {
 	MinSplitMB    int `json:"minSplitMB"`
 	LimitKB       int `json:"limitKB"`
 
+	// FetchSince is zero while new account downloads stay on the service.
+	FetchSince    time.Time `json:"fetchSince,omitzero"`
+	FetchCategory string    `json:"fetchCategory,omitempty"`
+
 	MinVideoMB  int      `json:"minVideoMB"`
 	AllowExt    []string `json:"allowExt"`
 	IgnoreExt   []string `json:"ignoreExt"`

@@ -38,7 +38,7 @@ type CleanupRow struct {
 func (e *Engine) candidate(b *seedbox, t debrid.Torrent, set Settings) (CleanupRow, bool) {
 	hash, err := torrent.NormalizeHash(t.Hash)
 	row := CleanupRow{Name: cmp.Or(t.Name, hash, "Sans nom"), Provider: b.dl.ID(), box: b, id: t.ID, hash: hash, created: t.Created}
-	if e.items[e.resolveHash(hash)] != nil || e.deleting[hash] || t.Waiting || !remoteComplete(t.Status, t.Percent) && !t.Failed {
+	if e.usesTorrent(b, hash, t.ID) || t.Waiting || !remoteComplete(t.Status, t.Percent) && !t.Failed {
 		return row, false
 	}
 	var saved sharing
@@ -63,7 +63,10 @@ func (e *Engine) candidate(b *seedbox, t debrid.Torrent, set Settings) (CleanupR
 		owed.extend(set)
 		switch {
 		case owed.After.After(time.Now()) || owed.SeedMinutes > 0 && owed.DoneAt.IsZero():
-			row.Reason = "Durée minimale de partage non confirmée ou encore en cours."
+			row.Reason = "La durée minimale de partage reste à vérifier."
+			if owed.Private {
+				row.Reason = "Torrent privé, durée minimale de partage à respecter."
+			}
 		case owed.Plan.Mode != "" && !owed.due(set, t.Ratio):
 			row.Reason = "Tu as choisi de poursuivre le partage."
 		}
@@ -73,12 +76,17 @@ func (e *Engine) candidate(b *seedbox, t debrid.Torrent, set Settings) (CleanupR
 
 // Check every importer. One remaining episode vetoes the whole pack.
 func checkLibrary(ctx context.Context, apps []arr.Instance, rows []CleanupRow) []CleanupRow {
+	if len(rows) == 0 {
+		return rows
+	}
+	unknown := "Aucun Radarr ou Sonarr configuré."
 	used := map[string]bool{}
 	absent, doubt := map[string]string{}, map[string]string{}
 	for _, app := range apps {
 		if !app.Imports() {
 			continue
 		}
+		unknown = "Empreinte inconnue de Radarr et Sonarr."
 		queue, err := app.Queue(ctx)
 		checked := map[string]bool{}
 		for _, row := range rows {
@@ -102,7 +110,7 @@ func checkLibrary(ctx context.Context, apps []arr.Instance, rows []CleanupRow) [
 			case state == arr.Present:
 				used[h] = true
 			case state == arr.Missing:
-				absent[h] = app.Name + " connaît cette empreinte et ne trouve plus de fichier."
+				absent[h] = app.Name + " connaît cette empreinte et ne trouve aucun fichier."
 			}
 		}
 	}
@@ -113,7 +121,7 @@ func checkLibrary(ctx context.Context, apps []arr.Instance, rows []CleanupRow) [
 		}
 		row.Reason = cmp.Or(row.Reason, doubt[row.hash])
 		row.Eligible = row.Reason == "" && absent[row.hash] != ""
-		row.Reason = cmp.Or(row.Reason, absent[row.hash], "Empreinte inconnue de Radarr et Sonarr.")
+		row.Reason = cmp.Or(row.Reason, absent[row.hash], unknown)
 		out = append(out, row)
 	}
 	return out
@@ -152,7 +160,7 @@ var errPreview = errors.New("la sélection a changé, relance l’aperçu")
 func (e *Engine) ConfirmCleanup(ctx context.Context, id string, selection []int) (int, error) {
 	e.mu.Lock()
 	p := e.cleanup
-	if p == nil || p.ID != id || len(selection) == 0 {
+	if p == nil || p.ID != id || len(selection) == 0 || !slices.Equal(p.apps, e.Config.Get().Arrs) {
 		e.mu.Unlock()
 		return 0, errPreview
 	}
@@ -210,7 +218,7 @@ func (e *Engine) cleanAccount(ctx context.Context, b *seedbox, group map[string]
 	if slices.Contains(e.boxes, b) && slices.Equal(apps, set.Arrs) && ctx.Err() == nil {
 		for _, t := range ts {
 			r, selected := group[t.ID]
-			if !selected || !strings.EqualFold(t.Hash, r.hash) || t.Created != r.created || t.Name != "" && t.Name != r.Name {
+			if !selected || !strings.EqualFold(t.Hash, r.hash) || t.Created != r.created || cmp.Or(t.Name, r.hash) != r.Name {
 				continue
 			}
 			if row, ok := e.candidate(b, t, set); ok && row.Reason == "" {
@@ -221,6 +229,12 @@ func (e *Engine) cleanAccount(ctx context.Context, b *seedbox, group map[string]
 	if len(ids) != len(group) {
 		e.mu.Unlock()
 		return 0, errPreview
+	}
+	for _, r := range group {
+		if err := e.ignoreFetch(r.hash); err != nil {
+			e.mu.Unlock()
+			return 0, err
+		}
 	}
 	for _, r := range group {
 		e.deleting[r.hash] = true

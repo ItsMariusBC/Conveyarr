@@ -163,7 +163,7 @@ func planFiles(remote []debrid.File, set Settings) []*File {
 		}
 		out[i] = &File{
 			ID: f.ID, Path: rel, Size: f.Size, Percent: f.Percent, url: f.URL,
-			Skip: set.excludes(ext) || videoExt[ext] && f.Size>>20 < int64(set.MinVideoMB),
+			Skip: set.excludes(ext) || set.MinVideoMB > 0 && videoExt[ext] && f.Size>>20 < int64(set.MinVideoMB),
 		}
 	}
 	if set.SkipSamples && realVideo {

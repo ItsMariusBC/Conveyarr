@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { api, inUse, message, names, type Settings } from '../api'
 import { useToast } from '../ui'
 import { Group, SectionForm, Setting, TextSetting, Toggle } from './SettingsParts'
@@ -79,13 +79,14 @@ function useValues({ settings, reload, changes, setChanges }: Props) {
       )}
     </Setting>
   )
-  const toggle = (k: 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples' | 'makeRoom', label: string, hint: string) => (
+  const toggle = (k: 'autoFetch' | 'autoBlocklist' | 'cachedOnly' | 'removeRemote' | 'skipSamples' | 'makeRoom', label: string, hint: string) => (
     <Toggle label={label} hint={hint} checked={s[k]} onChange={(checked) => set(k, checked)} />
   )
   return { s, set, amount, toggle, form: { onSave: save, onCancel: cancel, changed: changed.length > 0, busy, conflict, error } }
 }
 
-export function Downloads(props: Props) {
+export function Downloads(props: Props & { categories: string[] }) {
+  const list = useId()
   const { s, set, amount, toggle, form } = useValues(props)
   return (
     <SectionForm id="telechargement" hidden={props.hidden} {...form}>
@@ -100,6 +101,13 @@ export function Downloads(props: Props) {
         {amount('stallMinutes', 'Abandonner un torrent sans progression après', 10080, { unit: 'min', hint: `Sur ${names(inUse(props.settings))}. 0 pour ne jamais abandonner.` })}
         {toggle('autoBlocklist', 'Signaler les échecs à Radarr ou Sonarr', 'Ils passent en liste noire, et l’application peut relancer une recherche.')}
       </Group>
+      <Group title="Ajouts sur le compte">
+        {toggle('autoFetch', 'Télécharger les nouveaux torrents du compte', `Uniquement ceux que tu ajoutes directement sur ${names(inUse(props.settings))} après l’activation. Les torrents retirés ici ne reviennent pas.`)}
+        {s.autoFetch && (
+          <TextSetting label="Catégorie de destination" hint="Choisis une catégorie ou saisis un nouveau nom. Laisse vide pour le dossier principal." list={list} value={s.fetchCategory} onChange={(e) => set('fetchCategory', e.target.value)} />
+        )}
+      </Group>
+      <datalist id={list}>{props.categories.map((name) => <option key={name} value={name} />)}</datalist>
       <Group title="Fichiers">
         {toggle('skipSamples', 'Ignorer les extraits vidéo', 'Seulement si le torrent contient une autre vidéo qui n’est pas un extrait.')}
         {amount('minVideoMB', 'Taille minimale par vidéo', undefined, { unit: 'Mio', hint: '0 pour tout garder. Les sous-titres ne sont pas concernés.' })}

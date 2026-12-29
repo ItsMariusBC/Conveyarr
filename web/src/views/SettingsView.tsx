@@ -103,7 +103,7 @@ export function SettingsView({ section, state, refreshState, session }: {
             <Section id="applications" hidden={current?.id !== 'applications'}>
               <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
             </Section>
-            <Downloads settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
+            <Downloads categories={state?.categories ?? []} settings={data} reload={reload} changes={changes} setChanges={setChanges} hidden={current?.id !== 'telechargement'} />
             <Seeding settings={data} reload={reload} changes={seeding} setChanges={setSeeding} hidden={current?.id !== 'partage'} />
             <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
             <Section id="compte" hidden={current?.id !== 'compte'}>
@@ -149,6 +149,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
         <>
           <Group title="Vitesse">{amount}{amount}{amount}{amount}</Group>
           <Group title="Torrents">{toggle}{amount}{toggle}</Group>
+          <Group title="Ajouts sur le compte">{toggle}</Group>
           <Group title="Fichiers">{toggle}{amount}{text}{text}</Group>
         </>
       )

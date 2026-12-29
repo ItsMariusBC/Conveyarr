@@ -92,9 +92,10 @@ type Item struct {
 	Account       string        `json:"account,omitempty"`
 	Submitting    bool          `json:"submitting,omitempty"`
 	RemoteID      string        `json:"remoteId,omitempty"`
-	Owned         bool          `json:"owned,omitempty"`      // Conveyarr added it to the seedbox
-	Cached        bool          `json:"cached,omitempty"`     // the seedbox already had it
-	Incomplete    bool          `json:"incomplete,omitempty"` // waiting for the rest of the file list
+	FromAccount   bool          `json:"fromAccount,omitempty"` // follow this ID without submitting a magnet
+	Owned         bool          `json:"owned,omitempty"`       // Conveyarr added it to the seedbox
+	Cached        bool          `json:"cached,omitempty"`      // the seedbox already had it
+	Incomplete    bool          `json:"incomplete,omitempty"`  // waiting for the rest of the file list
 	RemotePercent float64       `json:"remotePercent"`
 	Idle          time.Duration `json:"idle,omitempty"`
 	Resubmits     int           `json:"resubmits,omitempty"`

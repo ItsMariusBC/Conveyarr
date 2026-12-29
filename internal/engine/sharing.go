@@ -108,6 +108,7 @@ type inventoried struct {
 	torrents []debrid.Torrent
 	err      error
 	at       time.Time
+	fetched  time.Time            // last list checked for new downloads
 	changes  int                  // a list read during a change is already old
 	absent   map[string]time.Time // removals whose torrent was not in the list
 	sent     map[string]int64     // by each torrent, for the statistics
@@ -563,6 +564,8 @@ func (e *Engine) RemoveShared(ctx context.Context, targets []Target) []error {
 		e.mu.Lock()
 		if it, _ := e.owner(f.b, f.t); it != nil && it.Phase != Done {
 			errs[i] = errors.New("il est encore en cours de transfert, supprime-le depuis Transferts")
+		} else if err := e.ignoreFetch(f.t.Hash); err != nil {
+			errs[i] = err
 		} else {
 			groups[f.b], clients[f.b] = append(groups[f.b], wanted{i, f.t}), f.dl
 		}
@@ -809,6 +812,10 @@ func (e *Engine) shareOn(ctx context.Context, b *seedbox, r AddRequest, meta tor
 	}
 	if known != "" {
 		return fmt.Errorf("ce torrent est déjà sur %s", dl.Name())
+	}
+	// A timeout may leave a shared torrent behind without a removal record.
+	if err := e.ignoreFetch(meta.Hash, meta.HashV2); err != nil {
+		return err
 	}
 	add, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()

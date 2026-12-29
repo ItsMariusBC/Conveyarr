@@ -295,6 +295,8 @@ export interface Settings {
   connections: number
   minSplitMB: number
   limitKB: number
+  autoFetch: boolean
+  fetchCategory: string
   minVideoMB: number
   allowExt: string[]
   ignoreExt: string[]
