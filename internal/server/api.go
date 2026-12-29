@@ -90,6 +90,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	}))
 	s.sharingRoutes(private)
 	s.tokenRoutes(mux, private)
+	s.speedTestRoutes(private)
 	s.applicationRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
 	private("POST /api/alerts/seen", func(w http.ResponseWriter, r *http.Request) {

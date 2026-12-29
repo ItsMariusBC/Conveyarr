@@ -10,6 +10,7 @@ import { Alerts, places } from './SettingsAlerts'
 import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
 import { ChoiceBones, Group, LineBones, Section, sections, Setting, TextSetting, type SectionId } from './SettingsParts'
+import { SpeedGroup, SpeedTests } from './SpeedTests'
 
 function premium(a: Account) {
   if (a.type === 2) return 'Premium à vie'
@@ -103,6 +104,7 @@ export function SettingsView({ section, state, refreshState, session, version }:
           <>
             <Section id="debrideur" hidden={current?.id !== 'debrideur'}>
               <Debrids settings={data} state={state} reload={reload} />
+              <SpeedTests services={data.savedKeys} />
             </Section>
             <Section id="applications" hidden={current?.id !== 'applications'}>
               <Apps settings={data} reload={reload} hidden={current?.id !== 'applications'} />
@@ -140,6 +142,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
           {(state?.debrids.length ? state.debrids : [undefined]).map((d, i) => (
             <Group key={i} title={d ? debrids[d.id].name : <Bone className="my-1 w-24" />}>{small}{d?.account?.limits && small}<LineBones control="h-10! w-26" /></Group>
           ))}
+          <SpeedGroup><LineBones control="h-10! w-20" /></SpeedGroup>
         </>
       )
     case 'applications':

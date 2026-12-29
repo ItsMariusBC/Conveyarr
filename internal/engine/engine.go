@@ -48,6 +48,7 @@ type Engine struct {
 
 	alerts      alertBook
 	meter       meter
+	tests       speedTests
 	ariaSession string
 	publishing  bool
 
