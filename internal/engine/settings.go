@@ -78,6 +78,8 @@ type Settings struct {
 	// that the user's own password never leaves Conveyarr.
 	ClientUser string `json:"clientUser"`
 	ClientPass string `json:"clientPass"`
+	// TokenHash recognizes the token of the dashboards, if there is one.
+	TokenHash string `json:"tokenHash,omitempty"`
 }
 
 // DebridAccess is what Conveyarr remembers of a seedbox service.

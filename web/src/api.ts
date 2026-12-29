@@ -299,6 +299,8 @@ export interface Settings {
   skipSamples: boolean
   publicURL: string
   username: string
+  /** A dashboard can read the summary. */
+  hasToken: boolean
   downloadDir: string
   arrs: AppConfig[]
 }

@@ -89,6 +89,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	s.tokenRoutes(mux, private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
 	private("POST /api/alerts/seen", func(w http.ResponseWriter, r *http.Request) {
 		if in, ok := decode[struct {
@@ -419,6 +420,7 @@ type publicSettings struct {
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
 	Username      string   `json:"username"`
+	HasToken      bool     `json:"hasToken"`
 	DownloadDir   string   `json:"downloadDir"`
 
 	Arrs []publicArr `json:"arrs"`
@@ -464,7 +466,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
-		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
+		Username: set.Username, HasToken: set.TokenHash != "", DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
 }
 
