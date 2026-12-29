@@ -231,7 +231,7 @@ func (e *Engine) cleanAccount(ctx context.Context, b *seedbox, group map[string]
 		return 0, errPreview
 	}
 	for _, r := range group {
-		if err := e.ignoreFetch(r.hash); err != nil {
+		if err := e.ignoreFetch(r.hash, accountKey(b.account, r.id)); err != nil {
 			e.mu.Unlock()
 			return 0, err
 		}

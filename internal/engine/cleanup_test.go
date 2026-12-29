@@ -11,6 +11,7 @@ import (
 
 	"github.com/ItsMariusBC/Conveyarr/internal/arr"
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
 )
 
 func TestCleanupPreview(t *testing.T) {
@@ -113,5 +114,49 @@ func TestCleanupPreview(t *testing.T) {
 	}
 	if _, err := e.ConfirmCleanup(t.Context(), preview.ID, []int{pick}); err == nil || len(removed) != 1 {
 		t.Fatal("preview reused", err)
+	}
+}
+
+func TestCleanupPremiumize(t *testing.T) {
+	hash := strings.Repeat("a", 40)
+	var removed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/transfer/list":
+			fmt.Fprint(w, `{"status":"success","transfers":[{"id":"known","name":"Film","status":"finished"},{"id":"other","name":"Autre","status":"finished"}]}`)
+		case "/api/transfer/delete":
+			removed = append(removed, r.FormValue("id"))
+			fmt.Fprint(w, `{"status":"success"}`)
+		case "/api/v3/queue":
+			fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
+		case "/api/v3/history":
+			if !strings.EqualFold(r.URL.Query().Get("downloadId"), hash) {
+				t.Error("asked for an unknown hash")
+			}
+			fmt.Fprintf(w, `{"totalRecords":1,"records":[{"id":1,"downloadId":%q,"movie":{"movieFileId":0}}]}`, hash)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	e := fileEngine(t)
+	dl := premiumize.New(srv.URL)
+	e.Config.s.Provider, e.Config.s.DebridScope = dl.ID(), "test"
+	e.Config.s.Arrs = []arr.Instance{{Kind: arr.Radarr, URL: srv.URL, Name: "Films"}}
+	e.removals = []removal{{Account: dl.Endpoint() + "/test", ID: "known", Hash: hash}}
+	if !e.saveRemovals() {
+		t.Fatal("removal not saved")
+	}
+	e, err := New(e.db, e.Config, []debrid.Client{dl}, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.PreviewCleanup(t.Context())
+	if err != nil || len(p.Rows) != 2 || !p.Rows[0].Eligible || p.Rows[1].Eligible || len(removed) != 0 {
+		t.Fatal(p, err, removed)
+	}
+	n, err := e.ConfirmCleanup(t.Context(), p.ID, []int{0})
+	if err != nil || n != 1 || len(removed) != 1 || removed[0] != "known" || len(e.removals) > 0 {
+		t.Fatal(n, err, removed, e.removals)
 	}
 }

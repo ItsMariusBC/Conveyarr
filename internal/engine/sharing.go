@@ -312,10 +312,13 @@ func unix(t time.Time) int64 {
 // owner returns what Conveyarr knows of a torrent: the transfer that uses it, or
 // its removal. Both are nil for the user's own torrents.
 func (e *Engine) owner(b *seedbox, t debrid.Torrent) (*Item, *removal) {
-	if t.Hash == "" {
-		return nil, nil
-	}
 	hash := strings.ToLower(t.Hash)
+	if hash == "" {
+		if t.ID == "" {
+			return nil, nil
+		}
+		hash = accountKey(b.account, t.ID)
+	}
 	if it := e.items[e.resolveHash(hash)]; it != nil && it.Account == b.account && it.RemoteID != "" {
 		return it, nil
 	}
@@ -584,7 +587,7 @@ func (e *Engine) RemoveShared(ctx context.Context, targets []Target) []error {
 		e.mu.Lock()
 		if it, _ := e.owner(f.b, f.t); it != nil && it.Phase != Done {
 			errs[i] = errors.New("il est encore en cours de transfert, supprime-le depuis Transferts")
-		} else if err := e.ignoreFetch(f.t.Hash); err != nil {
+		} else if err := e.ignoreFetch(f.t.Hash, accountKey(f.b.account, f.t.ID)); err != nil {
 			errs[i] = err
 		} else {
 			groups[f.b], clients[f.b] = append(groups[f.b], wanted{i, f.t}), f.dl

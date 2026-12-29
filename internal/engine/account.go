@@ -184,15 +184,17 @@ func (e *Engine) restoreHashes() {
 		if !ok {
 			continue
 		}
-		for _, it := range e.items {
-			if it.Account == b.account && it.RemoteID != "" {
-				c.RememberHash(it.RemoteID, it.Hash)
+		// Local keys for transfers without a hash cannot identify a torrent.
+		remember := func(account, id, hash string) {
+			if account == b.account && id != "" && hash != "" && hash != accountKey(account, id) {
+				c.RememberHash(id, hash)
 			}
 		}
+		for _, it := range e.items {
+			remember(it.Account, it.RemoteID, it.Hash)
+		}
 		for _, r := range e.removals {
-			if r.Account == b.account && r.Hash != "" {
-				c.RememberHash(r.ID, r.Hash)
-			}
+			remember(r.Account, r.ID, r.Hash)
 		}
 	}
 }
