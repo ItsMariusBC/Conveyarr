@@ -287,8 +287,9 @@ Pour Jellyfin et Emby :
   en prennent, avec un mot de passe si besoin. Une adresse dont aucun service ne
   connaît le domaine est lue comme un fichier `.torrent`. Il faut un lien par
   fichier, pas un dossier. Si le quota de l’hébergeur est atteint, le transfert
-  attend. Le fichier arrive dans le dossier de la catégorie choisie, mais tes
-  applications ne l’importent pas. Un lien ne se partage pas.
+  attend. L’application choisie importe le fichier si son nom permet de
+  reconnaître le film ou l’épisode. Sinon, importe-le à la main depuis sa file.
+  Un lien ne se partage pas.
 - **Nettoyage de la seedbox** : Conveyarr ne retire que les torrents qu’il a
   ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
 - **Faire le ménage** : dans « Partage », ce bouton cherche les torrents que tes

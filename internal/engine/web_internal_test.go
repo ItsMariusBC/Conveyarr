@@ -203,3 +203,21 @@ func TestWebResumeAfterHostQuota(t *testing.T) {
 		t.Error(posts, it.RemoteID, it.Phase)
 	}
 }
+
+func TestWebImport(t *testing.T) {
+	e, it := arrEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"totalRecords":1,"records":[%s]}`, strings.Replace(ownRow, `"id":73`, `"id":73,"trackedDownloadState":"imported"`, 1))
+	})
+	it.Source, it.Phase, it.DoneAt = Web, Done, time.Unix(200, 0)
+	e.arrTick()
+	if !it.Imported || it.RemoteID != "" || len(e.removals) != 1 {
+		t.Fatal("link not released after import", it.Imported, e.removals)
+	}
+	if err := e.Delete(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	// The application never grabbed it: it cannot look for another version.
+	if h := e.History(); len(h) != 1 || h[0].Result != "imported" || h[0].App != "Radarr" || h[0].ID != 0 {
+		t.Error(h)
+	}
+}

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -88,7 +87,7 @@ func (e *Engine) resolveImport(ctx context.Context, it *Item, reject, automatic 
 		e.mu.Unlock()
 	}()
 
-	protocol := cmp.Or(it.Source, "torrent")
+	protocol := it.protocol()
 	_, client, connected, err := clientStatus(ctx, inst, set.PublicURL, protocol)
 	if err != nil || !connected {
 		return fmt.Errorf("vérifie la connexion de %s à Conveyarr", inst.Name)

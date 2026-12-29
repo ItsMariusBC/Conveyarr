@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,6 +50,23 @@ func TestWebAdd(t *testing.T) {
 		code, raw := r.api(c, "GET", path, nil)
 		if code != 200 || strings.Contains(raw+body, "hidden-") || strings.Contains(raw+body, "https://file.example") {
 			t.Error(path, code, raw)
+		}
+	}
+	set := r.eng.Config.Get()
+	r.form(c, "auth/login", url.Values{"username": {set.ClientUser}, "password": {set.ClientPass}})
+	code, body = r.form(c, "torrents/info", nil)
+	if code != 200 || strings.Count(body, `"infohash_v1"`) != 2 || strings.Contains(body, "hidden-") || strings.Contains(body, "file.example") {
+		t.Fatal("the applications do not see the link", body)
+	}
+	for _, v := range r.eng.List() {
+		if v.Source != "web" {
+			continue
+		}
+		code, body = r.form(c, "torrents/files", url.Values{"hash": {v.Hash}})
+		r.want("files", code, body, 200, "")
+		r.form(c, "torrents/delete", url.Values{"hashes": {v.Hash}, "deleteFiles": {"true"}})
+		if _, ok := r.eng.Item(v.Hash); ok {
+			t.Error("an application cannot remove an imported link")
 		}
 	}
 }

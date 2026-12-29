@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -393,7 +392,8 @@ func (e *Engine) deleteItem(it *Item, deleteFiles bool) error {
 	}
 	inst, tracked := it.importer(set)
 	rec := record(it, tracked)
-	if tracked && inst.SupportsActions() && (rec.Result == "imported" || rec.Result == "unverified") {
+	// A link was not grabbed by the application, which cannot replace it.
+	if tracked && it.Source != Web && inst.SupportsActions() && (rec.Result == "imported" || rec.Result == "unverified") {
 		rec.Import = &importSource{AppID: inst.ID, Hash: hash, Added: it.AddedAt}
 	}
 	rec.Provider, rec.App = e.origin(it)
@@ -504,15 +504,20 @@ func (e *Engine) AppFolder(category string) (string, error) {
 
 // The application may change the category just before removing the download.
 func (it *Item) importer(set Settings) (arr.Instance, bool) {
-	if it.Source == Web {
-		return arr.Instance{}, false
-	}
 	for _, inst := range set.Arrs {
 		if inst.ID == it.AppID && inst.Imports() {
 			return inst, true
 		}
 	}
 	return set.InstanceFor(it.Category) // removed, then maybe added again
+}
+
+// The applications see a link as a torrent.
+func (it *Item) protocol() string {
+	if it.Source == Usenet {
+		return Usenet
+	}
+	return "torrent"
 }
 
 type arrJob struct {
@@ -598,7 +603,7 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 	clients := map[string]string{}
 	for _, j := range jobs {
 		q := queue[j.it.Hash]
-		protocol := cmp.Or(j.it.Source, "torrent")
+		protocol := j.it.protocol()
 		if _, checked := clients[protocol]; !checked && q.ID > 0 && (j.failure != "" || inst.SupportsActions() && blocked(q)) {
 			_, client, connected, err := clientStatus(ctx, inst, set.PublicURL, protocol)
 			clients[protocol] = ""
@@ -634,7 +639,7 @@ func (e *Engine) checkApp(inst arr.Instance, jobs []arrJob, set Settings) {
 				}
 				e.updateImport(inst, j, q, imported, err)
 				if inst.SupportsActions() && !imported {
-					protocol := cmp.Or(j.it.Source, "torrent")
+					protocol := j.it.protocol()
 					e.followBlocked(inst, j, blocked(q) && q.Reportable(clients[protocol], protocol, j.it.AddedAt))
 				}
 			}

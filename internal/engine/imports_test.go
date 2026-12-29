@@ -16,7 +16,7 @@ func blockedRow(state string) string {
 }
 
 func TestImportActions(t *testing.T) {
-	for _, name := range []string{"import", "other", "stale", "unknown", "missing", "category", "changed", "reject", "disabled", "refused", "no reason", "usenet import", "usenet reject", "usenet wrong protocol"} {
+	for _, name := range []string{"import", "other", "stale", "unknown", "missing", "category", "changed", "reject", "disabled", "refused", "no reason", "link", "usenet import", "usenet reject", "usenet wrong protocol"} {
 		t.Run(name, func(t *testing.T) {
 			var e *Engine
 			var it *Item
@@ -91,6 +91,9 @@ func TestImportActions(t *testing.T) {
 			if usenet {
 				it.Source, e.Config.s.Arrs[0].SABID = Usenet, 43
 			}
+			if name == "link" {
+				it.Source = Web
+			}
 			it.Phase, it.DoneAt = Done, time.Unix(200, 0)
 			e.arrTick()
 			if e.view(it).CanResolve != (name != "other" && name != "stale" && name != "no reason" && name != "usenet wrong protocol") {
@@ -103,7 +106,7 @@ func TestImportActions(t *testing.T) {
 			srv := httptest.NewServer(app)
 			defer srv.Close()
 			e.Config.s.Arrs[0].URL = srv.URL
-			wantImport := name == "import" || name == "usenet import"
+			wantImport := name == "import" || name == "link" || name == "usenet import"
 			wantReject := name == "reject" || name == "usenet reject"
 			reject := wantReject || name == "refused" || name == "disabled"
 			err := e.ResolveImport(t.Context(), it.Hash, it.AddedAt.Unix(), reject)
