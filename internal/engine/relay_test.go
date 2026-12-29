@@ -1,0 +1,158 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
+)
+
+type relayService struct {
+	debrid.Client
+	url   string
+	links atomic.Int32
+}
+
+func (d *relayService) List(context.Context, []string) (map[string]debrid.Torrent, error) {
+	return map[string]debrid.Torrent{"remote": {ID: "remote", Hash: "hash", Nodes: []debrid.Node{{Name: "film.mp4", Size: 10, Percent: 100, URL: "file"}}}}, nil
+}
+func (d *relayService) Link(context.Context, string) (string, error) {
+	return fmt.Sprintf("%s/%d", d.url, d.links.Add(1)), nil
+}
+
+func relayFixture(t *testing.T, upstream http.HandlerFunc) (*Engine, *relayService, string) {
+	t.Helper()
+	srv := httptest.NewServer(upstream)
+	t.Cleanup(srv.Close)
+	e := fileEngine(t)
+	d := &relayService{Client: e.boxes[0].dl, url: srv.URL}
+	e.use(d)
+	s := &stream{ID: "title", RemoteID: "remote", Hash: "hash", Files: []streamFile{{Path: "film.mp4", Size: 10}}}
+	if err := e.saveStream(s); err != nil {
+		t.Fatal(err)
+	}
+	return e, d, e.streamPath(s, 0)
+}
+
+func play(e *Engine, method, path, part, validator string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	r.Header.Set("Range", part)
+	r.Header.Set("If-Range", validator)
+	w := httptest.NewRecorder()
+	e.ServeStream(w, r)
+	return w
+}
+
+func TestStreamRanges(t *testing.T) {
+	t.Parallel()
+	e, d, path := relayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-Range") != "" {
+			t.Error("private validator forwarded")
+		}
+		http.ServeContent(w, r, "film.mp4", time.Time{}, strings.NewReader("0123456789"))
+	})
+	head := play(e, "HEAD", path, "", "")
+	tag := head.Header().Get("ETag")
+	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Length") != "10" || head.Header().Get("Content-Type") != "video/mp4" || tag == "" {
+		t.Fatal(head)
+	}
+	for _, part := range []string{"bytes=15-", "bytes=3-2", "bytes=-0", "bytes=oops"} {
+		if w := play(e, "GET", path, part, ""); w.Code != 416 || w.Header().Get("Content-Range") != "bytes */10" {
+			t.Error(part, w)
+		}
+	}
+	if d.links.Load() != 0 {
+		t.Fatal("unnecessary calls")
+	}
+	for _, p := range []string{strings.Replace(path, "title", "other", 1), path + "x", strings.Replace(path, "-", "-0", 1)} {
+		if w := play(e, "GET", p, "", ""); w.Code != 404 {
+			t.Error(w)
+		}
+	}
+	for _, part := range []string{"bytes=7-", "bytes=-3", "bytes=7-12"} {
+		w := play(e, "GET", path, part, tag)
+		if w.Code != 206 || w.Body.String() != "789" || w.Header().Get("Content-Range") != "bytes 7-9/10" {
+			t.Error(part, w)
+		}
+	}
+	if w := play(e, "GET", path, "bytes=7-", "old"); w.Code != 200 || w.Body.String() != "0123456789" || d.links.Load() != 1 {
+		t.Error(w, d.links.Load())
+	}
+	restored, err := New(e.db, e.Config, nil, nil, e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if play(restored, "HEAD", path, "", "").Code != 200 {
+		t.Fatal("link lost on restart")
+	}
+	if err := restored.StopStream("title"); err != nil {
+		t.Fatal(err)
+	}
+	if play(restored, "HEAD", path, "", "").Code != 404 {
+		t.Error("revoked link accepted")
+	}
+}
+
+func TestStreamRenewal(t *testing.T) {
+	for _, code := range []int{401, 403, 404, 410, 200} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			t.Parallel()
+			e, d, path := relayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/1" {
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(code)
+					fmt.Fprint(w, "<html>private</html>")
+					return
+				}
+				fmt.Fprint(w, "0123456789")
+			})
+			var wg sync.WaitGroup
+			for range 12 {
+				wg.Go(func() {
+					if w := play(e, "GET", path, "", ""); w.Code != 200 || w.Body.String() != "0123456789" {
+						t.Error(w)
+					}
+				})
+			}
+			wg.Wait()
+			if n := d.links.Load(); n != 2 {
+				t.Error(n)
+			}
+		})
+	}
+}
+
+func TestStreamBrokenAndCanceled(t *testing.T) {
+	t.Parallel()
+	e, d, path := relayFixture(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "secret", 403) })
+	if w := play(e, "GET", path, "", ""); w.Code != 502 || strings.Contains(w.Body.String(), "secret") || d.links.Load() != 2 {
+		t.Error(w)
+	}
+	start, done := make(chan struct{}), make(chan struct{})
+	e, _, path = relayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		close(start)
+		<-r.Context().Done()
+		close(done)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go e.ServeStream(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", path, nil))
+	select {
+	case <-start:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no upstream request")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("upstream still running")
+	}
+}

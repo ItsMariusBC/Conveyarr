@@ -37,13 +37,15 @@ type Engine struct {
 	ctx  context.Context
 	wg   sync.WaitGroup
 
-	mu         sync.Mutex
-	boxes      []*seedbox // the accounts in use, the main one first
-	items      map[string]*Item
-	deleting   map[string]bool
-	categories map[string]string
-	removals   []removal            // remote torrents left to delete
-	arrDown    map[string]time.Time // since when, only used by arrTick
+	mu           sync.Mutex
+	boxes        []*seedbox // the accounts in use, the main one first
+	streams      map[string]*stream
+	streamSecret string
+	items        map[string]*Item
+	deleting     map[string]bool
+	categories   map[string]string
+	removals     []removal            // remote torrents left to delete
+	arrDown      map[string]time.Time // since when, only used by arrTick
 
 	alerts      alertBook
 	meter       meter
@@ -94,6 +96,9 @@ func New(db *store.Store, cfg *Config, services []debrid.Client, aria *aria2.Cli
 		Config: cfg, services: services, Aria: aria, db: db, root: root,
 		items: map[string]*Item{}, deleting: map[string]bool{}, categories: map[string]string{}, arrDown: map[string]time.Time{},
 		kickSubmit: make(chan struct{}, 1), kickRemote: make(chan struct{}, 1), kickLocal: make(chan struct{}, 1), kickArr: make(chan struct{}, 1),
+	}
+	if err := e.openStreams(); err != nil {
+		return nil, err
 	}
 	if err := e.openAccounts(); err != nil {
 		return nil, err
