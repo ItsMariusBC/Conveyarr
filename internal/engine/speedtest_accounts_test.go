@@ -39,3 +39,15 @@ func TestSpeedTestOnPremiumize(t *testing.T) {
 		t.Error("the account changed", names)
 	}
 }
+
+func TestSpeedTestOnAllDebrid(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) { s.Provider = "alldebrid" })
+	r.seed("Film.mkv", 90_000)
+	r.put(0, "Film.mkv")
+	if err := r.eng.TestSpeed(t.Context(), "alldebrid"); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.eng.SpeedTests().Tests["alldebrid"]; s.Size != 90_000 || s.Received != 90_000 {
+		t.Error(s)
+	}
+}
