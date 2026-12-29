@@ -1,10 +1,11 @@
-import { Alert02Icon, Cancel01Icon, CloudDownloadIcon, CloudIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Share01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, BrushCleaningIcon, Cancel01Icon, CloudDownloadIcon, CloudIcon, LeftToRightListBulletIcon, PauseCircleIcon, PlusSignIcon, Search01Icon, Share01Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useEffect, useMemo, useState } from 'react'
 import { debrids, message, useApi, type Provider, type RefreshState, type Seedbox, type Shared, type State } from '../api'
 import { bytes, clock, count } from '../format'
 import { Segment } from '../Segment'
 import { Button, Dialog, Empty, Icon, IconButton, Loading, Name, Note, Page, useMedia, useToast } from '../ui'
+import { CleanupDialog } from './CleanupDialog'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
 import { EditDialog, exportTorrent, FetchDialog, LinkDialog, path, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
@@ -42,6 +43,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
   const [opened, setOpened] = useState<string>()
   const [tab, setTab] = useState<'general' | 'files'>('general')
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; ids: string[] }>()
+  const [cleanup, setCleanup] = useState(false)
   const [dialog, setDialog] = useState<{ action: SharingAction; targets: Shared[] }>()
   const [busy, setBusy] = useState(false)
   const toast = useToast()
@@ -104,6 +106,12 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
             <Icon icon={PlusSignIcon} size={17} />
             <span className="max-md:sr-only">Ajouter</span>
           </Button>}
+          {all.length > 0 && targets.length === 0 && (
+            <Button title="Faire le ménage" className="btn-sm max-md:btn-square" onClick={() => setCleanup(true)}>
+              <Icon icon={BrushCleaningIcon} size={17} />
+              <span className="max-md:sr-only">Faire le ménage</span>
+            </Button>
+          )}
           {wide && targets.length > 0 && (
             <div role="group" aria-label="Actions sur la sélection" className="flex min-w-0 items-center border-l border-base-300 pl-2">
               <span className="px-2 text-sm whitespace-nowrap text-muted tabular-nums">{count(targets.length, 'sélectionné')}</span>
@@ -211,6 +219,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
         </Dialog>
       )}
       {menu && <ContextMenu at={menu.at} title={menu.ids.length > 1 ? count(menu.ids.length, 'torrent') : undefined} items={items(all.filter((r) => menu.ids.includes(r.id)).map((r) => r.s))} busy={busy} onClose={() => setMenu((m) => m === menu ? undefined : m)} />}
+      {cleanup && <CleanupDialog onClose={() => setCleanup(false)} refresh={() => Promise.all([refresh(), refreshState()])} />}
       {props && dialog.action === 'plan' && <PlanDialog {...props} />}
       {props && dialog.action === 'stop' && <StopDialog {...props} />}
       {props && dialog.action === 'remove' && <RemoveDialog {...props} />}

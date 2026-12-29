@@ -55,7 +55,7 @@ func (e *Engine) direct(ctx context.Context, s *stream, i int, expired *directLi
 	t := ts[id]
 	if err == nil && (t.Hash == "" || strings.EqualFold(t.Hash, s.Hash)) {
 		files, _ := t.Files()
-		for _, remote := range planFiles(files, nil, false) {
+		for _, remote := range planFiles(files, Settings{}) {
 			if remote.Path == f.Path && remote.Size == f.Size && remote.url != "" {
 				if link, err := dl.Link(ctx, remote.url); err == nil {
 					l.url = link
