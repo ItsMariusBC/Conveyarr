@@ -23,11 +23,11 @@ const (
 func (e *Engine) waiting(b *seedbox, set Settings) []string {
 	var out []string
 	for _, it := range e.items {
-		if it.Source != b.source || it.Paused || it.busy || it.Removing != nil {
+		if it.Paused || it.busy || it.Removing != nil || !it.accepts(b) {
 			continue
 		}
 		queued := it.Phase == Remote && it.Account == b.account && it.remoteStatus == debrid.StatusQueued
-		refused := it.Phase == Pending && b.full() && b.quota.Place && (it.Want == "" || it.Want == b.dl.ID()) && len(e.choose(it, set, nil)) == 0
+		refused := it.Phase == Pending && b.full() && b.quota.Place && len(e.choose(it, set, nil)) == 0
 		if queued || refused {
 			out = append(out, it.Hash)
 		}

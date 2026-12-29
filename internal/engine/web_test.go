@@ -97,3 +97,20 @@ func TestWebQuota(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestWebRouting(t *testing.T) {
+	r := newRig(t, together)
+	r.seed("Film.mkv", 1200)
+	h, err := r.eng.Add(engine.AddRequest{Link: "https://rg.to/Film.mkv", Paused: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.SendTo(h, "debridlink", false); err == nil {
+		t.Fatal("sent a link to an unsupported provider")
+	}
+	r.refuse("/api/v2/downloader/add", 422, "maintenanceHost")
+	h, err = r.eng.Add(engine.AddRequest{Link: "https://file.example/Film.mkv"})
+	if err != nil || r.where(h) != "torbox" || r.fake.Calls()["/downloader/add"] != 1 {
+		t.Fatal(err, r.where(h), r.fake.Calls())
+	}
+}

@@ -120,6 +120,7 @@ func (e *Engine) Retry(hash string) error {
 }
 
 func retry(it *Item) {
+	it.Tried = nil
 	it.noURLSince = time.Time{}
 	it.nextTry, it.attempts, it.Resubmits, it.missing = time.Time{}, 0, 0, 0
 	for _, f := range it.Files {
