@@ -177,6 +177,42 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestDuplicate(t *testing.T) {
+	for _, tc := range []struct {
+		name, rows, want string
+	}{
+		{"magnet", `{"id":"other","name":"Film"},{"id":"old","name":"Renamed","src":"` + magnet + `&tr=secret"}`, "old"},
+		{"known", `{"id":"saved","name":"Renamed"}`, "saved"},
+		{"conflicting", `{"id":"saved","src":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, ""},
+		{"name only", `{"id":"other","name":"Film","src":"https://host/api/job/src?id=secret"}`, ""},
+		{"hash outside xt", `{"id":"other","src":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=` + hash + `"}`, ""},
+		{"ambiguous", `{"id":"one","src":"` + magnet + `"},{"id":"two","src":"` + magnet + `"}`, ""},
+		{"missing", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := client(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/transfer/create":
+					fmt.Fprint(w, `{"status":"error","message":"You already added this job."}`)
+				case "/api/transfer/list":
+					fmt.Fprintf(w, `{"status":"success","transfers":[%s]}`, tc.rows)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+				}
+			})
+			c.RememberHash("saved", hash)
+			got, err := c.Add(t.Context(), debrid.Request{Hash: hash, Magnet: magnet, Name: "Film"})
+			if tc.want == "" {
+				if got.ID != "" || err == nil || !strings.Contains(err.Error(), "déjà") || strings.Contains(err.Error(), "secret") {
+					t.Fatal(got, err)
+				}
+			} else if err != nil || got.ID != tc.want || got.Hash != hash || got.Magnet != "" {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
 func TestList(t *testing.T) {
 	links := 0
 	c := client(t, func(w http.ResponseWriter, r *http.Request) {
