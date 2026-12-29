@@ -256,11 +256,12 @@ type Limit struct {
 	Value   float64 `json:"value"`
 }
 
-// Request describes a torrent to add. It has a Magnet or a File.
+// Request describes a download to add. It has a Magnet, a File or an NZB link.
 type Request struct {
 	Hash   string
 	Name   string
 	Magnet string
+	Link   string
 	File   []byte
 	// CachedOnly refuses the torrent if the service does not have it yet.
 	CachedOnly bool

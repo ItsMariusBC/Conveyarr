@@ -1,4 +1,4 @@
-// Package torbox is a client for the torrents of the TorBox API v1.
+// Package torbox is a client for the TorBox API v1.
 // Reference: https://api-docs.torbox.app
 package torbox
 
@@ -62,9 +62,10 @@ func failure(code, message string) *debrid.Error {
 
 // Client calls the API. It is safe for concurrent use.
 type Client struct {
-	base string
-	key  string
-	http *http.Client
+	base   string
+	key    string
+	usenet bool
+	http   *http.Client
 	*debrid.Blocks
 }
 
@@ -99,7 +100,7 @@ func (c *Client) WithKey(key string) debrid.Client {
 
 // ForAccount returns a client with its own rate limits.
 func (c *Client) ForAccount(key string) debrid.Client {
-	return &Client{base: c.base, key: key, http: c.http, Blocks: debrid.NewBlocks()}
+	return &Client{base: c.base, key: key, http: c.http, usenet: c.usenet, Blocks: debrid.NewBlocks()}
 }
 
 func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.Reader, ctype string, out any) error {
@@ -153,11 +154,30 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		}
 		return nil
 	}
+	if c.usenet {
+		// TorBox can include the submitted link in its explanation.
+		env.Detail = "requête Usenet refusée"
+		if strings.ContainsFunc(env.Error, func(r rune) bool { return r != '_' && (r < 'A' || r > 'Z') && (r < '0' || r > '9') }) {
+			env.Error = ""
+		}
+	}
 	code := cmp.Or(codes[env.Error], env.Error)
 	if code == "" || res.StatusCode >= 500 {
 		code = "internalError"
 	}
 	e := failure(code, cmp.Or(french[env.Error], debrid.French[codes[env.Error]], env.Detail))
+	if c.usenet {
+		switch env.Error {
+		case "BOZO_NZB", "BOZO_TORRENT", "URL_NOT_ALLOWED":
+			e.Code, e.Message = "badTorrentFile", "fichier NZB invalide"
+		case "TOO_MUCH_DATA", "DOWNLOAD_TOO_LARGE":
+			e.Code, e.Message = "torrentTooBig", "fichier NZB trop volumineux"
+		case "DOWNLOAD_NOT_CACHED":
+			e.Message = "le téléchargement Usenet n’est pas dans le cache"
+		case "MONTHLY_LIMIT", "COOLDOWN_LIMIT":
+			e.Message = "limite de téléchargements atteinte"
+		}
+	}
 	e.Status = res.StatusCode
 	if code == "floodDetected" {
 		e.RetryAt = c.Block(endpoint, debrid.RetryAfter(res.Header.Get("Retry-After"), time.Minute))
@@ -247,7 +267,9 @@ func (r row) is(prefixes ...string) bool {
 	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(strings.ToLower(r.State), p) })
 }
 
-func (r row) failed() bool { return !r.ready() && r.is("failed", "error", "missing", "expired") }
+func (r row) failed() bool {
+	return !r.ready() && r.is("failed", "error", "missing", "expired", "reported missing")
+}
 
 func (r row) progress() (status int, percent float64) {
 	percent = min(r.Progress*100, 99.9)
@@ -266,7 +288,7 @@ func (r row) progress() (status int, percent float64) {
 		return debrid.StatusPaused, percent
 	case r.is("queued"):
 		return debrid.StatusQueued, percent
-	case r.is("checking"):
+	case r.is("checking", "repairing", "extracting", "verifying", "processing"):
 		return debrid.StatusVerifying, percent
 	}
 	return debrid.StatusDownloading, percent
@@ -312,7 +334,7 @@ func (c *Client) pages(ctx context.Context, endpoint, path string) ([]row, error
 		}
 		for _, r := range page {
 			if r.ID <= 0 {
-				return nil, errors.New("torrent TorBox sans identifiant")
+				return nil, errors.New("téléchargement TorBox sans identifiant")
 			}
 		}
 		out = append(out, page...)
@@ -322,12 +344,19 @@ func (c *Client) pages(ctx context.Context, endpoint, path string) ([]row, error
 	}
 }
 
+func (c *Client) collection() string {
+	if c.usenet {
+		return "usenet"
+	}
+	return "torrents"
+}
+
 func (c *Client) torrents(ctx context.Context, files bool) ([]row, error) {
-	return c.pages(ctx, "list", fmt.Sprintf("torrents/mylist?files=%t", files))
+	return c.pages(ctx, "list", fmt.Sprintf("%s/mylist?files=%t", c.collection(), files))
 }
 
 func (c *Client) queue(ctx context.Context) ([]row, error) {
-	rows, err := c.pages(ctx, "queue", "queued/getqueued?type=torrent")
+	rows, err := c.pages(ctx, "queue", "queued/getqueued?type="+strings.TrimSuffix(c.collection(), "s"))
 	for i := range rows {
 		rows[i].queued = true
 	}
@@ -452,31 +481,42 @@ func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
+	extension, path := ".torrent", "torrents/createtorrent"
+	if c.usenet {
+		extension, path = ".nzb", "usenet/createusenetdownload"
+		w.WriteField("post_processing", "-1")
+		if r.Name != "" {
+			w.WriteField("name", r.Name)
+		}
+	}
 	if len(r.File) > 0 {
-		part, err := w.CreateFormFile("file", r.Name+".torrent")
+		part, err := w.CreateFormFile("file", r.Name+extension)
 		if err != nil {
 			return debrid.Torrent{}, err
 		}
 		part.Write(r.File)
+	} else if c.usenet {
+		w.WriteField("link", r.Link)
 	} else {
 		w.WriteField("magnet", r.Magnet)
 	}
-	w.WriteField("allow_zip", "false") // from 100 files on, there would be a single ZIP
+	if !c.usenet {
+		w.WriteField("allow_zip", "false") // keep the individual files
+
+		if r.NoSeed {
+			w.WriteField("seed", "3") // never
+		} else if r.Seed {
+			w.WriteField("seed", "2") // always
+		}
+	}
 	w.WriteField("details", "true")
 	w.WriteField("add_only_if_cached", strconv.FormatBool(r.CachedOnly))
-	if r.NoSeed {
-		w.WriteField("seed", "3") // never
-	} else if r.Seed {
-		w.WriteField("seed", "2") // always
-	}
 	w.Close()
-	var added struct {
-		Hash    string `json:"hash"`
-		ID      int64  `json:"torrent_id"`
-		Queued  int64  `json:"queued_id"`
-		Details *row   `json:"details"`
+	var added creation
+	err := c.do(ctx, "POST", "add", path, &buf, w.FormDataContentType(), &added)
+	if c.usenet {
+		added.ID = added.UsenetID
 	}
-	err := c.do(ctx, "POST", "add", "torrents/createtorrent", &buf, w.FormDataContentType(), &added)
 	if code := debrid.Code(err); code == "DUPLICATE_ITEM" || code == "DIFF_ISSUE" {
 		// The account, or its queue, may already have it.
 		rows, listErr := c.all(ctx)
@@ -484,15 +524,27 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 			return debrid.Torrent{}, listErr
 		}
 		for _, old := range rows {
-			if strings.EqualFold(old.Hash, r.Hash) {
+			if r.Hash != "" && strings.EqualFold(old.Hash, r.Hash) {
 				return old.torrent(), nil
 			}
 		}
+		if c.usenet {
+			old, err := c.existingNZB(ctx, r, rows)
+			if err != nil {
+				return debrid.Torrent{}, err
+			}
+			return old.torrent(), nil
+		}
 	}
-	switch hash := cmp.Or(added.Hash, r.Hash); {
+	hash := added.Hash
+	if !c.usenet && hash == "" {
+		hash = r.Hash
+	}
+	switch {
 	case err != nil:
 		return debrid.Torrent{}, err
 	case added.Details != nil && added.Details.ID > 0:
+		added.Details.Hash = cmp.Or(added.Details.Hash, hash)
 		return added.Details.torrent(), nil
 	case added.ID > 0:
 		return row{ID: added.ID, Hash: hash}.torrent(), nil
@@ -511,13 +563,17 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 // Link asks for a direct link, which only starts a download during 3 hours.
 func (c *Client) Link(ctx context.Context, id string) (string, error) {
 	torrent, file, _ := strings.Cut(id, "/")
-	return c.request(ctx, url.Values{"torrent_id": {torrent}, "file_id": {file}})
+	field := "torrent_id"
+	if c.usenet {
+		field = "usenet_id"
+	}
+	return c.request(ctx, url.Values{field: {torrent}, "file_id": {file}})
 }
 
 func (c *Client) request(ctx context.Context, q url.Values) (string, error) {
 	q.Set("token", c.key)
 	var link string
-	if err := c.do(ctx, "GET", "link", "torrents/requestdl?"+q.Encode(), nil, "", &link); err != nil {
+	if err := c.do(ctx, "GET", "link", c.collection()+"/requestdl?"+q.Encode(), nil, "", &link); err != nil {
 		return "", err
 	}
 	if u, err := url.Parse(link); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
@@ -557,6 +613,9 @@ func (c *Client) Do(ctx context.Context, id, action string) error {
 
 func (c *Client) control(ctx context.Context, endpoint, id, operation string) error {
 	path, field := "torrents/controltorrent", "torrent_id"
+	if c.usenet {
+		path, field = "usenet/controlusenetdownload", "usenet_id"
+	}
 	number := id
 	if q, _, queued := strings.Cut(id, ":"); queued {
 		path, field, number = "queued/controlqueued", "queued_id", strings.TrimPrefix(q, "q")
@@ -575,7 +634,7 @@ func (c *Client) item(ctx context.Context, id string) (row, error) {
 		return row{}, errors.New("ce torrent attend encore dans la file de TorBox")
 	}
 	var r row
-	err = c.do(ctx, "GET", "item", fmt.Sprintf("torrents/myitem?bypass_cache=true&id=%d", n), nil, "", &r)
+	err = c.do(ctx, "GET", "item", fmt.Sprintf("%s/myitem?bypass_cache=true&id=%d", c.collection(), n), nil, "", &r)
 	return r, err
 }
 
