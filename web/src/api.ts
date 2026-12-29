@@ -260,6 +260,8 @@ export interface AlertMessage {
 export interface AppConfig extends AppRef {
   url: string
   apiKey?: string
+  provider?: Provider
+  cachedOnly?: boolean
 }
 
 export interface Settings {
@@ -345,6 +347,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (method !== 'GET') {
     if (path === '/add') return Array.isArray(data.results) && data.results.every((r) => r?.status === 'rejected' ? typeof r.error === 'string' : isAddition(r))
     if (path === '/grab') return isAddition(data)
+    if (path === '/search/cache') return Object.values(data).every((ids) => Array.isArray(ids) && ids.every((id) => Object.hasOwn(debrids, id)))
     if (path === '/arrs') return typeof data.id === 'string'
     return data.ok === true
   }

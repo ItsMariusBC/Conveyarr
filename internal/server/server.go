@@ -77,9 +77,9 @@ type loginFails struct {
 }
 
 type cachedRelease struct {
-	download, magnet string
-	source           arr.Instance
-	at               time.Time
+	download, magnet, hash string
+	source                 arr.Instance
+	at                     time.Time
 }
 
 // Handler returns the routes.
