@@ -41,6 +41,7 @@ export interface Transfer {
   /** Waits for its files to be chosen. */
   choosing?: boolean
   appId?: string
+  canResolve?: boolean
   arrState: string
   arrReasons: string[] | null
   contentPath: string
@@ -204,6 +205,9 @@ export interface Stats extends StatsTotals {
 export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
+  id?: number
+  replacement?: 'searching' | 'downloading' | 'importing' | 'replaced' | 'empty' | 'failed'
+  replacementError?: string
   name: string
   category: string
   /** Unknown for the oldest entries, as `app`. */
@@ -290,6 +294,7 @@ export interface Settings {
   alertDetails: boolean
   alertPoster: boolean
   autoBlocklist: boolean
+  blockedMinutes: number
   stallMinutes: number
   maxConcurrent: number
   connections: number

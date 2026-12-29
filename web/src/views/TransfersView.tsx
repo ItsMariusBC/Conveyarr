@@ -86,7 +86,7 @@ export function TransfersView({ state, refresh, onAdd }: { state: State; refresh
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-5 md:px-5">
-        {tab === 'general' ? <General transfer={current.t} app={current.app} service={serviceOf(current.t, state)} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={serviceOf(current.t, state)} refresh={refresh} /> : <p className="text-sm text-muted">La liste des fichiers n’est pas encore connue.</p>}
+        {tab === 'general' ? <General refresh={refresh} transfer={current.t} app={current.app} service={serviceOf(current.t, state)} /> : current.t.fileCount > 0 ? <Files key={current.t.hash} transfer={current.t} service={serviceOf(current.t, state)} refresh={refresh} /> : <p className="text-sm text-muted">La liste des fichiers n’est pas encore connue.</p>}
       </div>
     </>
   )
