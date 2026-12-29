@@ -1,0 +1,124 @@
+package engine
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
+	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
+	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
+)
+
+func TestWebLostCreation(t *testing.T) {
+	for id, domain := range map[string]string{"debridlink": "1fichier.com", "torbox": "rg.to"} {
+		t.Run(id, func(t *testing.T) {
+			var log bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			defer slog.SetDefault(old)
+			f := &fakedebrid.Server{Dir: t.TempDir()}
+			writeFile(t, filepath.Join(f.Dir, "Film.mkv"), "film")
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					f.ServeHTTP(httptest.NewRecorder(), r)
+					panic(http.ErrAbortHandler)
+				}
+				f.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			base := fileEngine(t)
+			base.Config.s.Provider = id
+			clients := []debrid.Client{debridlink.New(srv.URL+"/api/v2", nil), torbox.New(srv.URL)}
+			open := func() *Engine {
+				e, err := New(base.db, base.Config, clients, nil, base.root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.ctx = t.Context()
+				return e
+			}
+			e := open()
+			h, err := e.Add(AddRequest{Link: "https://" + domain + "/Film.mkv?key=hidden-token", Password: "hidden-pass"})
+			if err != nil || !e.items[h].Submitting {
+				t.Fatal(err)
+			}
+			e = open()
+			e.submitTick()
+			calls := f.Calls()
+			if it := e.items[h]; it.Phase != Local || it.Owned || it.Submitting || calls["/downloader/add"]+calls["torbox/webdl/createwebdownload"] != 1 {
+				t.Fatal(it.Phase, calls)
+			}
+			raw, _ := json.Marshal(e.List())
+			if strings.Contains(log.String()+string(raw), "hidden-") || strings.Contains(log.String()+string(raw), domain) {
+				t.Fatal("private link or password exposed")
+			}
+		})
+	}
+}
+
+func TestWebRefreshExpired(t *testing.T) {
+	const link = "https://file.example/film?key=secret"
+	var posts int
+	e := accountEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/downloader/hosts":
+			fmt.Fprint(w, `{"success":true,"value":[{"domains":["file.example"],"status":1}]}`)
+		case "/downloader/list":
+			if posts == 0 {
+				fmt.Fprint(w, `{"success":true,"value":[]}`)
+				return
+			}
+			fmt.Fprintf(w, `{"success":true,"value":[{"id":"id","url":%q,"expired":true}]}`, link)
+		case "/downloader/add":
+			posts++
+			var form struct{ URL, Password string }
+			if json.NewDecoder(r.Body).Decode(&form) != nil || form.URL != link || form.Password != "pass" {
+				t.Error("wrong credentials")
+			}
+			fmt.Fprintf(w, `{"success":true,"value":{"id":"id","url":%q,"downloadUrl":"https://dl.example/%d","name":"Film.mkv","size":9}}`, link, posts)
+		default:
+			t.Error(r.URL.Path)
+		}
+	})
+	h, err := e.Add(AddRequest{Link: link, Password: "pass"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.items[h]
+	it.Files[0].url = ""
+	e.remoteTick(e.seedbox(it.Account))
+	e.submitTick()
+	if posts != 2 || it.RemoteID != "id" || !it.Owned || it.Files[0].url != "https://dl.example/2" {
+		t.Fatal(posts, it.Phase, it.Owned)
+	}
+}
+
+func TestWebLegacyDatabase(t *testing.T) {
+	base := fileEngine(t)
+	if err := base.db.PutMeta("settings", map[string]any{"provider": "debridlink", "debridKey": "test", "debridScope": "legacy", "seedHours": 17}); err != nil {
+		t.Fatal(err)
+	}
+	h := strings.Repeat("a", 40)
+	if err := base.db.PutItem(h, map[string]any{"hash": h, "magnet": seedMagnet("a"), "category": "films", "name": "Film.mkv", "phase": "pending", "paused": true}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(base.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(base.db, cfg, []debrid.Client{debridlink.New("", nil)}, nil, base.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := e.Item(h); !ok || v.Source != "" || !v.Paused || v.Category != "films" || e.Config.Get().SeedHours != 17 || len(e.choose(e.items[h], cfg.Get(), nil)) != 1 {
+		t.Error(v)
+	}
+}

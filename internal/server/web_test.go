@@ -49,3 +49,22 @@ func TestWebAdd(t *testing.T) {
 		}
 	}
 }
+
+func TestWebNZBAddress(t *testing.T) {
+	r, c := sabRig(t, false)
+	indexer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(sampleNZB)) }))
+	defer indexer.Close()
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	writer.WriteField("urls", indexer.URL+"/Film.mkv.NZB?token=hidden-value")
+	writer.WriteField("paused", "1")
+	writer.Close()
+	req, _ := http.NewRequest("POST", r.url+"/api/add", &buf)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("X-Conveyarr", "1")
+	code, body := r.do(c, req)
+	r.want("NZB", code, body, 200, `"status":"queued"`)
+	if items := r.eng.List(); len(items) != 1 || items[0].Source != "usenet" || items[0].Name != "Film.mkv" {
+		t.Error(items)
+	}
+}
