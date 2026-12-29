@@ -3,8 +3,8 @@
 Plex suit les liens symboliques que Radarr et Sonarr importent dans ta
 médiathèque. Leur cible est une vidéo sur le montage WebDAV de Conveyarr.
 Seul rclone monte ce dossier. Conveyarr ne lance rien et garde ses droits
-habituels. Ce montage n’a encore été essayé ni avec un vrai rclone ni avec un
-vrai Plex.
+habituels. rclone lit bien les vidéos, mais le montage et Plex n’ont pas encore
+été essayés en vrai.
 
 **Si le montage disparaît, Radarr ou Sonarr peut croire les vidéos supprimées
 et les télécharger à nouveau.** Arrête Radarr, Sonarr et Plex avant toute

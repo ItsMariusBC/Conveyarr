@@ -44,7 +44,7 @@ Lidarr (musique), Readarr (livres) et Whisparr se branchent de la même façon.
 - 🛟 **Reprend après une coupure** là où il en était, même après un redémarrage.
 
 > [!NOTE]
-> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.1. Ils ont été testés avec de faux services, pas encore avec de vrais comptes. Le montage pour Plex n'a été essayé ni avec un vrai rclone ni avec un vrai Plex. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
+> AllDebrid, Real-Debrid, Premiumize, Usenet, les liens d'hébergeurs et le streaming arrivent avec la version 1.1. Ils ont été testés avec de faux services, pas encore avec de vrais comptes. Le montage pour Plex n'a pas encore été essayé avec un vrai Plex. Si quelque chose coince, [signale-le](https://github.com/ItsMariusBC/Conveyarr/issues).
 
 ## 📸 En images
 

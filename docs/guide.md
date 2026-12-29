@@ -192,8 +192,8 @@ la vidéo à travers Conveyarr.
 
 Plex passe par un montage WebDAV : rclone affiche tes vidéos en ligne comme un
 dossier de ton serveur. Suis [la page consacrée à Plex](plex.md), écrite pour Docker
-sous Linux. Ce montage n’a encore été essayé ni avec un vrai rclone ni avec un vrai
-Plex.
+sous Linux. rclone lit bien les vidéos, mais le montage et Plex n’ont pas encore été
+essayés en vrai.
 
 Pour Jellyfin et Emby :
 
