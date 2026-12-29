@@ -16,7 +16,7 @@ interface Props {
 
 /** The values of a section, saved together. */
 function useValues({ settings, reload, changes, setChanges }: Props) {
-  const values: Values = { ...settings, ignoreExt: settings.ignoreExt.join(', '), allowExt: settings.allowExt.join(', ') }
+  const values: Values = { ...settings, streamURL: settings.streamURL || settings.publicURL, ignoreExt: settings.ignoreExt.join(', '), allowExt: settings.allowExt.join(', ') }
   const [original, setOriginal] = useState(values)
   const s = { ...values, ...changes }
   const changed = Object.keys(changes) as (keyof Values)[]
@@ -103,7 +103,7 @@ export function Downloads(props: Props & { categories: string[] }) {
         {amount('blockedMinutes', 'Refuser un import bloqué après', 10080, { unit: 'min', hint: 'Supprime les fichiers et relance la recherche dans Radarr ou Sonarr. 0 pour ne jamais refuser automatiquement.' })}
       </Group>
       <Group title="Streaming">
-        <TextSetting label="Adresse de Conveyarr pour Jellyfin et Emby" type="url" hint="Utilise une adresse accessible depuis ton lecteur. Ce changement ne modifie pas les fichiers .strm déjà importés." value={s.streamURL || (props.changes.streamURL === undefined ? s.publicURL : '')} placeholder={s.publicURL} onChange={(e) => set('streamURL', e.target.value)} />
+        <TextSetting label="Adresse de Conveyarr pour Jellyfin et Emby" type="url" hint="Utilise une adresse accessible depuis ton lecteur. Ce changement ne modifie pas les fichiers .strm déjà importés." value={s.streamURL} placeholder={s.publicURL} onChange={(e) => set('streamURL', e.target.value)} />
       </Group>
       <Group title="Ajouts sur le compte">
         {toggle('autoFetch', 'Télécharger les nouveaux torrents du compte', `Uniquement ceux que tu ajoutes directement sur ${names(inUse(props.settings))} après l’activation. Les torrents retirés ici ne reviennent pas.`)}
