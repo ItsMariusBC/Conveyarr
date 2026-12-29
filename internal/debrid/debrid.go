@@ -259,13 +259,14 @@ type Limit struct {
 	Value   float64 `json:"value"`
 }
 
-// Request describes a download to add. It has a Magnet, a File or an NZB link.
+// Request describes a download to add. It has a Magnet, a File or a link.
 type Request struct {
-	Hash   string
-	Name   string
-	Magnet string
-	Link   string
-	File   []byte
+	Hash     string
+	Name     string
+	Magnet   string
+	Link     string
+	Password string
+	File     []byte
 	// CachedOnly refuses the torrent if the service does not have it yet.
 	CachedOnly bool
 	// Present is the inventory taken just before adding, if known.
@@ -323,6 +324,7 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
+	Expired    bool `json:"-"` // the hoster needs to regenerate the direct link
 	Reselected bool `json:"-"` // already retried after an archive
 
 	// Add found a transfer that may not have appeared in the previous list.

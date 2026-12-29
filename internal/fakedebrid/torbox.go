@@ -54,15 +54,31 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	web := strings.HasPrefix(path, "/webdl/") || q.Get("type") == "webdl"
 	usenet := strings.HasPrefix(path, "/usenet/") || q.Get("type") == "usenet"
 	switch r.Method + " " + path {
+	case "GET /webdl/hosters":
+		boxed(w, []any{map[string]any{"domains": []string{"rapidgator.net", "rg.to", "file.example"}, "status": true}})
+	case "POST /webdl/createwebdownload":
+		link := r.FormValue("link")
+		if strings.Contains(link, "EXPIRED") && r.FormValue("password") != "secret" {
+			unboxed(w, 400, "INVALID_OPTION")
+			return
+		}
+		e, err := s.webFile(link)
+		if err != nil {
+			unboxed(w, 400, "INVALID_OPTION")
+			return
+		}
+		s.box[e.id] = e
+		boxed(w, map[string]any{"webdownload_id": boxID(e), "hash": e.hash})
 	case "GET /user/me":
 		boxed(w, map[string]any{"id": 42, "email": "demo@example.com", "plan": 2, "premium_expires_at": time.Now().Add(90*24*time.Hour + time.Hour).Format(time.RFC3339)})
-	case "GET /usenet/mylist", "GET /torrents/mylist", "GET /queued/getqueued":
+	case "GET /webdl/mylist", "GET /usenet/mylist", "GET /torrents/mylist", "GET /queued/getqueued":
 		queued := path == "/queued/getqueued"
 		rows := []any{}
 		for _, e := range slices.SortedFunc(maps.Values(s.box), func(a, b *entry) int { return cmp.Compare(boxID(b), boxID(a)) }) {
-			if e.usenet == usenet && s.queued(e) == queued {
+			if (e.link != "") == web && e.usenet == usenet && s.queued(e) == queued {
 				rows = append(rows, s.boxRow(e, q.Get("files") != "false"))
 			}
 		}
@@ -73,9 +89,9 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		boxed(w, rows[:min(limit, len(rows))])
-	case "GET /usenet/myitem", "GET /torrents/myitem":
+	case "GET /webdl/myitem", "GET /usenet/myitem", "GET /torrents/myitem":
 		e := s.box[q.Get("id")]
-		if e == nil || e.usenet != usenet || s.queued(e) {
+		if e == nil || (e.link != "") != web || e.usenet != usenet || s.queued(e) {
 			nothing(w)
 			return
 		}
@@ -126,9 +142,11 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		boxed(w, found)
-	case "GET /usenet/requestdl", "GET /torrents/requestdl":
+	case "GET /webdl/requestdl", "GET /usenet/requestdl", "GET /torrents/requestdl":
 		field := "torrent_id"
-		if usenet {
+		if web {
+			field = "web_id"
+		} else if usenet {
 			field = "usenet_id"
 		}
 		e, n := s.box[q.Get(field)], q.Get("file_id")
@@ -160,10 +178,11 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 		boxed(w, link)
 	case "POST /usenet/createusenetdownload", "POST /torrents/createtorrent":
 		s.boxAdd(w, r, usenet)
-	case "POST /usenet/controlusenetdownload", "POST /torrents/controltorrent", "POST /queued/controlqueued":
+	case "POST /webdl/controlwebdownload", "POST /usenet/controlusenetdownload", "POST /torrents/controltorrent", "POST /queued/controlqueued":
 		var body struct {
 			Operation string `json:"operation"`
 			Torrent   int    `json:"torrent_id"`
+			Web       int    `json:"webdl_id"`
 			Usenet    int    `json:"usenet_id"`
 			Queued    int    `json:"queued_id"`
 		}
@@ -179,9 +198,9 @@ func (s *Server) torbox(w http.ResponseWriter, r *http.Request) {
 			unboxed(w, 400, "INVALID_OPTION")
 			return
 		}
-		id := strconv.Itoa(body.Torrent + body.Usenet + body.Queued)
+		id := strconv.Itoa(body.Torrent + body.Usenet + body.Queued + body.Web)
 		e := s.box[id]
-		if e == nil || !queued && (e.usenet != usenet || usenet && body.Usenet == 0) || s.queued(e) != queued {
+		if e == nil || !queued && (web != (e.link != "") || web && body.Web == 0 || e.usenet != usenet || usenet && body.Usenet == 0) || s.queued(e) != queued {
 			unboxed(w, 409, "NOT_OWNER")
 			return
 		}
@@ -289,7 +308,10 @@ func (s *Server) boxRow(e *entry, withFiles bool) map[string]any {
 		"id": boxID(e), "hash": e.hash, "name": cmp.Or(e.label, e.name), "size": total(e), "created_at": e.created.Format(time.RFC3339), "download_state": state,
 		"seeds": 3, "peers": 1, "progress": pct / 100, "download_speed": speed, "download_present": present, "download_finished": pct >= 100, "files": nil,
 	}
-	if e.usenet {
+	if e.link != "" {
+		row["original_url"] = e.link
+	}
+	if e.usenet || e.link != "" {
 		for _, field := range []string{"ratio", "upload_speed", "total_uploaded", "tracker", "tracker_message", "private", "magnet", "seeds", "peers"} {
 			delete(row, field)
 		}

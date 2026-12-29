@@ -30,6 +30,7 @@ func failure(code, message string) *debrid.Error {
 
 // Client calls the API. It is safe for concurrent use.
 type Client struct {
+	web  bool
 	Base string
 	Key  func() string
 	HTTP *http.Client
@@ -67,7 +68,7 @@ func (c *Client) WithKey(key string) debrid.Client {
 
 // ForAccount returns a client with its own rate limits.
 func (c *Client) ForAccount(key string) debrid.Client {
-	return &Client{Base: c.Base, Key: func() string { return key }, HTTP: c.HTTP, Blocks: debrid.NewBlocks()}
+	return &Client{web: c.web, Base: c.Base, Key: func() string { return key }, HTTP: c.HTTP, Blocks: debrid.NewBlocks()}
 }
 
 type envelope struct {
@@ -118,6 +119,9 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 	}
 	if !env.Success {
 		e := failure(env.Error, debrid.French[env.Error])
+		if c.web {
+			e = webError(env.Error)
+		}
 		e.Status = res.StatusCode
 		if e.Message == "" {
 			e.Message = env.Desc
@@ -157,6 +161,9 @@ func (c *Client) Limits(ctx context.Context) (map[string]debrid.Limit, error) {
 
 // Add adds a magnet or a .torrent file.
 func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, error) {
+	if c.web {
+		return c.addWeb(ctx, r)
+	}
 	if r.CachedOnly {
 		return c.addURL(ctx, r.Hash, r.Wait)
 	}
@@ -240,12 +247,19 @@ func batches(ids []string, send func([]string) error) error {
 	return nil
 }
 
+func (c *Client) collection() string {
+	if c.web {
+		return "/downloader/"
+	}
+	return "/seedbox/"
+}
+
 func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read func(int, json.RawMessage) (int, error)) error {
 	perPage := MaxIDs
 	q := url.Values{}
 	if len(ids) > 0 {
 		q.Set("ids", strings.Join(ids, ","))
-		if endpoint == "list" {
+		if endpoint == "list" && !c.web {
 			q.Set("structureType", "tree")
 		}
 	}
@@ -253,7 +267,7 @@ func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read 
 		q.Set("page", strconv.Itoa(page))
 		q.Set("perPage", strconv.Itoa(perPage))
 		var env envelope
-		if err := c.do(ctx, "GET", endpoint, "/seedbox/"+endpoint+"?"+q.Encode(), nil, "", &env); err != nil {
+		if err := c.do(ctx, "GET", endpoint, c.collection()+endpoint+"?"+q.Encode(), nil, "", &env); err != nil {
 			if len(ids) == 0 && perPage > 20 && sizeError(err) {
 				// Changing the page size changes every offset.
 				page, perPage = 0, max(20, perPage/2)
@@ -288,6 +302,15 @@ func (c *Client) pages(ctx context.Context, endpoint string, ids []string, read 
 func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torrent, error) {
 	out := map[string]debrid.Torrent{}
 	err := batches(ids, func(batch []string) error {
+		if c.web {
+			return c.downloads(ctx, batch, func(d download) error {
+				t, err := d.torrent()
+				if err == nil {
+					out[t.ID] = t
+				}
+				return err
+			})
+		}
 		return c.pages(ctx, "list", batch, func(_ int, raw json.RawMessage) (int, error) {
 			var ts []debrid.Torrent
 			if err := json.Unmarshal(raw, &ts); err != nil {
@@ -308,6 +331,19 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torr
 // Seedbox returns the info hash of every torrent of the account, by torrent ID.
 func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
+	if c.web {
+		err := c.downloads(ctx, nil, func(d download) error {
+			if !validID(d.ID) {
+				return errors.New("identifiant Debrid-Link invalide")
+			}
+			out[d.ID] = ""
+			if !d.Expired {
+				out[d.ID] = debrid.WebHash(d.Original)
+			}
+			return nil
+		})
+		return out, err
+	}
 	rows, err := c.Torrents(ctx)
 	for _, t := range rows {
 		out[t.ID] = strings.ToLower(t.Hash)
@@ -342,6 +378,9 @@ func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
 
 // Actions implements debrid.Client.
 func (c *Client) Actions() []string {
+	if c.web {
+		return nil
+	}
 	return []string{debrid.ActionChoose, debrid.ActionShare}
 }
 
@@ -439,7 +478,7 @@ func (c *Client) Remove(ctx context.Context, ids ...string) ([]string, error) {
 	var confirmed []string
 	err := batches(ids, func(batch []string) error {
 		var done []string
-		if err := c.do(ctx, "DELETE", "remove", "/seedbox/"+url.PathEscape(strings.Join(batch, ","))+"/remove", nil, "", &done); err != nil {
+		if err := c.do(ctx, "DELETE", "remove", c.collection()+url.PathEscape(strings.Join(batch, ","))+"/remove", nil, "", &done); err != nil {
 			return err
 		}
 		confirmed = append(confirmed, done...)
