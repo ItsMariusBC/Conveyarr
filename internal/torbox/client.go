@@ -510,10 +510,15 @@ func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	}
 	out := map[string]string{}
 	for _, r := range rows {
-		out[r.id()] = strings.ToLower(r.Hash)
-		if c.web && r.Original != "" && !r.failed() {
-			out[r.id()] = debrid.WebHash(r.Original)
+		hash := strings.ToLower(r.Hash)
+		if c.web {
+			// A failed job still exists, but cannot resume a link after a quota.
+			hash = ""
+			if r.Original != "" && !r.failed() {
+				hash = debrid.WebHash(r.Original)
+			}
 		}
+		out[r.id()] = hash
 	}
 	return out, nil
 }

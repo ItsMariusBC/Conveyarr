@@ -130,3 +130,40 @@ func TestWebLostResponseStaysOnItsAccount(t *testing.T) {
 		t.Fatal("the initial provider has yet to confirm whether the download exists")
 	}
 }
+
+func TestWebResumeAfterHostQuota(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/api/webdl/hosters":
+			fmt.Fprint(w, `{"success":true,"data":[{"domains":["file.example"],"status":true}]}`)
+		case "/v1/api/queued/getqueued":
+			fmt.Fprint(w, `{"success":true,"data":[]}`)
+		case "/v1/api/webdl/mylist":
+			fmt.Fprint(w, `{"success":true,"data":[{"id":1,"hash":"remote","original_url":"https://file.example/link","download_state":"failed","error":"DOWNLOAD_LIMIT_REACHED"}]}`)
+		case "/v1/api/webdl/createwebdownload":
+			posts++
+			fmt.Fprint(w, `{"success":true,"data":{"webdownload_id":2,"hash":"remote"}}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	base := fileEngine(t)
+	base.Config.s.Provider = "torbox"
+	e, err := New(base.db, base.Config, []debrid.Client{torbox.New(srv.URL)}, nil, base.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ctx = t.Context()
+	h, err := e.Add(AddRequest{Link: "https://file.example/link", Paused: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := e.items[h]
+	it.Paused, it.Account, it.RemoteID, it.RemoteHash = false, e.boxesFor(Web)[0].account, "1", "remote"
+	e.submitTick()
+	if posts != 1 || it.RemoteID != "2" || it.Phase != Remote || !it.Owned {
+		t.Error(posts, it.RemoteID, it.Phase)
+	}
+}

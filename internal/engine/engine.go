@@ -687,7 +687,10 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	dl, account := b.dl, b.account
 	hash, magnet, name := it.Hash, it.Magnet, it.Name
 	link, password := it.Link, it.Password
-	remoteHash := cmp.Or(it.RemoteHash, hash)
+	remoteHash := hash
+	if it.Source == Usenet {
+		remoteHash = cmp.Or(it.RemoteHash, hash)
+	}
 	seed := b.canShare() && (it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != "")
 	never := it.Plan.Mode == PlanHours && it.Plan.Hours == 0
 	wait := it.Choosing
