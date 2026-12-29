@@ -284,10 +284,11 @@ Pour Jellyfin et Emby :
   et Real-Debrid, puis il le retire s’il n’y est pas.
 - **Liens d’hébergeurs** : colle-les dans la fenêtre d’ajout, un par ligne.
   Conveyarr indique quel service accepte chaque lien. Seuls TorBox et Debrid-Link
-  en prennent, avec un mot de passe si besoin. Il faut un lien par fichier, pas un
-  dossier. Si le quota de l’hébergeur est atteint, le transfert attend. Le fichier
-  arrive dans le dossier de la catégorie choisie, mais tes applications ne
-  l’importent pas. Un lien ne se partage pas.
+  en prennent, avec un mot de passe si besoin. Une adresse dont aucun service ne
+  connaît le domaine est lue comme un fichier `.torrent`. Il faut un lien par
+  fichier, pas un dossier. Si le quota de l’hébergeur est atteint, le transfert
+  attend. Le fichier arrive dans le dossier de la catégorie choisie, mais tes
+  applications ne l’importent pas. Un lien ne se partage pas.
 - **Nettoyage de la seedbox** : Conveyarr ne retire que les torrents qu’il a
   ajoutés. Dans le doute, le torrent reste sur ton compte et le journal le signale.
 - **Faire le ménage** : dans « Partage », ce bouton cherche les torrents que tes
