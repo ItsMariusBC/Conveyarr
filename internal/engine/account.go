@@ -38,8 +38,7 @@ type seedbox struct {
 	polling  bool
 }
 
-// A service without seedbox controls cannot follow a sharing plan.
-func (b *seedbox) canShare() bool { return len(b.dl.Actions()) > 0 }
+func (b *seedbox) canShare() bool { return slices.Contains(b.dl.Actions(), debrid.ActionShare) }
 
 func (b *seedbox) full() bool { return time.Now().Before(b.quota.Until) }
 

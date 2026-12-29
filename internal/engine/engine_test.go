@@ -26,6 +26,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/fakedebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
+	"github.com/ItsMariusBC/Conveyarr/internal/realdebrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
 	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
@@ -89,6 +90,7 @@ func (r *rig) start(set func(*engine.Settings)) {
 		debridlink.New(r.url+"/api/v2", func() string { return "" }),
 		torbox.New(r.url),
 		alldebrid.New(r.url),
+		realdebrid.New(r.url),
 		premiumize.New(r.url),
 	}
 	r.eng, err = engine.New(db, cfg, services, aria, root)

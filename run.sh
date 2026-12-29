@@ -42,7 +42,7 @@ if [ "${1:-}" = --demo ]; then
   read -r addr <&3
   exec 3<&-
   export DEBRIDLINK_API_URL="http://$addr/api/v2" DEBRIDLINK_API_KEY=demo TORBOX_API_URL="http://$addr"
-  export ALLDEBRID_API_URL="http://$addr"
+  export ALLDEBRID_API_URL="http://$addr" REALDEBRID_API_URL="http://$addr" PREMIUMIZE_API_URL="http://$addr/api"
 fi
 
 url="http://localhost:$CONVEYARR_PORT"
