@@ -5,6 +5,7 @@ import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, count, speed } from './format'
 import { Logo } from './Logo'
 import { isMagnetPage, magnetIn } from './magnet'
+import { steps, type Step } from './setup'
 import { isDark, systemTheme, toggleTheme } from './theme'
 import { cx, Icon, Loading, Note, Page, Toasts, useToast } from './ui'
 import { HistoryView } from './views/HistoryView'
@@ -12,6 +13,7 @@ import { LoginView } from './views/LoginView'
 import { LogsView } from './views/LogsView'
 import { SearchView } from './views/SearchView'
 import { SettingsView } from './views/SettingsView'
+import { SetupView } from './views/SetupView'
 import { SharingView } from './views/SharingView'
 import { TransfersView } from './views/TransfersView'
 
@@ -37,10 +39,11 @@ const tabs = [
 ] as const
 type Tab = (typeof tabs)[number]['id']
 
-/** The page in the address, and the section of the settings. */
-const currentRoute = (): { tab: Tab; section?: string } => {
+/** The page in the address, and the section of the settings. The guided setup
+    takes the whole window. */
+const currentRoute = (): { tab: Tab; section?: string; setup?: { step?: Step } } => {
   const [, page, section] = location.hash.split('/')
-  return { tab: tabs.find((t) => t.id === page)?.id ?? 'transferts', section }
+  return { tab: tabs.find((t) => t.id === page)?.id ?? 'transferts', section, setup: page === 'mise-en-route' ? { step: steps.find((s) => s === section) } : undefined }
 }
 
 export function App() {
@@ -79,12 +82,18 @@ export function App() {
       </main>
     )
   }
-  if (!me.auth) return <LoginView setup={me.setup} onDone={load} />
+  if (!me.auth) {
+    const onDone = () => {
+      if (me.setup && !isMagnetPage(location.hash)) location.replace('#/mise-en-route')
+      load()
+    }
+    return <LoginView setup={me.setup} onDone={onDone} />
+  }
   return <Toasts><Shell version={me.version} onLogout={logout} /></Toasts>
 }
 
 function Shell({ version, onLogout }: { version: string; onLogout: () => void }) {
-  const [{ tab, section }, setRoute] = useState(currentRoute)
+  const [{ tab, section, setup }, setRoute] = useState(currentRoute)
   const [dark, setDark] = useState(isDark)
   useEffect(() => {
     const sync = () => setDark(isDark())
@@ -177,6 +186,8 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
     </a>
   ))
 
+  const dialog = adding && state && <AddDialog prefill={adding} state={state} onClose={closeAdd} refresh={refresh} />
+  if (setup) return <><SetupView step={setup.step} state={state} error={error} refreshState={refresh} />{dialog}</>
   return (
     <div className="flex h-dvh">
       <nav aria-label="Navigation principale" className="flex w-16 shrink-0 flex-col overflow-y-auto border-r border-base-300 bg-base-200 max-md:hidden xl:w-52">
@@ -233,7 +244,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           ))}
         </nav>
       </div>
-      {adding && state && <AddDialog prefill={adding} state={state} onClose={closeAdd} refresh={refresh} />}
+      {dialog}
     </div>
   )
 }

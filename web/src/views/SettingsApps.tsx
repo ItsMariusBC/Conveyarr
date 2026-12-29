@@ -6,7 +6,7 @@ import { KeyField } from '../KeyField'
 import { Bone, Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
 import { Group, TextSetting } from './SettingsParts'
 
-const kinds: Record<AppKind, { name: string; port: number; icon: typeof Film01Icon }> = {
+export const kinds: Record<AppKind, { name: string; port: number; icon: typeof Film01Icon }> = {
   radarr: { name: 'Radarr', port: 7878, icon: Film01Icon },
   sonarr: { name: 'Sonarr', port: 8989, icon: Tv01Icon },
   prowlarr: { name: 'Prowlarr', port: 9696, icon: Search01Icon },
@@ -16,6 +16,8 @@ function checkAddress(address: string) {
   if (/[?#]/.test(address)) throw new Error("Retire la requête (?) et le fragment (#) de l’adresse.")
 }
 
+const isLocal = (address: string) => /^(https?:\/\/)?(localhost|127\.|\[::1\])/i.test(address.trim())
+
 /** A container name only works between containers, localhost only without them. */
 function guessPublicURL({ publicURL, arrs }: Settings) {
   if (publicURL) return publicURL
@@ -24,10 +26,13 @@ function guessPublicURL({ publicURL, arrs }: Settings) {
   return local && containers ? 'http://conveyarr:8585' : new URL('.', location.href).href.replace(/\/$/, '')
 }
 
-export function Apps({ settings, reload, hidden }: { settings: Settings; reload: () => Promise<void>; hidden: boolean }) {
+/** With `onConnect`, a new application connects on its own, and the page above
+    shows its folder. The result is missing once the application has changed. */
+export function Apps({ settings, reload, hidden, onConnect }: { settings: Settings; reload: () => Promise<void>; hidden?: boolean; onConnect?: (id: string, result?: ConnectResult) => void }) {
   const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
   const [removing, setRemoving] = useState<AppConfig>()
   const [revision, setRevision] = useState<Record<string, number>>({})
+  const [saved, setSaved] = useState<string>()
   const [typedURL, setTypedURL] = useState<string>()
   // A dialog in a hidden section would block the page without being visible.
   useEffect(() => {
@@ -49,17 +54,18 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
       })
     }
   }
-  const saved = async () => {
-    const id = editing?.id
+  const onSaved = async (id: string) => {
+    setSaved(id)
+    onConnect?.(id)
     // A changed API key isn't included in the settings response.
-    if (id) setRevision((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }))
+    setRevision((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }))
     await reload()
   }
   return (
     <>
       <Group>
         {settings.arrs.map((a) => (
-          <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
+          <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} auto={!!onConnect && a.id === saved} onConnect={onConnect && ((result) => onConnect(a.id, result))} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
         ))}
         <div className="flex flex-wrap items-center gap-2">
           <p className="mr-auto text-sm text-muted @max-xl:w-full">{settings.arrs.length ? 'Ajouter une application' : 'Commence par ajouter Radarr ou Sonarr.'}</p>
@@ -82,7 +88,7 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
         />
         {pending && <p role="status" className="flex items-center text-sm text-warning">Adresse non enregistrée. Reconfigure chaque application pour l’enregistrer.</p>}
       </Group>
-      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={saved} />}
+      {editing && <AppDialog app={editing} onClose={() => setEditing((current) => current === editing ? undefined : current)} reload={onSaved} />}
       {removing && <RemoveDialog app={removing} onClose={() => setRemoving(undefined)} reload={reload} />}
     </>
   )
@@ -105,7 +111,7 @@ export const AppBones = () => (
   </div>
 )
 
-interface ConnectResult {
+export interface ConnectResult {
   others: string[] | null
   warning?: string
   folder?: string
@@ -113,10 +119,12 @@ interface ConnectResult {
   folderError?: string
 }
 
-function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
+function AppRow({ app, publicURL, pending, auto, onConnect, onEdit, onRemove, onConnected }: {
   app: AppConfig
   publicURL: string
   pending: boolean
+  auto: boolean
+  onConnect?: (result: ConnectResult) => void
   onEdit: () => void
   onRemove: () => void
   onConnected: () => Promise<void>
@@ -140,7 +148,9 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
     setResult(undefined)
     try {
       checkAddress(publicURL)
-      setResult(await api<ConnectResult>('POST', `/arrs/${app.id}/connect`, { publicURL }))
+      const result = await api<ConnectResult>('POST', `/arrs/${app.id}/connect`, { publicURL })
+      setResult(result)
+      onConnect?.(result)
       toast(`Client enregistré dans ${app.name}`)
       await Promise.all([onConnected(), refresh()])
     } catch (e) {
@@ -149,6 +159,9 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
       setBusy(false)
     }
   }
+  useEffect(() => {
+    if (auto && status && !problem && !connected && !result) connect()
+  }, [status])
 
   return (
     <div className="space-y-3">
@@ -175,11 +188,18 @@ function AppRow({ app, publicURL, pending, onEdit, onRemove, onConnected }: {
           <IconButton label={`Retirer ${app.name}`} icon={Delete02Icon} onClick={onRemove} className="md:btn-sm" />
         </div>
       </div>
-      {error && <Note tone="bad">{error}</Note>}
+      {error && (
+        <Note tone="bad">
+          <p>{error}</p>
+          <p className="mt-1">
+            {app.name} doit pouvoir ouvrir {publicURL}. {isLocal(publicURL) ? 'Dans Docker, localhost ne mène pas à Conveyarr. Indique' : 'Si ce n’est pas le cas, corrige'} l’adresse de Conveyarr plus bas{isLocal(publicURL) && ', par exemple http://conveyarr:8585'}.
+          </p>
+        </Note>
+      )}
       {result?.warning && <Note>{result.warning}</Note>}
-      {result?.folderError && <Note>Impossible de vérifier le dossier. {result.folderError}</Note>}
-      {result?.sharedFolder === true && <Note tone="good">{app.name} voit le fichier de test dans {result.folder}. Les droits de déplacement restent à vérifier.</Note>}
-      {result?.sharedFolder === false && (
+      {!onConnect && result?.folderError && <Note>Impossible de vérifier le dossier. {result.folderError}</Note>}
+      {!onConnect && result?.sharedFolder === true && <Note tone="good">{app.name} voit le fichier de test dans {result.folder}. Les droits de déplacement restent à vérifier.</Note>}
+      {!onConnect && result?.sharedFolder === false && (
         <Note tone="bad">
           {app.name} ne voit pas le fichier de test dans {result.folder}. Vérifie que le dossier est accessible au même chemin des deux côtés.
         </Note>
@@ -222,7 +242,7 @@ function RemoveDialog({ app, onClose, reload }: { app: AppConfig; onClose: () =>
   )
 }
 
-function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind: AppKind }; onClose: () => void; reload: () => Promise<void> }) {
+function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind: AppKind }; onClose: () => void; reload: (id: string) => Promise<void> }) {
   const label = kinds[app.kind].name
   const [name, setName] = useState(app.name ?? label)
   const [url, setURL] = useState(app.url ?? '')
@@ -236,8 +256,8 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
     setError(undefined)
     try {
       checkAddress(url)
-      await api('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category })
-      await reload()
+      const { id } = await api<{ id: string }>('POST', '/arrs', { id: app.id ?? '', kind: app.kind, name, url, apiKey, category })
+      await reload(id)
       onClose()
     } catch (e) {
       setError(message(e))
@@ -267,7 +287,16 @@ function AppDialog({ app, onClose, reload }: { app: Partial<AppConfig> & { kind:
           <TextField label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={name.toLowerCase().replaceAll(' ', '-')} hint={app.id ? "Si tu la changes, reconfigure le client. Les fichiers restent dans leur dossier." : "Sous-dossier où cette application vient chercher ses fichiers."} />
         )}
         {busy && <Note>L’enregistrement continue si tu fermes cette fenêtre.</Note>}
-        {error && <Note tone="bad">{error}</Note>}
+        {error && (
+          <Note tone="bad">
+            <p>{error}</p>
+            {/injoignable/.test(error) && (
+              <p className="mt-1">
+                {isLocal(url) ? 'Dans Docker, localhost ne mène pas à cette application. Mets' : `Vérifie que ${label} est démarré. Dans Docker, mets`} les deux sur le même réseau et indique le nom du service : http://{app.kind}:{kinds[app.kind].port}.
+              </p>
+            )}
+          </Note>
+        )}
         <div className="modal-action">
           <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
           <Button type="submit" tone="strong" busy={busy}>

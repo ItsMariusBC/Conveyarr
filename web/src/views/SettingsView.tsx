@@ -128,7 +128,7 @@ const amount = <LineBones control="h-10! w-26 sm:w-32" />, toggle = <LineBones c
 const small = <LineBones control="h-5! w-16" />
 
 /** The same groups as the section, before their values. */
-function SectionBones({ id, state }: { id: SectionId; state?: State }) {
+export function SectionBones({ id, state }: { id: SectionId; state?: State }) {
   switch (id) {
     case 'debrideur':
       return (
@@ -178,7 +178,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
 type Use = Provider | 'both'
 const providers = Object.keys(debrids) as Provider[]
 
-function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
+export function Debrids({ settings, state, reload }: { settings: Settings; state?: State; reload: () => Promise<void> }) {
   const used: Use = settings.together ? 'both' : settings.provider
   // Another choice, until the server uses it.
   const [choice, setChoice] = useState<Use>()
