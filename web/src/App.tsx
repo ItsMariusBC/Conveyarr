@@ -1,6 +1,6 @@
 import { Analytics01Icon, ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Icon, ScrollIcon, Search01Icon, Settings01Icon, Share01Icon, Sun03Icon, TransactionHistoryIcon } from '@hugeicons/core-free-icons'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { api, LOGGED_OUT, message, names, useApi, type State } from './api'
+import { api, LOGGED_OUT, message, names, release, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, cooldown, count, speed } from './format'
 import { Logo } from './Logo'
@@ -198,7 +198,7 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
           {tab === 'partage' && state && <SharingView state={state} refreshState={refresh} onAdd={() => setAdding({ share: true })} />}
           {tab === 'stats' && state && <Suspense><StatsView state={state} section={section} /></Suspense>}
           {tab === 'historique' && <HistoryView state={state} />}
-          {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} />}
+          {tab === 'reglages' && <SettingsView section={section} state={state} refreshState={refresh} session={session} version={version} />}
           {tab === 'journal' && <LogsView section={section} />}
         </main>
         {state && <StatusBar state={state} rate={rate} version={version} />}
@@ -227,12 +227,15 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
   const full = debrids.filter((d) => d.full)
   const free = debrids.filter((d) => !d.full)
   const named = (list: typeof debrids) => names(list.map((d) => d.id))
+  const limit = `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite`
   const problem = !status.ariaReady ? 'aria2 ne répond pas' : !debrids.length ? 'Débrideur à connecter'
     : bad.length ? `${named(bad)} à vérifier`
-    : !resume && full.length && !free.length ? `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite` : undefined
+    : !resume && full.length && !free.length ? limit : undefined
+  const connected = debrids.every((d) => d.account)
+  const compact = !problem && !resume && !full.length && connected && debrids.length > 2
   const text = resume ? `TorBox en pause · ${resume}`
-    : full.length ? `${named(full)} à sa limite, ${named(free)} prend le relais`
-    : debrids.every((d) => d.account) ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
+    : full.length ? `${limit}, ${named(free)} ${free.length > 1 ? 'prennent' : 'prend'} le relais`
+    : connected ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
   const account = debrids.find((d) => d.id === 'debridlink')?.account // TorBox gives no counter
   const { dayCount, daySize } = account?.limits ?? {}
   const quota = debrids.length > 1 ? `Quota ${names(['debridlink'])}` : 'Quota du jour'
@@ -244,7 +247,7 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
     <footer className="flex h-8 shrink-0 items-center gap-x-3 overflow-hidden border-t border-base-300 bg-base-200 px-4 text-xs whitespace-nowrap text-muted tabular-nums sm:gap-x-5 md:px-5">
       <span className="flex min-w-0 items-center gap-2">
         <span aria-hidden className={cx('status', problem ? 'status-error' : resume || full.length ? 'status-warning' : 'status-success')} />
-        <span className="truncate" title={problem ?? text}>{problem ?? text}</span>
+        <span className="truncate" title={problem ?? text}>{compact ? `${debrids.length} débrideurs connectés` : problem ?? text}</span>
       </span>
       {account?.ok && (
         <span className="max-lg:hidden">
@@ -254,7 +257,10 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
       {seeds > 0 && <a href="#/partage" className="link-hover max-md:hidden">Partage : {count(seeds, 'torrent')}</a>}
       <span className="ml-auto">{rate > 0 ? <strong className="font-semibold text-primary">{speed(rate)}</strong> : 'À l’arrêt'}</span>
       {status.diskTotal > 0 && <span>{bytes(status.diskFree)} libres</span>}
-      <span className="max-lg:hidden">Conveyarr {version}</span>
+      <span className="max-lg:hidden">
+        Conveyarr {version}
+        {state.update && <> · <a href={release(state.update)} target="_blank" rel="noreferrer" title="Voir les nouveautés" className="link">{state.update} disponible</a></>}
+      </span>
     </footer>
   )
 }

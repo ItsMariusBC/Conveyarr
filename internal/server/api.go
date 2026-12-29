@@ -89,6 +89,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
 	}))
 	s.sharingRoutes(private)
+	s.tokenRoutes(mux, private)
 	s.speedTestRoutes(private)
 	s.applicationRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
@@ -142,6 +143,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 	private("GET /api/stats/speed", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Speeds()) })
 	private("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Logs.Lines()) })
+	private("GET /api/diagnostic", s.apiDiagnostic)
 
 	private("GET /api/settings", s.apiSettings)
 	private("PUT /api/settings", s.apiSaveSettings)
@@ -315,7 +317,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"usenet": set.UsenetEnabled(), "items": s.Engine.Summaries(), "status": status, "apps": apps, "debrids": services,
 		"categories": append([]string{}, s.Engine.Categories()...), "seeds": s.Engine.SeedCount(),
-		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo,
+		"alerts": s.Engine.NewAlerts(), "alertTo": s.Engine.Config.Get().AlertTo, "update": s.update(),
 	})
 }
 
@@ -429,6 +431,8 @@ type publicSettings struct {
 	SkipSamples   bool     `json:"skipSamples"`
 	PublicURL     string   `json:"publicURL"`
 	Username      string   `json:"username"`
+	HasToken      bool     `json:"hasToken"`
+	CheckUpdates  bool     `json:"checkUpdates"`
 	DownloadDir   string   `json:"downloadDir"`
 
 	BlockedMinutes int `json:"blockedMinutes"`
@@ -479,7 +483,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
-		Username: set.Username, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
+		Username: set.Username, HasToken: set.TokenHash != "", CheckUpdates: set.CheckUpdates, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
 }
 
@@ -539,7 +543,7 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
 		set.AlertSubscription = in.AlertSubscription
-		set.MakeRoom = in.MakeRoom
+		set.MakeRoom, set.CheckUpdates = in.MakeRoom, in.CheckUpdates
 		set.Usenet = in.Usenet
 		set.BlockedMinutes = in.BlockedMinutes
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist

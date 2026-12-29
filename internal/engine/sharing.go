@@ -496,14 +496,14 @@ func (e *Engine) on(ctx context.Context, targets []Target, fn func(f found) erro
 // only leaves its seedbox if the user asks for it here.
 func (e *Engine) SetPlan(ctx context.Context, targets []Target, p Plan) []error {
 	return e.on(ctx, targets, func(f found) error {
-		if len(f.dl.Actions()) == 0 {
-			return debrid.ErrUnsupported
-		}
 		if err := p.Check(); err != nil {
 			return err
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if !f.b.canShare() {
+			return debrid.ErrUnsupported
+		}
 		if p.Mode == PlanHours {
 			p.From = time.Now()
 		}
@@ -699,6 +699,9 @@ func (e *Engine) sharedFiles(ctx context.Context, f found) ([]debrid.File, error
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ts, err := f.dl.List(ctx, []string{f.t.ID})
+	if t := ts[f.t.ID]; (t.IsZip || t.Failed) && t.ErrorString != "" {
+		return nil, errors.New(t.ErrorString)
+	}
 	files, _ := ts[f.t.ID].Files()
 	if err == nil && ts[f.t.ID].ID == "" {
 		err = errLeft
@@ -876,6 +879,32 @@ func (e *Engine) shareOn(ctx context.Context, b *seedbox, r AddRequest, meta tor
 		return errors.New("torrent ajouté, mais son suivi n'a pas pu être enregistré")
 	}
 	return nil
+}
+
+// Real-Debrid may only get the metadata or prepare an archive after Add.
+// Called with mu held, like submitTo.
+func (e *Engine) selectRemote(dl debrid.Client, it *Item, t debrid.Torrent, left func(*Item, string) bool) error {
+	e.mu.Unlock()
+	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+	err := dl.Choose(ctx, t.ID, nil)
+	cancel()
+	e.mu.Lock()
+	if left(it, t.ID) {
+		return nil
+	}
+	switch {
+	case err == nil:
+		it.Reselected = t.IsZip
+		it.notice = ""
+	case debrid.Code(err) == "infringingFile" || debrid.Code(err) == "notAddTorrent":
+		it.setFailed(FailRejected, err.Error())
+		kick(e.kickArr)
+		err = nil
+	default:
+		it.notice = err.Error()
+	}
+	e.save(it)
+	return err
 }
 
 // ChooseFiles starts a transfer that waited for its files to be chosen.

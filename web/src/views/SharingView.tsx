@@ -8,11 +8,11 @@ import { Button, Dialog, Empty, Icon, IconButton, Loading, Name, Note, Page, use
 import { CleanupDialog } from './CleanupDialog'
 import { DataTable, sortRows, type Sort } from './DataTable'
 import { ContextMenu, MenuButtons } from './Menu'
-import { EditDialog, exportTorrent, FetchDialog, LinkDialog, path, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
+import { allows, EditDialog, exportTorrent, FetchDialog, LinkDialog, path, PlanDialog, send, RemoveDialog, sharingActions, StopDialog, type SharingAction } from './SharingActions'
 import { columns, ratio, SharingCards, SharingFiles, SharingGeneral, type Row } from './SharingDetails'
 import { FilterList } from './TransfersView'
 
-const filters: { id: 'all' | 'sharing' | 'active' | 'kept' | 'failed'; label: string; icon: IconSvgElement; states?: Shared['state'][] }[] = [
+const states: { id: 'all' | 'sharing' | 'active' | 'kept' | 'failed'; label: string; icon: IconSvgElement; states?: Shared['state'][] }[] = [
   { id: 'all', label: 'Tous', icon: LeftToRightListBulletIcon },
   { id: 'sharing', label: 'En partage', icon: Share01Icon, states: ['sharing'] },
   { id: 'active', label: 'En cours', icon: CloudDownloadIcon, states: ['waiting', 'paused', 'queued', 'verifying', 'downloading'] },
@@ -33,7 +33,8 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
   const { data, error, refresh } = useApi<Seedbox>('/seedbox', 30000)
   const { torrents, services } = data ?? none
   const canShare = state.debrids.some((d) => !d.noSharing)
-  const states = canShare || torrents.some((t) => t.state === 'sharing') ? filters : filters.filter((f) => f.id !== 'sharing')
+  const filters = canShare || torrents.some((s) => s.state === 'sharing') ? states : states.filter((f) => f.id !== 'sharing')
+  const visible = canShare ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded', 'peers', 'end'].includes(c.id))
   const wide = useMedia('(min-width: 48rem)')
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all')
   const [provider, setProvider] = useState<Provider>()
@@ -49,13 +50,13 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
   const toast = useToast()
 
   const all = useMemo(() => torrents.map((s): Row => ({
-    id: path(s), name: s.name, s, canShare: !!services.find((b) => b.id === s.provider)?.actions.length,
+    id: path(s), name: s.name, s, canShare: allows(s, 'plan', services.find((b) => b.id === s.provider)?.actions),
   })), [torrents, services])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const matches = (r: Row, id: (typeof filters)[number]['id']) => filters.find((f) => f.id === id)!.states?.includes(r.s.state) ?? true
+  const matches = (r: Row, id: (typeof filters)[number]['id']) => filters.find((f) => f.id === id)?.states?.includes(r.s.state) ?? true
   const shown = sortRows(all.filter((r) => matches(r, filter)
     && (!provider || r.s.provider === provider)
-    && words.every((w) => [r.name, ...r.s.tags].join(' ').toLowerCase().includes(w))), columns, sort)
+    && words.every((w) => [r.name, ...r.s.tags].join(' ').toLowerCase().includes(w))), visible, sort)
   const targets = shown.filter((r) => selected.has(r.id)).map((r) => r.s)
   const current = all.find((r) => r.id === opened)
   useEffect(() => {
@@ -131,7 +132,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       <div className="flex min-h-0 flex-1">
         {all.length > 0 && (
           <aside aria-label="Filtres" className="w-56 shrink-0 space-y-5 overflow-y-auto border-r border-base-300 p-3 max-lg:hidden">
-            <FilterList title="État" value={filter} onChange={setFilter} items={states.map((f) => ({ ...f, count: counted(f) }))} />
+            <FilterList title="État" value={filter} onChange={setFilter} items={filters.map((f) => ({ ...f, count: counted(f) }))} />
             {services.length > 1 && (
               <FilterList
                 title="Débrideur"
@@ -147,10 +148,11 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
           {all.length > 0 && (
             <div className="border-b border-base-300 px-4 py-2.5 md:px-5 lg:hidden">
               <Segment
+                key={filters.length}
                 label="Filtrer les torrents"
-                value={filter}
+                value={filter === 'sharing' && filters !== states ? 'all' : filter}
                 onChange={setFilter}
-                items={states.map((f) => ({ value: f.id, label: <>{f.label} <span className="tabular-nums">{counted(f)}</span></> }))}
+                items={filters.map((f) => ({ value: f.id, label: <>{f.label} <span className="tabular-nums">{counted(f)}</span></> }))}
               />
             </div>
           )}
@@ -167,7 +169,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
               wide ? (
                 <DataTable
                   rows={shown}
-                  columns={canShare ? columns : columns.filter((c) => !['ratio', 'upSpeed', 'uploaded', 'peers', 'end'].includes(c.id))}
+                  columns={visible}
                   opened={opened}
                   open={(id) => setOpened(id === opened ? undefined : id)}
                   sort={sort}
@@ -222,7 +224,7 @@ export function SharingView({ state, refreshState, onAdd }: { state: State; refr
       {cleanup && <CleanupDialog onClose={() => setCleanup(false)} refresh={() => Promise.all([refresh(), refreshState()])} />}
       {props && dialog.action === 'plan' && <PlanDialog {...props} />}
       {props && dialog.action === 'stop' && <StopDialog {...props} />}
-      {props && dialog.action === 'remove' && <RemoveDialog {...props} />}
+      {props && dialog.action === 'remove' && <RemoveDialog {...props} boxes={services} />}
       {props && dialog.action === 'edit' && <EditDialog {...props} />}
       {props && dialog.action === 'fetch' && <FetchDialog {...props} state={state} />}
       {props && dialog.action === 'zip' && <LinkDialog target={dialog.targets[0]} onClose={props.onClose} />}

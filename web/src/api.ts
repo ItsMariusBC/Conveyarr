@@ -62,17 +62,18 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox' | 'premiumize' | 'alldebrid'
+export type Provider = 'debridlink' | 'torbox' | 'alldebrid' | 'realdebrid' | 'premiumize'
 
 export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
   alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
+  realdebrid: { name: 'Real-Debrid', site: 'real-debrid.com', keys: 'https://real-debrid.com/apitoken', noZip: true },
   premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 
-/** « Debrid-Link et TorBox » */
-export const names = (ids: Provider[]) => new Intl.ListFormat('fr').format(ids.map((id) => debrids[id].name))
+const list = new Intl.ListFormat('fr-FR')
+export const names = (ids: Provider[]) => list.format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
@@ -106,7 +107,11 @@ export interface State {
   /** Those the user has not seen. */
   alerts: number
   alertTo: AlertTo
+  /** The version to install, empty if there is none. */
+  update: string
 }
+
+export const release = (version: string) => `https://github.com/ItsMariusBC/Conveyarr/releases/tag/v${version}`
 
 /** The service of a transfer, if one already has it. */
 export const serviceOf = (t: Transfer, { debrids: used }: State) => {
@@ -158,7 +163,7 @@ export interface Shared {
   required?: number
 }
 
-export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export'
+export type ServiceAction = 'reannounce' | 'resume' | 'start' | 'stop' | 'edit' | 'choose' | 'export' | 'share'
 
 export interface Seedbox {
   torrents: Shared[]
@@ -318,6 +323,9 @@ export interface Settings {
   skipSamples: boolean
   publicURL: string
   username: string
+  /** A dashboard can read the summary. */
+  hasToken: boolean
+  checkUpdates: boolean
   downloadDir: string
   arrs: AppConfig[]
 }

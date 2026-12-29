@@ -259,6 +259,31 @@ func TestShareWithoutDownload(t *testing.T) {
 	}
 }
 
+func TestSharingCapabilities(t *testing.T) {
+	r := newRig(t, func(s *engine.Settings) {
+		together(s)
+		s.OtherDebrids["alldebrid"] = engine.DebridAccess{Key: "all", Scope: "all"}
+		s.OtherDebrids["realdebrid"] = engine.DebridAccess{Key: "real", Scope: "real"}
+		s.OtherDebrids["premiumize"] = engine.DebridAccess{Key: "pm", Scope: "pm"}
+	})
+	want := map[string]bool{"debridlink": true, "torbox": true, "alldebrid": false, "realdebrid": false, "premiumize": false}
+	status := r.eng.Status()
+	if len(status.Debrids) != len(want) {
+		t.Fatal(status.Debrids)
+	}
+	for _, d := range status.Debrids {
+		if d.NoSharing == want[d.ID] {
+			t.Error("wrong sharing status", d)
+		}
+	}
+	_, services := r.eng.Shared(t.Context())
+	for _, b := range services {
+		if slices.Contains(b.Actions, debrid.ActionShare) != want[b.ID] {
+			t.Error("wrong sharing control", b)
+		}
+	}
+}
+
 func TestOwnActions(t *testing.T) {
 	r := newRig(t, together)
 	r.seed("SLOW.PAUSED.mkv", 1000)

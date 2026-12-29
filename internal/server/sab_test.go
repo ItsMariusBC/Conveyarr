@@ -88,6 +88,10 @@ func TestSABConfigAndKey(t *testing.T) {
 			t.Error("SAB key exposed")
 		}
 	}
+	code, body := r.api(c, "GET", "/diagnostic", nil)
+	if code != 200 || !strings.Contains(body, "Usenet : oui") || strings.Contains(body, set.SABKey) {
+		t.Error("wrong Usenet diagnostic")
+	}
 	for _, bad := range []string{"", set.ClientPass, "long enough", "a", "b", "c", "d", "e", "f", "g"} {
 		req, _ := http.NewRequest("GET", r.url+"/api?mode=get_config&apikey="+url.QueryEscape(bad), nil)
 		code, _ := r.do(c, req)

@@ -64,12 +64,13 @@ type Server struct {
 	tuningMu      sync.Mutex
 	tuningPending bool
 	lastReady     time.Time
+	release       lastRelease
+	github        http.RoundTripper // nil but in tests
 }
 
 type loginClient struct {
-	ip   netip.Addr
-	qbit bool
-	sab  bool
+	ip               netip.Addr
+	qbit, sab, token bool
 }
 
 type loginFails struct {
@@ -287,7 +288,7 @@ func (s *Server) reserve(client loginClient) *loginFails {
 	return f
 }
 
-func (s *Server) loginIP(r *http.Request) netip.Addr {
+func (s *Server) visitor(r *http.Request) netip.Addr {
 	ip := s.clientIP(r)
 	if ip.Is6() {
 		// A subscriber owns a whole /64: one address isn't one visitor.
@@ -298,7 +299,7 @@ func (s *Server) loginIP(r *http.Request) netip.Addr {
 }
 
 func (s *Server) login(r *http.Request, set engine.Settings, user, pass string, qbit bool) (ok, limited bool) {
-	f := s.reserve(loginClient{ip: s.loginIP(r), qbit: qbit})
+	f := s.reserve(loginClient{ip: s.visitor(r), qbit: qbit})
 	if f == nil {
 		return false, true
 	}

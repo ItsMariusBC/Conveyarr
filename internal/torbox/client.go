@@ -638,7 +638,7 @@ func (c *Client) Actions() []string {
 	if c.usenet {
 		return nil
 	}
-	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport}
+	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport, debrid.ActionShare}
 }
 
 // Do implements debrid.Client.

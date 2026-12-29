@@ -5,6 +5,7 @@ import { StatusBadge } from '../Belt'
 import { bytes, clock, cooldown, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { Token, Version } from './SettingsAccount'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
@@ -31,11 +32,12 @@ function alerting({ alertShared, alertExpiry, alertFull, alertSubscription, aler
 }
 
 /** On a phone, the list of sections and each section are separate pages. */
-export function SettingsView({ section, state, refreshState, session }: {
+export function SettingsView({ section, state, refreshState, session, version }: {
   section?: string
   state?: State
   refreshState: RefreshState
   session: ComponentProps<typeof IconButton>[]
+  version: string
 }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
   const [changes, setChanges] = useState<Changes>({})
@@ -58,6 +60,7 @@ export function SettingsView({ section, state, refreshState, session }: {
   const summary: Record<SectionId, { text: string; tone?: string }> | undefined = data && {
     debrideur: !data.hasKey ? { text: 'À connecter', tone: 'text-error' }
       : refused.length ? { text: `${names(refused)} à vérifier`, tone: 'text-error' }
+      : services.length > 2 && services.every((d) => d.account) ? { text: `${services.length} débrideurs connectés` }
       : { text: services.some((d) => d.account) ? names(inUse(data)) : 'Vérification…' },
     applications: missing ? { text: `${missing} à connecter`, tone: 'text-warning' }
       : { text: apps.length > 2 ? `${apps.length} applications connectées` : apps.map((a) => a.name).join(', ') || 'Aucune application' },
@@ -112,6 +115,8 @@ export function SettingsView({ section, state, refreshState, session }: {
             <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
             <Section id="compte" hidden={current?.id !== 'compte'}>
               <Credentials username={data.username} />
+              <Token exists={data.hasToken} reload={reload} />
+              <Version version={version} update={state?.update} checks={data.checkUpdates} reload={reload} />
             </Section>
           </>
         ) : current && (
@@ -178,7 +183,13 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
         </>
       )
     case 'compte':
-      return <Group title="Connexion">{text}{text}{text}</Group>
+      return (
+        <>
+          <Group title="Connexion">{text}{text}{text}</Group>
+          <Group title="Jeton d’API"><LineBones control="h-10! w-28" /></Group>
+          <Group title="Version">{toggle}{toggle}</Group>
+        </>
+      )
   }
 }
 
@@ -252,7 +263,7 @@ function Debrids({ settings, state, reload }: { settings: Settings; state?: Stat
   return (
     <>
       <Group>
-        <Setting label="Service" hint={status} long>
+        <Setting label="Service" hint={<span role="status">{status}</span>} long>
           {(id, hint) => (
             <select id={id} aria-describedby={hint} value={shown} disabled={!!busy} onChange={(e) => choose(e.target.value as Use)} className="select w-full">
               {providers.map((id) => <option key={id} value={id}>{debrids[id].name}</option>)}
@@ -320,7 +331,7 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   const hint = useId()
   const { name, site, keys } = debrids[id]
   const account = debrid?.account
-  const { dayCount, daySize, usagePercent } = account?.limits ?? {}
+  const { dayCount, daySize, activeTransferCount, usagePercent } = account?.limits ?? {}
   const resume = cooldown(account?.cooldownUntil)
   const problem = account && !account.ok ? account.error ?? 'Compte à vérifier.' : resume && debrid?.full ? undefined : debrid?.error
   const open = value !== undefined || !saved || retry || !!problem || !!error
@@ -333,6 +344,7 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
   }, [open])
   return (
     <Group title={name}>
+      {id === 'realdebrid' && <p className="text-sm text-pretty text-muted">Utilise ton compte depuis une seule adresse IP à la fois. Conveyarr et aria2 doivent avoir la même adresse IP publique.</p>}
       {problem && <div><Note tone="bad">{problem}</Note></div>}
       {account?.ok ? (
         <div className="flex items-center justify-between gap-6 text-sm">
@@ -346,8 +358,9 @@ function Access({ id, debrid, checking, saved, retry, value, onChange, error, bu
       {account?.ok && usagePercent && !dayCount && !daySize && (
         <Quota label="Quota utilisé" {...usagePercent} percent />
       )}
-      {account?.ok && (dayCount || daySize) && (
+      {account?.ok && (dayCount || daySize || activeTransferCount) && (
         <div className="grid content-center gap-x-8 gap-y-4 sm:grid-cols-2">
+          {activeTransferCount && <Quota label="Torrents actifs" {...activeTransferCount} />}
           {dayCount && <Quota label="Torrents du jour" {...dayCount} />}
           {daySize && <Quota label="Volume du jour" {...daySize} format={bytes} />}
         </div>

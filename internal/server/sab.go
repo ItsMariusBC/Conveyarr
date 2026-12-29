@@ -24,7 +24,7 @@ func (s *Server) sab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	attempt := s.reserve(loginClient{ip: s.loginIP(r), sab: true})
+	attempt := s.reserve(loginClient{ip: s.visitor(r), sab: true})
 	if attempt == nil {
 		fail(w, http.StatusTooManyRequests, "trop de tentatives, réessaie dans cinq minutes")
 		return
