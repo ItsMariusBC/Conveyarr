@@ -1,7 +1,8 @@
-import { Alert02Icon, CheckmarkCircle02Icon, Film01Icon, HelpCircleIcon, LeftToRightListBulletIcon, MinusSignCircleIcon, PlusSignIcon, Tv01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, CheckmarkCircle02Icon, GridViewIcon, HelpCircleIcon, LeftToRightListBulletIcon, MinusSignCircleIcon, PlusSignIcon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useMemo, useState } from 'react'
 import { debrids, useApi, type HistoryEntry, type State } from '../api'
+import { applications } from '../applications'
 import { byDay, bytes, count, dayTitle, duration, hour, when } from '../format'
 import { Bone, boneWidths, Button, cx, Empty, Icon, Loading, Name, Note, Page } from '../ui'
 import { Filtered, matches, SearchField } from './Filtered'
@@ -78,12 +79,15 @@ export function HistoryView({ state }: { state?: State }) {
             title="Application"
             value={app}
             onChange={(name) => setApp(name === app ? undefined : name)}
-            items={apps.map((name) => ({
-              id: name,
-              label: name || 'Ajout manuel',
-              icon: !name ? PlusSignIcon : known?.find((a) => a.name === name)?.kind === 'sonarr' ? Tv01Icon : Film01Icon,
-              count: all.filter((r) => r.app === name).length,
-            }))}
+            items={apps.map((name) => {
+              const kind = known?.find((a) => a.name === name)?.kind
+              return {
+                id: name,
+                label: name || 'Ajout manuel',
+                icon: !name ? PlusSignIcon : kind ? applications[kind].icon : GridViewIcon,
+                count: all.filter((r) => r.app === name).length,
+              }
+            })}
           />
         )}
       >
