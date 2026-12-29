@@ -21,6 +21,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debridlink"
 	"github.com/ItsMariusBC/Conveyarr/internal/engine"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
+	"github.com/ItsMariusBC/Conveyarr/internal/torbox"
 )
 
 func TestHealth(t *testing.T) {
@@ -488,6 +489,25 @@ func TestExistingClientIsRecognized(t *testing.T) {
 		s.apiArrStatus(w, req)
 		if got := s.Engine.Config.Get().Arrs[0].ClientID; got != step.want {
 			t.Errorf("client %d, want %d: %s", got, step.want, w.Body)
+		}
+	}
+}
+
+func TestTorBoxCooldown(t *testing.T) {
+	for _, delta := range []time.Duration{time.Hour, -time.Hour} {
+		at := time.Now().Add(delta)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/api/user/me" {
+				fmt.Fprintf(w, `{"success":true,"data":{"id":42,"cooldown_until":%q}}`, at.Format(time.RFC3339))
+				return
+			}
+			fmt.Fprint(w, `{"success":true,"data":[]}`)
+		}))
+		t.Cleanup(srv.Close)
+		info, err := readAccount(t.Context(), torbox.New(srv.URL).ForAccount("test"))
+		data, _ := json.Marshal(info)
+		if err != nil || !info.OK || strings.Contains(string(data), fmt.Sprintf(`"cooldownUntil":%d`, at.Unix())) != (delta > 0) {
+			t.Error(string(data), err)
 		}
 	}
 }

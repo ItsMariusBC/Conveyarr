@@ -387,3 +387,35 @@ func TestTorrents(t *testing.T) {
 		t.Error(ts)
 	}
 }
+
+func TestCooldown(t *testing.T) {
+	until := time.Now().Add(13 * time.Hour).Truncate(time.Second)
+	date := until.Format(time.RFC3339)
+	for _, tc := range []struct {
+		code, reply, account string
+		want                 time.Time
+	}{
+		{"COOLDOWN_LIMIT", date, "", until},
+		{"COOLDOWN_LIMIT", "", date, until},
+		{"COOLDOWN_LIMIT", "bad", "2020-01-01T00:00:00Z", time.Time{}},
+		{"COOLDOWN_LIMIT", "", "", time.Time{}},
+		{"MONTHLY_LIMIT", date, date, time.Time{}},
+	} {
+		c := client(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/api/user/me" {
+				if tc.account == "" {
+					w.WriteHeader(503)
+					return
+				}
+				fmt.Fprintf(w, `{"success":true,"data":{"id":42,"cooldown_until":%q}}`, tc.account)
+				return
+			}
+			w.WriteHeader(429)
+			fmt.Fprintf(w, `{"success":false,"error":%q,"data":{"cooldown_until":%q}}`, tc.code, tc.reply)
+		})
+		_, err := c.Add(t.Context(), debrid.Request{Magnet: "magnet:?x"})
+		if debrid.Code(err) != "maxTorrent" || !err.(*debrid.Error).RetryAt.Equal(tc.want) {
+			t.Errorf("%+v: got %#v", tc, err)
+		}
+	}
+}

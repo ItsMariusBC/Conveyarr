@@ -75,6 +75,7 @@ export interface Account {
   error?: string
   type: number
   premiumDays: number
+  cooldownUntil?: number
   limitsAt?: number
   limits?: Record<string, { current: number; value: number }>
 }
@@ -227,12 +228,12 @@ export interface LogLine {
   details?: [string, string][]
 }
 
-export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'problem'
+export type AlertKind = 'added' | 'finished' | 'imported' | 'failed' | 'shared' | 'expiry' | 'full' | 'subscription' | 'problem'
 
 export interface Alert {
   id: number
   at: number
-  kind: 'shared' | 'expiry' | 'full'
+  kind: 'shared' | 'expiry' | 'full' | 'subscription'
   text: string
   /** Of the torrents. */
   names?: string[]
@@ -280,6 +281,7 @@ export interface Settings {
   alertShared: boolean
   alertExpiry: boolean
   alertFull: boolean
+  alertSubscription: boolean
   alertTo: AlertTo
   hasAlertURL: boolean
   /** What alertTo receives, among alertKinds. */

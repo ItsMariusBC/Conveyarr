@@ -20,6 +20,7 @@ const accounts = [
   { kind: 'shared', key: 'alertShared', label: 'Partage terminé', hint: 'À la date prévue, ou avant pour laisser une place.' },
   { kind: 'expiry', key: 'alertExpiry', label: 'Torrent bientôt expiré', hint: 'Trois jours avant que TorBox le supprime.' },
   { kind: 'full', key: 'alertFull', label: 'Compte presque plein', hint: 'À 90 % d’un quota, ou si un transfert attend.' },
+  { kind: 'subscription', key: 'alertSubscription', label: 'Fin d’abonnement', hint: '7 jours puis 24 heures avant, pour chaque service.' },
 ] as const
 const steps = [
   { kind: 'added', label: 'Transfert ajouté', hint: 'Ton débrideur vient de l’accepter.' },
@@ -30,7 +31,7 @@ const steps = [
 ] as const
 const all: { kind: AlertKind; label: string }[] = [...steps, ...accounts]
 
-type Values = Pick<Settings, 'alertShared' | 'alertExpiry' | 'alertFull' | 'alertTo' | 'alertSend' | 'alertNames' | 'alertDetails' | 'alertPoster'>
+type Values = Pick<Settings, 'alertShared' | 'alertExpiry' | 'alertFull' | 'alertSubscription' | 'alertTo' | 'alertSend' | 'alertNames' | 'alertDetails' | 'alertPoster'>
 
 export function Alerts({ settings, reload, hidden }: { settings: Settings; reload: () => Promise<void>; hidden: boolean }) {
   const [changes, setChanges] = useState<Partial<Values>>({})
@@ -156,7 +157,7 @@ const Columns = ({ title, names }: { title: string; names: string[] }) => (
   </span>
 )
 
-const emojis: Record<AlertKind, string> = { added: '📥', finished: '📦', imported: '✅', failed: '❌', shared: '🌱', expiry: '⏳', full: '⚠️', problem: '🚨' }
+const emojis: Record<AlertKind, string> = { added: '📥', finished: '📦', imported: '✅', failed: '❌', shared: '🌱', expiry: '⏳', full: '⚠️', subscription: '📆', problem: '🚨' }
 
 /** The message as it will arrive, from the server that writes it. */
 function Preview({ to, query }: { to: Place; query: string }) {

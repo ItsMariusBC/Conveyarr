@@ -51,6 +51,7 @@ var french = map[string]string{
 	"PLAN_RESTRICTED_FEATURE": "ton abonnement ne donne pas accès à cette fonction",
 	"UPGRADE_REQUIRED":        "ton abonnement ne donne pas accès à cette fonction",
 	"MONTHLY_LIMIT":           "limite mensuelle de téléchargements atteinte",
+	"COOLDOWN_LIMIT":          "ton compte est en pause",
 	"DOWNLOAD_TOO_LARGE":      "torrent trop gros pour ton abonnement",
 	"DOWNLOAD_NOT_CACHED":     "le torrent n'est pas dans le cache",
 	"AIRLOCK_LIMIT_REACHED":   "l'espace protégé (Airlock) de ton abonnement est plein",
@@ -162,16 +163,31 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 	if code == "floodDetected" {
 		e.RetryAt = c.Block(endpoint, debrid.RetryAfter(res.Header.Get("Retry-After"), time.Minute))
 	}
+	if endpoint == "add" && env.Error == "COOLDOWN_LIMIT" {
+		var data struct {
+			Until string `json:"cooldown_until"`
+		}
+		json.Unmarshal(env.Data, &data)
+		until := unix(data.Until)
+		if until <= time.Now().Unix() {
+			a, _ := c.Account(ctx)
+			until = a.CooldownUntil
+		}
+		if until > time.Now().Unix() {
+			e.RetryAt = time.Unix(until, 0)
+		}
+	}
 	return e
 }
 
 // Account returns the user's account.
 func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
 	var u struct {
-		ID      int64  `json:"id"`
-		Email   string `json:"email"`
-		Plan    int    `json:"plan"` // 0 is the free one
-		Expires string `json:"premium_expires_at"`
+		ID       int64  `json:"id"`
+		Email    string `json:"email"`
+		Plan     int    `json:"plan"` // 0 is the free one
+		Expires  string `json:"premium_expires_at"`
+		Cooldown string `json:"cooldown_until"`
 	}
 	if err := c.do(ctx, "GET", "account", "user/me", nil, "", &u); err != nil {
 		return debrid.Account{}, err
@@ -182,6 +198,9 @@ func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
 	a := debrid.Account{ID: strconv.FormatInt(u.ID, 10), Username: cmp.Or(u.Email, "TorBox"), AccountType: min(u.Plan, 1)}
 	if at, err := time.Parse(time.RFC3339, u.Expires); err == nil {
 		a.PremiumLeft = max(0, int64(time.Until(at).Seconds()))
+	}
+	if until := unix(u.Cooldown); until > time.Now().Unix() {
+		a.CooldownUntil = until
 	}
 	return a, nil
 }
