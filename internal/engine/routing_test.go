@@ -34,7 +34,10 @@ func (c *routeClient) Cached(_ context.Context, hashes []string) (map[string]boo
 }
 func (c *routeClient) Add(_ context.Context, r debrid.Request) (debrid.Torrent, error) {
 	c.adds = append(c.adds, r)
-	return c.result, c.refusal
+	if c.refusal != nil {
+		return debrid.Torrent{}, c.refusal
+	}
+	return c.result, nil
 }
 func (c *routeClient) List(_ context.Context, ids []string) (map[string]debrid.Torrent, error) {
 	return map[string]debrid.Torrent{ids[0]: c.result}, nil
