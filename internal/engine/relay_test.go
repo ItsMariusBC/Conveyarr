@@ -176,3 +176,19 @@ func TestStreamMimeAndFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamMislabeledPage(t *testing.T) {
+	t.Parallel()
+	e, d, url := relayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if r.URL.Path == "/1" {
+			fmt.Fprint(w, "<html>oops")
+			return
+		}
+		fmt.Fprint(w, "0123456789")
+	})
+	w := play(e, "GET", url, "", "")
+	if w.Code != 200 || w.Body.String() != "0123456789" || d.links.Load() != 2 {
+		t.Error("page served as video", w.Code, d.links.Load())
+	}
+}

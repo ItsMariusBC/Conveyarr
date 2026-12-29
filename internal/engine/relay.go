@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -180,6 +181,15 @@ func (e *Engine) ServeStream(w http.ResponseWriter, r *http.Request) {
 			res.Body.Close()
 			continue
 		}
+		body := bufio.NewReader(res.Body)
+		if status == http.StatusOK || status == http.StatusPartialContent && start == 0 {
+			// Some expired links return an HTML login page as binary data.
+			head, _ := body.Peek(512)
+			if strings.HasPrefix(http.DetectContentType(head), "text/html") {
+				res.Body.Close()
+				continue
+			}
+		}
 		defer res.Body.Close()
 		if status != code || part != "" && res.Header.Get("Content-Range") != span || res.ContentLength >= 0 && res.ContentLength != end-start+1 {
 			break
@@ -187,7 +197,7 @@ func (e *Engine) ServeStream(w http.ResponseWriter, r *http.Request) {
 		send()
 		rc := http.NewResponseController(w)
 		buf := make([]byte, 32<<10)
-		src := io.LimitReader(res.Body, end-start+1)
+		src := io.LimitReader(body, end-start+1)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {

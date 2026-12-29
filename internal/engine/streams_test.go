@@ -17,6 +17,7 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 	"github.com/ItsMariusBC/Conveyarr/internal/premiumize"
 	"github.com/ItsMariusBC/Conveyarr/internal/store"
+	bolt "go.etcd.io/bbolt"
 )
 
 func streamItem(t *testing.T, e *Engine) *Item {
@@ -170,14 +171,31 @@ func TestStreamRepair(t *testing.T) {
 
 func TestStreamOldDatabase(t *testing.T) {
 	t.Parallel()
-	db, err := store.Open(filepath.Join(t.TempDir(), "old.db"))
+	name := filepath.Join(t.TempDir(), "old.db")
+	legacy, err := bolt.Open(name, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 40)
+	err = legacy.Update(func(tx *bolt.Tx) error {
+		for _, bucket := range []string{"items", "torrents", "meta", "history", "stats", "logs"} {
+			if _, err := tx.CreateBucket([]byte(bucket)); err != nil {
+				return err
+			}
+		}
+		if err := tx.Bucket([]byte("items")).Put([]byte(hash), []byte(`{"hash":"`+hash+`","name":"Film","phase":"pending","category":"films","paused":true}`)); err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("meta")).Put([]byte("settings"), []byte(`{"publicURL":"https://radarr.test","sessionSecret":"old","arrs":[{"id":"a","kind":"radarr","category":"films"}]}`))
+	})
+	if err := errors.Join(err, legacy.Close()); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.PutMeta("settings", map[string]string{"publicURL": "https://radarr.test", "sessionSecret": "old"}); err != nil {
-		t.Fatal(err)
-	}
 	cfg, err := LoadConfig(db)
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +203,9 @@ func TestStreamOldDatabase(t *testing.T) {
 	e, err := New(db, cfg, nil, nil, t.TempDir())
 	if err != nil || len(e.streams) != 0 || cfg.Get().SessionSecret != "old" || e.streamSecret == "old" {
 		t.Fatal(err)
+	}
+	if v, ok := e.Item(hash); !ok || !v.Paused || v.Streaming || cfg.Get().Arrs[0].Streaming || cfg.Get().streamBase() != "https://radarr.test" {
+		t.Fatal("legacy transfer or settings changed")
 	}
 }
 
