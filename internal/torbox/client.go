@@ -448,6 +448,22 @@ func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
+// Cached is only a hint: TorBox keeps its answers for an hour.
+func (c *Client) Cached(ctx context.Context, hashes []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(hashes))
+	for batch := range slices.Chunk(hashes, 100) {
+		body, _ := json.Marshal(map[string][]string{"hashes": batch})
+		var hits map[string]*struct{}
+		if err := c.do(ctx, "POST", "cache", "torrents/checkcached", bytes.NewReader(body), "application/json", &hits); err != nil {
+			return out, err
+		}
+		for _, hash := range batch {
+			out[hash] = hits[strings.ToLower(hash)] != nil || hits[strings.ToUpper(hash)] != nil
+		}
+	}
+	return out, nil
+}
+
 // Add implements debrid.Client.
 func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, error) {
 	var buf bytes.Buffer
