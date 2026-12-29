@@ -207,6 +207,13 @@ func TestAdd(t *testing.T) {
 		{`{"success":true,"data":{"hash":"aaaa","torrent_id":3}}`, "3"},
 		{`{"success":true,"data":{"hash":"aaaa","torrent_id":3,"details":{"id":3,"hash":"aaaa","progress":0.5}}}`, "3"},
 		{`{"success":true,"data":{"hash":"AAAA","queued_id":8}}`, "q8:aaaa"},
+		{`{"success":true,"data":{"id":6}}`, "6"},
+		{`{"success":true,"data":[{"id":7}]}`, "7"},
+		{`{"success":true,"data":[{"hash":"bbbb","id":9},{"hash":"AAAA","id":4}]}`, "4"},
+		{`{"success":true,"data":[{"hash":"bbbb","id":9},{"hash":"aaaa","queued_id":8}]}`, "q8:aaaa"},
+		{`{"success":true,"data":[{"queued_id":8}]}`, "q8:aaaa"},
+		{`{"success":true,"data":[{"hash":"bbbb","id":9},{"id":4}]}`, ""},
+		{`{"success":true,"data":[]}`, ""},
 		{`{"success":false,"error":"DUPLICATE_ITEM"}`, "5"},
 		{`{"success":true,"data":{"hash":"aaaa"}}`, ""},
 	} {

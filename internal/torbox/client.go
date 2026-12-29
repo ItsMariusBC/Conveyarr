@@ -470,13 +470,8 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 		w.WriteField("seed", "2") // always
 	}
 	w.Close()
-	var added struct {
-		Hash    string `json:"hash"`
-		ID      int64  `json:"torrent_id"`
-		Queued  int64  `json:"queued_id"`
-		Details *row   `json:"details"`
-	}
-	err := c.do(ctx, "POST", "add", "torrents/createtorrent", &buf, w.FormDataContentType(), &added)
+	var data json.RawMessage
+	err := c.do(ctx, "POST", "add", "torrents/createtorrent", &buf, w.FormDataContentType(), &data)
 	if code := debrid.Code(err); code == "DUPLICATE_ITEM" || code == "DIFF_ISSUE" {
 		// The account, or its queue, may already have it.
 		rows, listErr := c.all(ctx)
@@ -489,13 +484,37 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 			}
 		}
 	}
-	switch hash := cmp.Or(added.Hash, r.Hash); {
-	case err != nil:
+	if err != nil {
 		return debrid.Torrent{}, err
+	}
+	// TorBox also returns a list, with id instead of torrent_id.
+	if data[0] == '{' {
+		data = append(append([]byte{'['}, data...), ']')
+	}
+	type addition struct {
+		Hash      string `json:"hash"`
+		TorrentID int64  `json:"torrent_id"`
+		ID        int64  `json:"id"`
+		Queued    int64  `json:"queued_id"`
+		Details   *row   `json:"details"`
+	}
+	var results []addition
+	if err := json.Unmarshal(data, &results); err != nil {
+		return debrid.Torrent{}, errors.New("réponse TorBox illisible")
+	}
+	i := slices.IndexFunc(results, func(a addition) bool {
+		return len(results) == 1 || r.Hash != "" && strings.EqualFold(a.Hash, r.Hash)
+	})
+	if i < 0 {
+		return debrid.Torrent{}, errors.New("torrent absent de la réponse TorBox")
+	}
+	added := results[i]
+	hash, id := cmp.Or(added.Hash, r.Hash), cmp.Or(added.TorrentID, added.ID)
+	switch {
 	case added.Details != nil && added.Details.ID > 0:
 		return added.Details.torrent(), nil
-	case added.ID > 0:
-		return row{ID: added.ID, Hash: hash}.torrent(), nil
+	case id > 0:
+		return row{ID: id, Hash: hash}.torrent(), nil
 	case added.Queued > 0:
 		t := row{ID: added.Queued, Hash: hash, queued: true}.torrent()
 		if r.NoQueue {
