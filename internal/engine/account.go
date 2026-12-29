@@ -269,7 +269,7 @@ func (e *Engine) choose(it *Item, set Settings, tried []*seedbox) []*seedbox {
 	}
 	inUse := slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.dl.ID() == it.Want })
 	out := slices.DeleteFunc(slices.Clone(e.boxes), func(b *seedbox) bool {
-		return slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
+		return it.Plan.needsSeed() && !b.canSeed() || slices.Contains(tried, b) || b.full() && !set.CachedOnly || it.Want != "" && b.dl.ID() != it.Want && inUse
 	})
 	slices.SortStableFunc(out, func(a, b *seedbox) int { return cmp.Compare(order[a], order[b]) })
 	return out

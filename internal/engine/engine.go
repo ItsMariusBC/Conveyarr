@@ -397,6 +397,10 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
+	if r.Plan.needsSeed() && !slices.ContainsFunc(e.boxes, func(b *seedbox) bool { return b.canSeed() && (r.Provider == "" || r.Provider == b.dl.ID()) }) {
+		e.mu.Unlock()
+		return "", debrid.ErrUnsupported
+	}
 	if meta.HashV2 != "" {
 		key := e.resolveHash(meta.HashV2)
 		if meta.Hash == meta.HashV2 {
@@ -625,12 +629,14 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	// The service answers the same way whether it creates the torrent or already
 	// has it: only what was absent just before was created by Conveyarr.
 	present, known, listErr := e.inventory(dl, hash)
-	if check { // the previous request may have succeeded
+	if check || dl.ID() == "realdebrid" && known != "" { // Real-Debrid would create a second copy
 		if err = listErr; err == nil && known != "" {
 			t, err = e.details(dl, known)
 		}
 		if err != nil {
 			err = fmt.Errorf("ajout à vérifier sur %s, %v", dl.Name(), err)
+		} else if dl.ID() == "realdebrid" && t.ID != "" && set.CachedOnly && !remoteComplete(t.Status, t.Percent) {
+			err = &debrid.Error{Service: dl.Name(), Code: "notAddTorrent", Message: "le torrent n'est pas dans le cache"}
 		}
 	}
 	skip := !check && more && listErr != nil // nothing was sent to a service that does not answer
@@ -727,7 +733,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		} else if !owned {
 			slog.Info("torrent déjà présent sur "+dl.Name()+", il y restera", "nom", name)
 		}
-		it.Account, it.Owned = account, owned
+		it.Account, it.Owned, it.Reselected = account, owned, t.Reselected
 		if e.items[hash] != it {
 			it.RemoteID = t.ID
 			if remoteComplete(t.Status, t.Percent) && it.RemoteDoneAt.IsZero() {
@@ -776,7 +782,7 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 	var wait time.Duration
 	var de *debrid.Error
 	code := debrid.Code(err)
-	if errors.As(err, &de) && de.Status >= 500 {
+	if errors.As(err, &de) && de.Status >= 500 && !(de.Status == 509 && code == "maxTransfer") {
 		code = "internalError"
 	}
 	if code != "" && code != "internalError" {
@@ -853,6 +859,19 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	it.RemoteID = t.ID
+	if b := e.seedbox(it.Account); b != nil && b.dl.ID() == "realdebrid" {
+		if t.Waiting && !it.Owned {
+			it.Choosing = true // leave an existing selection to its owner
+		}
+		if t.IsZip {
+			t.Failed = true // the single retry was unsuccessful or unavailable
+		}
+	}
+	if t.Failed && t.ErrorString != "" {
+		it.setFailed(FailRejected, e.service(it)+" : "+t.ErrorString)
+		kick(e.kickArr)
+		return
+	}
 	switch {
 	case t.ErrorString != "":
 		it.notice = e.service(it) + " : " + t.ErrorString
@@ -1248,6 +1267,10 @@ func (e *Engine) remoteTick(b *seedbox) {
 				continue
 			}
 			it.missing = 0
+			if dl.ID() == "realdebrid" && it.Owned && !it.Choosing && (t.Waiting || t.IsZip && !it.Reselected) {
+				listErr = cmp.Or(listErr, e.selectRemote(dl, it, t, left))
+				continue
+			}
 			e.applyTorrent(it, t, set)
 			if !it.stuck() {
 				it.noURLSince = time.Time{}

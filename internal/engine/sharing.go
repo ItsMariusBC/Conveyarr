@@ -58,6 +58,8 @@ func (p *Plan) Check() error {
 // ends reports whether the torrent leaves one day, whatever the settings say.
 func (p Plan) ends() bool { return p.Mode == PlanRatio || p.Mode == PlanHours }
 
+func (p Plan) needsSeed() bool { return p.Mode == PlanRatio || p.Mode == PlanHours && p.Hours > 0 }
+
 func (p Plan) end(done time.Time) time.Time {
 	if p.From.After(done) {
 		done = p.From
@@ -68,8 +70,10 @@ func (p Plan) end(done time.Time) time.Time {
 	return done.Add(time.Duration(p.Hours) * time.Hour)
 }
 
+func (b *seedbox) canSeed() bool { return b.dl.ID() != "realdebrid" }
+
 // due reports whether the torrent may leave its seedbox.
-func (r removal) due(set Settings, ratio float64) bool {
+func (b *seedbox) due(r removal, set Settings, ratio float64) bool {
 	switch r.Plan.Mode {
 	case PlanKeep:
 		return false
@@ -80,6 +84,9 @@ func (r removal) due(set Settings, ratio float64) bool {
 	}
 	if !set.RemoveRemote {
 		return false
+	}
+	if !b.canSeed() {
+		return true
 	}
 	enough := set.SeedRatio > 0 && ratio >= set.SeedRatio && !r.DoneAt.IsZero() && time.Now().After(r.After)
 	return enough || time.Now().After(r.until(set))
@@ -200,12 +207,12 @@ func (e *Engine) SeedCount() int {
 	defer e.mu.Unlock()
 	n := 0
 	for _, it := range e.items {
-		if e.seedbox(it.Account) != nil && it.RemoteID != "" && it.Owned && it.Phase == Done {
+		if b := e.seedbox(it.Account); b != nil && b.canSeed() && it.RemoteID != "" && it.Owned && it.Phase == Done {
 			n++
 		}
 	}
 	for _, r := range e.removals {
-		if b := e.seedbox(r.Account); b != nil && !r.DoneAt.IsZero() && !r.due(set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
+		if b := e.seedbox(r.Account); b != nil && b.canSeed() && !r.DoneAt.IsZero() && !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
 			n++
 		}
 	}
@@ -334,6 +341,9 @@ func (e *Engine) shared(b *seedbox, t debrid.Torrent, set Settings) Shared {
 		return s
 	}
 	s.Managed, s.Private, s.Plan = true, s.Private || r.Private, r.Plan
+	if !b.canSeed() {
+		return s
+	}
 	if r.After.After(time.Now()) {
 		s.Required = r.After.Unix()
 	}
@@ -477,6 +487,9 @@ func (e *Engine) SetPlan(ctx context.Context, targets []Target, p Plan) []error 
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if !f.b.canSeed() {
+			return debrid.ErrUnsupported
+		}
 		if p.Mode == PlanHours {
 			p.From = time.Now()
 		}
@@ -664,6 +677,9 @@ func (e *Engine) sharedFiles(ctx context.Context, f found) ([]debrid.File, error
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ts, err := f.dl.List(ctx, []string{f.t.ID})
+	if t := ts[f.t.ID]; (t.IsZip || t.Failed) && t.ErrorString != "" {
+		return nil, errors.New(t.ErrorString)
+	}
 	files, _ := ts[f.t.ID].Files()
 	if err == nil && ts[f.t.ID].ID == "" {
 		err = errLeft
@@ -775,8 +791,13 @@ func (e *Engine) Share(ctx context.Context, r AddRequest) (string, error) {
 		r.Plan.Mode = PlanKeep // the settings would remove it at once
 	}
 	accounts := e.choose(&Item{Hash: meta.Hash, Want: r.Provider}, set, nil)
+	available := len(accounts)
+	accounts = slices.DeleteFunc(accounts, func(b *seedbox) bool { return !b.canSeed() })
 	refused := e.nextFree(nil).Message
 	e.mu.Unlock()
+	if len(accounts) == 0 && available > 0 {
+		return "", debrid.ErrUnsupported
+	}
 	if len(accounts) == 0 {
 		return "", errors.New(cmp.Or(refused, "aucun débrideur configuré"))
 	}
@@ -828,6 +849,32 @@ func (e *Engine) shareOn(ctx context.Context, b *seedbox, r AddRequest, meta tor
 		return errors.New("torrent ajouté, mais son suivi n'a pas pu être enregistré")
 	}
 	return nil
+}
+
+// Real-Debrid may only get the metadata or prepare an archive after Add.
+// Called with mu held, like submitTo.
+func (e *Engine) selectRemote(dl debrid.Client, it *Item, t debrid.Torrent, left func(*Item, string) bool) error {
+	e.mu.Unlock()
+	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+	err := dl.Choose(ctx, t.ID, nil)
+	cancel()
+	e.mu.Lock()
+	if left(it, t.ID) {
+		return nil
+	}
+	switch {
+	case err == nil:
+		it.Reselected = t.IsZip
+		it.notice = ""
+	case debrid.Code(err) == "infringingFile" || debrid.Code(err) == "notAddTorrent":
+		it.setFailed(FailRejected, err.Error())
+		kick(e.kickArr)
+		err = nil
+	default:
+		it.notice = err.Error()
+	}
+	e.save(it)
+	return err
 }
 
 // ChooseFiles starts a transfer that waited for its files to be chosen.

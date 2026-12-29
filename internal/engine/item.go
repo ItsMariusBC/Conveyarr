@@ -101,10 +101,11 @@ type Item struct {
 	SeedMinutes   int           `json:"seedMinutes,omitempty"`
 	KeepUntil     time.Time     `json:"keepUntil,omitzero"`
 	Plan          Plan          `json:"plan,omitzero"`
-	Want          string        `json:"want,omitempty"`     // the only service to use
-	Choosing      bool          `json:"choosing,omitempty"` // until the user has chosen the files
-	Waiting       bool          `json:"waiting,omitempty"`  // the seedbox waits for that choice too
-	Wanted        []string      `json:"wanted,omitempty"`   // the paths chosen, if any
+	Want          string        `json:"want,omitempty"`       // the only service to use
+	Choosing      bool          `json:"choosing,omitempty"`   // until the user has chosen the files
+	Waiting       bool          `json:"waiting,omitempty"`    // the seedbox waits for that choice too
+	Reselected    bool          `json:"reselected,omitempty"` // already retried after an archive
+	Wanted        []string      `json:"wanted,omitempty"`     // the paths chosen, if any
 	RemoteDoneAt  time.Time     `json:"remoteDoneAt,omitzero"`
 	LocalStartAt  time.Time     `json:"localStartAt,omitzero"`
 	DoneAt        time.Time     `json:"doneAt,omitzero"`
