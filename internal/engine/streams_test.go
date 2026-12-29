@@ -306,14 +306,16 @@ func TestStreamDeleteDuringPublication(t *testing.T) {
 	}
 }
 
-func TestStreamUsenet(t *testing.T) {
+func TestStreamOnlyTorrents(t *testing.T) {
 	t.Parallel()
 	set := Settings{PublicURL: "https://player.test", Arrs: []arr.Instance{{Kind: arr.Radarr, Category: "films", Streaming: true}}}
 	enabled := true
-	for _, override := range []*bool{nil, &enabled} {
-		it := &Item{Source: Usenet, Category: "films"}
-		if err := it.setStreaming(set, override); err != nil || it.StreamID != "" {
-			t.Error("NZB must stay on disk", err)
+	for _, source := range []string{Usenet, Web} {
+		for _, override := range []*bool{nil, &enabled} {
+			it := &Item{Source: source, Category: "films"}
+			if err := it.setStreaming(set, override); err != nil || it.StreamID != "" {
+				t.Error(source, "must stay on disk", err)
+			}
 		}
 	}
 }

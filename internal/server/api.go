@@ -80,6 +80,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, v.Files)
 	})
+	private("GET /api/hosts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.WebHosts(r.Context())) })
 	private("POST /api/add", s.apiAdd)
 	private("POST /api/items/{hash}/pause", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) }))
 	private("POST /api/items/{hash}/resume", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) }))

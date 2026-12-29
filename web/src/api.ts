@@ -14,7 +14,8 @@ export interface TransferFile {
 
 export interface Transfer {
   streaming?: boolean
-  source?: 'usenet'
+  webProviders?: Provider[]
+  source?: 'usenet' | 'web'
   hash: string
   name: string
   category: string
@@ -216,7 +217,7 @@ export interface Stats extends StatsTotals {
   seconds: number
   flows: { provider: Provider | ''; app: string; received: number; done: number; failed: number }[]
   bySent: Partial<Record<Provider, number>>
-  biggest: { source?: 'usenet'; at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
+  biggest: { source?: 'usenet' | 'web'; at: number; name: string; size: number; provider: Provider | ''; app: string; cached?: boolean; seconds: number }[]
   /** The period of the same length just before, if it was measured. */
   before?: StatsTotals
 }
@@ -224,7 +225,7 @@ export interface Stats extends StatsTotals {
 export type RefreshState = () => Promise<State | undefined>
 
 export interface HistoryEntry {
-  source?: 'usenet'
+  source?: 'usenet' | 'web'
   id?: number
   replacement?: 'searching' | 'downloading' | 'importing' | 'replaced' | 'empty' | 'failed'
   replacementError?: string
@@ -389,6 +390,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
     if (path === '/arrs') return typeof data.id === 'string'
     return data.ok === true
   }
+  if (path === '/hosts') return Object.entries(data).every(([id, hosts]) => id in debrids && (hosts === null || typeof hosts === 'object'))
   if (path === '/me') return typeof data.auth === 'boolean' && typeof data.setup === 'boolean' && typeof data.version === 'string'
   if (path === '/state') {
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')

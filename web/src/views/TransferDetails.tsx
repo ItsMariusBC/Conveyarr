@@ -13,7 +13,7 @@ export function General({ transfer: t, app, service, refresh }: { transfer: Tran
     ['Reçu sur ton serveur', t.size > 0 && bytes(t.completed)],
     ['Vitesse', t.speed > 0 ? `${speed(t.speed)} · ${count(t.conns, 'connexion')}` : t.remoteSpeed > 0 && `${speed(t.remoteSpeed)} sur ${service}`],
     ['Temps restant', eta(t, service)],
-    ['Protocole', t.source === 'usenet' && 'Usenet'],
+    ['Protocole', t.source === 'web' ? 'Lien d’hébergeur' : t.source === 'usenet' && 'Usenet'],
     ['Sources', !t.source && t.phase === 'remote' && String(t.peers)],
     ['Nouvel essai', t.retryAt && when(t.retryAt)],
     ['Catégorie', t.category],

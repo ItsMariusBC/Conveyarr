@@ -66,6 +66,7 @@ type Client struct {
 	base   string
 	key    string
 	usenet bool
+	web    bool
 	http   *http.Client
 	*debrid.Blocks
 }
@@ -101,7 +102,7 @@ func (c *Client) WithKey(key string) debrid.Client {
 
 // ForAccount returns a client with its own rate limits.
 func (c *Client) ForAccount(key string) debrid.Client {
-	return &Client{base: c.base, key: key, http: c.http, usenet: c.usenet, Blocks: debrid.NewBlocks()}
+	return &Client{base: c.base, key: key, http: c.http, usenet: c.usenet, web: c.web, Blocks: debrid.NewBlocks()}
 }
 
 func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.Reader, ctype string, out any) error {
@@ -112,6 +113,13 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		e := failure("floodDetected", debrid.French["floodDetected"])
 		e.RetryAt = until
 		return e
+	}
+	if c.web && endpoint == "add" {
+		if until := c.Reserve("webdl", 60, time.Hour); !until.IsZero() {
+			e := failure("floodDetected", "limite de 60 liens par heure atteinte")
+			e.RetryAt = until
+			return e
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+"/v1/api/"+path, body)
 	if err != nil {
@@ -167,7 +175,9 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		code = "internalError"
 	}
 	e := failure(code, cmp.Or(french[env.Error], debrid.French[codes[env.Error]], env.Detail))
-	if c.usenet {
+	if c.web {
+		e = webError(env.Error)
+	} else if c.usenet {
 		switch env.Error {
 		case "BOZO_NZB", "BOZO_TORRENT", "URL_NOT_ALLOWED":
 			e.Code, e.Message = "badTorrentFile", "fichier NZB invalide"
@@ -180,8 +190,12 @@ func (c *Client) do(ctx context.Context, method, endpoint, path string, body io.
 		}
 	}
 	e.Status = res.StatusCode
-	if code == "floodDetected" {
-		e.RetryAt = c.Block(endpoint, debrid.RetryAfter(res.Header.Get("Retry-After"), time.Minute))
+	if e.Code == "floodDetected" {
+		wait := time.Minute
+		if c.web && endpoint == "add" {
+			wait = time.Hour
+		}
+		e.RetryAt = c.Block(endpoint, debrid.RetryAfter(res.Header.Get("Retry-After"), wait))
 	}
 	if endpoint == "add" && env.Error == "COOLDOWN_LIMIT" {
 		var data struct {
@@ -236,6 +250,8 @@ func (c *Client) Limits(ctx context.Context) (map[string]debrid.Limit, error) {
 }
 
 type row struct {
+	Original string  `json:"original_url"`
+	WebError string  `json:"error"`
 	ID       int64   `json:"id"`
 	Hash     string  `json:"hash"`
 	Name     string  `json:"name"`
@@ -364,6 +380,9 @@ func (c *Client) pages(ctx context.Context, endpoint, path string) ([]row, error
 }
 
 func (c *Client) collection() string {
+	if c.web {
+		return "webdl"
+	}
 	if c.usenet {
 		return "usenet"
 	}
@@ -467,7 +486,7 @@ func (c *Client) List(ctx context.Context, ids []string) (map[string]debrid.Torr
 	}
 	out := map[string]debrid.Torrent{}
 	for id, r := range found {
-		out[id] = r.torrent()
+		out[id] = c.transfer(r)
 	}
 	return out, missing
 }
@@ -491,7 +510,15 @@ func (c *Client) Seedbox(ctx context.Context) (map[string]string, error) {
 	}
 	out := map[string]string{}
 	for _, r := range rows {
-		out[r.id()] = strings.ToLower(r.Hash)
+		hash := strings.ToLower(r.Hash)
+		if c.web {
+			// A failed job still exists, but cannot resume a link after a quota.
+			hash = ""
+			if r.Original != "" && !r.failed() {
+				hash = debrid.WebHash(r.Original)
+			}
+		}
+		out[r.id()] = hash
 	}
 	return out, nil
 }
@@ -517,7 +544,12 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	extension, path := ".torrent", "torrents/createtorrent"
-	if c.usenet {
+	if c.web {
+		path = "webdl/createwebdownload"
+		if r.Password != "" {
+			w.WriteField("password", r.Password)
+		}
+	} else if c.usenet {
 		extension, path = ".nzb", "usenet/createusenetdownload"
 		w.WriteField("post_processing", "-1")
 		if r.Name != "" {
@@ -530,12 +562,12 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 			return debrid.Torrent{}, err
 		}
 		part.Write(r.File)
-	} else if c.usenet {
+	} else if c.usenet || c.web {
 		w.WriteField("link", r.Link)
 	} else {
 		w.WriteField("magnet", r.Magnet)
 	}
-	if !c.usenet {
+	if !c.usenet && !c.web {
 		w.WriteField("allow_zip", "false") // keep the individual files
 
 		if r.NoSeed {
@@ -556,8 +588,8 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 			return debrid.Torrent{}, listErr
 		}
 		for _, old := range rows {
-			if r.Hash != "" && strings.EqualFold(old.Hash, r.Hash) {
-				return old.torrent(), nil
+			if r.Hash != "" && strings.EqualFold(old.Hash, r.Hash) || c.web && old.Original == r.Link && r.Link != "" {
+				return c.transfer(old), nil
 			}
 		}
 		if c.usenet {
@@ -578,6 +610,7 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	type addition struct {
 		Hash      string `json:"hash"`
 		TorrentID int64  `json:"torrent_id"`
+		WebID     int64  `json:"webdownload_id"`
 		UsenetID  int64  `json:"usenetdownload_id"`
 		ID        int64  `json:"id"`
 		Queued    int64  `json:"queued_id"`
@@ -587,6 +620,9 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	if err := json.Unmarshal(data, &results); err != nil {
 		return debrid.Torrent{}, errors.New("réponse TorBox illisible")
 	}
+	if c.web && len(results) > 1 {
+		return debrid.Torrent{}, failure("folder", debrid.FolderError)
+	}
 	i := slices.IndexFunc(results, func(a addition) bool {
 		return len(results) == 1 || r.Hash != "" && strings.EqualFold(a.Hash, r.Hash)
 	})
@@ -595,14 +631,16 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 	}
 	added := results[i]
 	hash, id := cmp.Or(added.Hash, r.Hash), cmp.Or(added.TorrentID, added.ID)
-	if c.usenet {
+	if c.web {
+		hash, id = added.Hash, cmp.Or(added.WebID, added.ID)
+	} else if c.usenet {
 		// The local SHA-1 cannot stand in for TorBox's hash.
 		hash, id = added.Hash, cmp.Or(added.UsenetID, added.ID)
 	}
 	switch {
 	case added.Details != nil && added.Details.ID > 0:
 		added.Details.Hash = cmp.Or(added.Details.Hash, hash)
-		return added.Details.torrent(), nil
+		return c.transfer(*added.Details), nil
 	case id > 0:
 		return row{ID: id, Hash: hash}.torrent(), nil
 	case added.Queued > 0:
@@ -621,7 +659,9 @@ func (c *Client) Add(ctx context.Context, r debrid.Request) (debrid.Torrent, err
 func (c *Client) Link(ctx context.Context, id string) (string, error) {
 	torrent, file, _ := strings.Cut(id, "/")
 	field := "torrent_id"
-	if c.usenet {
+	if c.web {
+		field = "web_id"
+	} else if c.usenet {
 		field = "usenet_id"
 	}
 	return c.request(ctx, url.Values{field: {torrent}, "file_id": {file}})
@@ -651,7 +691,7 @@ func (c *Client) Torrents(ctx context.Context) ([]debrid.Torrent, error) {
 
 // Actions implements debrid.Client.
 func (c *Client) Actions() []string {
-	if c.usenet {
+	if c.usenet || c.web {
 		return nil
 	}
 	return []string{debrid.Reannounce, debrid.Resume, debrid.Start, debrid.Stop, debrid.ActionEdit, debrid.ActionExport, debrid.ActionShare}
@@ -673,7 +713,9 @@ func (c *Client) Do(ctx context.Context, id, action string) error {
 
 func (c *Client) control(ctx context.Context, endpoint, id, operation string) error {
 	path, field := "torrents/controltorrent", "torrent_id"
-	if c.usenet {
+	if c.web {
+		path, field = "webdl/controlwebdownload", "webdl_id"
+	} else if c.usenet {
 		path, field = "usenet/controlusenetdownload", "usenet_id"
 	}
 	number := id

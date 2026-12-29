@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react'
 import { api, debrids, message, type AddResult, type AppKind, type State } from './api'
 import { canStream, Playback } from './Playback'
 import { count } from './format'
+import { LinkHints, useLinks } from './HostLinks'
+import { linksIn } from './links'
 import { PlanFields, planOf, settingsPlan } from './PlanFields'
-import { Button, Dialog, Field, Icon, IconButton, Note, useToast } from './ui'
+import { Button, Dialog, Field, Icon, IconButton, Note, TextField, useToast } from './ui'
 
 export interface Prefill {
   links?: string
@@ -97,10 +99,15 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const [provider, setProvider] = useState('')
   const sharing = state.debrids.filter((d) => !d.noSharing)
   const [shareOnly, setShare] = useState(!!prefill.share && sharing.length > 0)
-  const hasNZB = files.some((f) => /\.nzb$/i.test(f.name))
-  const share = shareOnly && !hasNZB
+  const [password, setPassword] = useState('')
+  const lines = linksIn(links)
+  const hasNZB = lines.some((line) => line.kind === 'nzb') || files.some((f) => /\.nzb$/i.test(f.name))
+  const { hints, web, accepted, rejected, checking } = useLinks(lines, hasNZB ? '' : provider)
+  const torrentsOnly = !web && !hasNZB
+  const share = shareOnly && torrentsOnly
+  const streaming = !share && torrentsOnly ? destination.streaming : undefined
   const services = share ? sharing : state.debrids
-  const canPlan = !hasNZB && services.length > 0 && !services.some((d) => d.noSharing && (!provider || d.id === provider))
+  const canPlan = torrentsOnly && services.length > 0 && !services.some((d) => d.noSharing && (!provider || d.id === provider))
   const [choose, setChoose] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -121,26 +128,28 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     setError(undefined)
     setReport(undefined)
     const form = new FormData()
-    const lines = links.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean)
-    form.set('urls', lines.join('\n'))
+    form.set('urls', accepted.map((l) => l.text).join('\n'))
+    if (password && accepted.some((line) => line.kind === 'web')) form.set('password', password)
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
-    if (!share && !hasNZB && destination.streaming !== undefined) {
-      form.set('streaming', String(destination.streaming))
-      if (destination.streaming && destination.plex) form.set('plex', 'true')
+    if (streaming !== undefined) {
+      form.set('streaming', String(streaming))
+      if (streaming && destination.plex) form.set('plex', 'true')
     }
     if (canPlan && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
     if (!hasNZB && provider) form.set('provider', provider)
-    if (choose && !share) form.set('choose', '1')
+    if (choose && !share && !web) form.set('choose', '1')
     for (const f of files) form.append('torrents', f)
     try {
       const { results } = await api<{ results: AddResult[] }>('POST', '/add', form)
-      if (results.length !== lines.length + files.length) throw new Error('Bilan incomplet. Vérifie les transferts.')
+      if (results.length !== accepted.length + files.length) throw new Error('Bilan incomplet. Vérifie les transferts.')
+      // Restore the original order, including links that stayed in the dialog.
+      for (const [i, error] of rejected) results.splice(i, 0, { status: 'rejected', error })
       const added = results.filter((r) => r.status === 'added').length
       const queued = results.filter((r) => r.status === 'queued').length
       const duplicates = results.filter((r) => r.status === 'duplicate').length
       const summary = [
-        added && (hasNZB ? count(added, 'transfert ajouté', 'transferts ajoutés') : count(added, 'torrent ajouté', 'torrents ajoutés')),
+        added && (!torrentsOnly ? count(added, 'transfert ajouté', 'transferts ajoutés') : count(added, 'torrent ajouté', 'torrents ajoutés')),
         queued && count(queued, 'en file', 'en file'),
         duplicates && count(duplicates, 'déjà présent', 'déjà présents'),
       ].filter(Boolean).join(' · ')
@@ -156,7 +165,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         toast(summary)
         return onClose()
       }
-      setLinks(lines.filter((_, i) => results[i].status === 'rejected').join('\n'))
+      setLinks(lines.filter((_, i) => results[i].status === 'rejected').map((l) => l.text).join('\n'))
       setFiles(files.filter((_, i) => results[lines.length + i].status === 'rejected'))
       setReport({ summary, errors })
       setBusy(false)
@@ -167,7 +176,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   }
 
   return (
-    <Dialog title={state.usenet ? 'Ajouter un transfert' : 'Ajouter un torrent'} onClose={onClose}>
+    <Dialog title="Ajouter un transfert" onClose={onClose}>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -177,11 +186,13 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
       >
         {!state.debrids.length && <Note tone="bad">Connecte d'abord ton débrideur dans les réglages.</Note>}
         <fieldset disabled={busy} className="min-w-0 space-y-4">
-          <Field label="Magnets ou liens" hint={state.usenet ? 'Un par ligne. Tu peux aussi déposer un .torrent ou un .nzb partout dans Conveyarr.' : "Un par ligne. Tu peux aussi coller un magnet ou déposer un .torrent n'importe où dans Conveyarr."}>
+          <Field label="Magnets ou liens d’hébergeurs" hint={state.usenet ? 'Un par ligne. Tu peux aussi déposer un .torrent ou un .nzb partout dans Conveyarr.' : "Un par ligne. Tu peux aussi déposer un .torrent partout dans Conveyarr."}>
             {(id, hint) => (
-              <textarea id={id} aria-describedby={hint} rows={4} autoFocus value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=urn:btih:…" className="textarea w-full wrap-anywhere" />
+              <textarea id={id} aria-describedby={hint} rows={4} autoFocus spellCheck={false} autoComplete="off" value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=… ou https://…" className="textarea w-full wrap-anywhere" />
             )}
           </Field>
+          {!report && <LinkHints hints={hints} />}
+          {web && <TextField label="Mot de passe des liens (facultatif)" type="password" autoComplete="new-password" value={password} onChange={(e) => { setPassword(e.target.value); setReport(undefined) }} />}
           <div>
             <label className="btn focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
               <Icon icon={FileAddIcon} />
@@ -203,20 +214,20 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
             )}
           </div>
           {!share && <Field label="Envoyer vers">{(id) => <CategorySelect id={id} {...destination} />}</Field>}
-          {!share && !hasNZB && destination.streaming !== undefined && <Playback streaming={destination.streaming} onChange={destination.setStreaming} plex={destination.plex} setPlex={destination.setPlex} webdav={state.webdav} />}
-          <details open={prefill.share} className="rounded-field border border-base-300">
+          {streaming !== undefined && <Playback streaming={streaming} onChange={destination.setStreaming} plex={destination.plex} setPlex={destination.setPlex} webdav={state.webdav} />}
+          {(!web || !hasNZB && services.length > 1) && <details open={prefill.share} className="rounded-field border border-base-300">
             <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
             <div className="space-y-4 px-4 pt-1 pb-4">
-              {!hasNZB && sharing.length > 0 && <Check checked={share} onChange={(v) => {
+              {torrentsOnly && sharing.length > 0 && <Check checked={share} onChange={(v) => {
                 setShare(v)
                 if (v && !sharing.some((d) => d.id === provider)) setProvider('')
                 if (plan.choice === 'none') setPlan(settingsPlan)
               }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />}
-              {!share && <Check checked={choose} onChange={setChoose} label="Choisir les fichiers" hint="Le transfert attend ton choix dans son détail." />}
+              {!share && !web && <Check checked={choose} onChange={setChoose} label="Choisir les fichiers" hint="Le transfert attend ton choix dans son détail." />}
               {!hasNZB && state.debrids.length > 1 && (
                 <Field label="Débrideur">
                   {(id) => (
-                    <select id={id} value={provider} onChange={(e) => setProvider(e.target.value)} className="select w-full">
+                    <select id={id} value={provider} onChange={(e) => { setProvider(e.target.value); setReport(undefined) }} className="select w-full">
                       <option value="">Le moins chargé</option>
                       {services.map((d) => <option key={d.id} value={d.id}>{debrids[d.id].name}</option>)}
                     </select>
@@ -225,7 +236,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
               )}
               {canPlan && <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />}
             </div>
-          </details>
+          </details>}
         </fieldset>
         {busy && <Note>L’ajout continue si tu fermes cette fenêtre.</Note>}
         {!share && !destination.value && <Note tone="bad">Destination indisponible. Choisis une autre destination.</Note>}
@@ -239,7 +250,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
         {error && <Note tone="bad">{error}</Note>}
         <div className="modal-action">
           <Button onClick={onClose}>{busy ? 'Fermer' : 'Annuler'}</Button>
-          <Button type="submit" tone="strong" busy={busy} disabled={!share && !destination.value || (!links.trim() && !files.length)}>
+          <Button type="submit" tone="strong" busy={busy} disabled={!share && !destination.value || checking || (!files.length && !accepted.length)}>
             {busy ? 'Ajout…' : 'Ajouter'}
           </Button>
         </div>

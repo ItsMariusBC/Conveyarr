@@ -58,6 +58,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	torrents map[string]*entry // by torrent ID
+	links    map[string]*entry
 	box      map[string]*entry // the same for TorBox
 	real     map[string]*entry // Real-Debrid
 	pm       map[string]*entry // Premiumize
@@ -68,6 +69,7 @@ type Server struct {
 
 type entry struct {
 	id, name, hash string
+	link           string
 	usenet         bool
 	added          time.Time
 	created        time.Time
@@ -140,7 +142,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v2")
 	endpoint := path
-	if strings.HasPrefix(path, "/dl/") {
+	if strings.HasPrefix(path, "/downloader/") && strings.HasSuffix(path, "/remove") {
+		endpoint = "/downloader/remove"
+	} else if strings.HasPrefix(path, "/dl/") {
 		endpoint = "/dl"
 	} else if _, last, _ := strings.Cut(strings.TrimPrefix(path, "/seedbox/"), "/"); last == "remove" || last == "zip" || last == "config" {
 		endpoint = "/" + last
@@ -160,9 +164,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	method := "GET"
 	switch endpoint {
-	case "/seedbox/add", "/zip", "/config":
+	case "/seedbox/add", "/zip", "/config", "/downloader/add":
 		method = "POST"
-	case "/remove":
+	case "/remove", "/downloader/remove":
 		method = "DELETE"
 	case "/dl":
 		if r.Method == "HEAD" {
@@ -183,6 +187,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.HasPrefix(endpoint, "/downloader/") {
+		s.downloader(w, r, endpoint)
+		return
+	}
 	switch endpoint {
 	case "/account/infos":
 		send(w, 200, ok(map[string]any{"username": "demo", "accountType": 1, "premiumLeft": 180 * 86400}))
@@ -598,7 +606,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, rest string) {
 	id, _, _ := strings.Cut(rest, "/")
 	s.mu.Lock()
 	var path string
-	for _, torrents := range []map[string]*entry{s.torrents, s.box, s.magnets, s.real, s.pm} {
+	for _, torrents := range []map[string]*entry{s.torrents, s.box, s.magnets, s.real, s.pm, s.links} {
 		for _, e := range torrents {
 			if id == e.id+".zip" {
 				defer zipped(w, slices.Clone(e.files), e.name)

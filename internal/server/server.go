@@ -430,8 +430,7 @@ func (s *Server) eachTorrent(r *http.Request, filesKey string, base engine.AddRe
 			continue
 		}
 		req := base
-		var err error
-		if req.Magnet, req.File, err = fetchTorrent(r.Context(), link); err == nil {
+		if err := s.readLink(r, &req, link); err == nil {
 			note(add(req))
 		} else {
 			note("", err)

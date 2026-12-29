@@ -376,9 +376,11 @@ func (e *Engine) resolveHash(hash string) string {
 	return hash
 }
 
-// AddRequest describes a transfer. Set Magnet or File.
+// AddRequest describes a transfer. Set Magnet, File or Link.
 type AddRequest struct {
 	Plex        bool
+	Link        string
+	Password    string
 	Streaming   *bool  // nil follows the application
 	NZB         string // original filename when File is an NZB
 	SeedMinutes int
@@ -402,7 +404,11 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	var meta torrent.Meta
 	var err error
 	source := ""
-	if r.NZB != "" {
+	if r.Link != "" {
+		source = Web
+		r.Plan, r.SeedMinutes, r.Magnet, r.File, r.Choose = Plan{}, 0, "", nil, false
+		meta, err = e.webMeta(r)
+	} else if r.NZB != "" {
 		if !e.Config.Get().UsenetEnabled() {
 			return "", errors.New("active Usenet avec TorBox dans les réglages")
 		}
@@ -428,7 +434,7 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	}
 
 	e.mu.Lock()
-	if (r.Provider != "" || r.Plan.needsSharing()) && !e.hasTarget(&Item{Source: source, Want: r.Provider, Plan: r.Plan}, nil) {
+	if source != Web && (r.Provider != "" || r.Plan.needsSharing()) && !e.hasTarget(&Item{Source: source, Want: r.Provider, Plan: r.Plan}, nil) {
 		e.mu.Unlock()
 		if r.Plan.needsSharing() {
 			return "", debrid.ErrUnsupported
@@ -500,7 +506,7 @@ func (e *Engine) Add(r AddRequest) (string, error) {
 	now := time.Now()
 	it := &Item{
 		Source: source, Hash: meta.Hash, HashV2: meta.HashV2, Name: cmp.Or(meta.Name, meta.Hash), Category: r.Category, Manual: !r.Automatic, Tags: slices.Clone(r.Tags),
-		Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
+		Link: r.Link, Password: r.Password, Magnet: r.Magnet, Private: meta.Private, SeedMinutes: r.SeedMinutes, Phase: Pending, Paused: r.Paused,
 		Priority: now.UnixMilli(), AddedAt: now, TotalSize: meta.Size, busy: !r.Paused,
 		Plan: r.Plan, Want: r.Provider, Choosing: r.Choose, Plex: r.Plex,
 	}
@@ -621,6 +627,9 @@ func (e *Engine) details(dl debrid.Client, id string) (debrid.Torrent, error) {
 // submit returns an error only for a final refusal of a new item. A torrent goes
 // to one account, and to the next one if that one cannot take it.
 func (e *Engine) submit(it *Item, initial bool) error {
+	if it.Source == Web && !initial {
+		e.WebHosts(e.ctx)
+	}
 	set := e.Config.Get()
 	end := time.Now().Add(30 * time.Second)
 	var cached []string
@@ -653,6 +662,15 @@ func (e *Engine) submit(it *Item, initial bool) error {
 		next := e.choose(it, set, cached)
 		if len(next) == 0 {
 			free := e.nextFree(it, nil)
+			if it.Source == Web && free.Message == "" {
+				free.Message = "Aucun débrideur disponible pour cet hébergeur."
+				for _, b := range e.boxesFor(Web) {
+					if hostStatus(b.hosts.domains, webDomain(it.Link)) == debrid.Quota {
+						free.Message = "Le quota de l’hébergeur est atteint."
+					}
+				}
+				free.Until = time.Now().Add(15 * time.Minute)
+			}
 			if it.Source == Usenet && free.Message == "" {
 				free.Message = "Active TorBox pour reprendre ce transfert Usenet."
 			}
@@ -689,11 +707,15 @@ func (e *Engine) submit(it *Item, initial bool) error {
 func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool) (again bool, _ error) {
 	dl, account := b.dl, b.account
 	hash, magnet, name := it.Hash, it.Magnet, it.Name
-	remoteHash := cmp.Or(it.RemoteHash, hash)
+	link, password := it.Link, it.Password
+	remoteHash := hash
+	if it.Source == Usenet {
+		remoteHash = cmp.Or(it.RemoteHash, hash)
+	}
 	seed := b.canShare() && (it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != "")
 	never := it.Plan.Mode == PlanHours && it.Plan.Hours == 0
 	wait := it.Choosing
-	cachedOnly := set.cachedOnly(it.Category)
+	cachedOnly := it.Source != Web && set.cachedOnly(it.Category)
 	check := it.Submitting
 	it.sending, b.mutating = b, true
 	e.mu.Unlock()
@@ -703,7 +725,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	// The service answers the same way whether it creates the torrent or already
 	// has it: only what was absent just before was created by Conveyarr.
 	present, known, listErr := e.inventory(dl, remoteHash)
-	if check || dl.ID() == "realdebrid" && known != "" { // Real-Debrid would create a second copy
+	if check || (dl.ID() == "realdebrid" || b.source == Web) && known != "" { // Real-Debrid would create a second copy
 		if err = listErr; err == nil && known != "" {
 			t, err = e.details(dl, known)
 		}
@@ -744,7 +766,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		if err == nil {
 			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
-			t, err = dl.Add(ctx, debrid.Request{Hash: remoteHash, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: cachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
+			t, err = dl.Add(ctx, debrid.Request{Hash: remoteHash, Link: link, Password: password, Name: CleanName(name), Magnet: magnet, File: file, CachedOnly: cachedOnly, Present: present, Seed: seed, NoSeed: never, Wait: wait, NoQueue: more})
 		}
 	}
 	e.mu.Lock()
@@ -885,7 +907,7 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 		it.Submitting = false
 	}
 	var free rejection
-	cachedOnly := set.cachedOnly(it.Category)
+	cachedOnly := it.Source != Web && set.cachedOnly(it.Category)
 	if !cachedOnly && it.Want == "" && !it.Private {
 		free = e.nextFree(it, b)
 	}
@@ -904,7 +926,9 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 			msg += " en mode « cache uniquement »"
 		}
 		return e.refuse(b, it, msg+". Réessaie plus tard.", FailSubmission, time.Hour, initial)
-	case "infringingFile", "torrentTooBig", "badTorrentFile":
+	case "hostQuota", "hostDown":
+		wait = 15 * time.Minute
+	case "fileNotFound", "folder", "badFilePassword", "hostNotValid", "infringingFile", "torrentTooBig", "badTorrentFile":
 		return e.refuse(b, it, err.Error(), FailRejected, 24*time.Hour, initial)
 	case "maxTorrent", "maxData", "maxTransfer":
 		wait = e.limited(b, err)
@@ -959,6 +983,9 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	it.RemoteID = t.ID
+	if it.Source == Web && !it.webFile(t) {
+		return
+	}
 	if it.Source == Usenet {
 		if it.RemoteHash == "" {
 			it.RemoteHash = t.Hash
@@ -967,7 +994,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			e.remoteRejected(it, "TorBox n’a pas pu télécharger, réparer ou extraire ce NZB.")
 			return
 		}
-	} else {
+	} else if it.Source == "" {
 		it.Private = it.Private || t.Private
 	}
 	if b := e.seedbox(it.Account); b != nil && b.dl.ID() == "realdebrid" {

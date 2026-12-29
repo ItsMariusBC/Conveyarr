@@ -82,6 +82,8 @@ type Item struct {
 	Plex          bool      `json:"plex,omitempty"`
 	StreamID      string    `json:"streamId,omitempty"`
 
+	Link       string `json:"link,omitempty"`
+	Password   string `json:"password,omitempty"`
 	Source     string `json:"source,omitempty"`     // empty for torrents, including older databases
 	RemoteHash string `json:"remoteHash,omitempty"` // TorBox identifies NZBs independently
 
@@ -237,6 +239,7 @@ func (it *Item) needsURL() bool {
 
 // View is a read-only snapshot of an item for the interfaces.
 type View struct {
+	WebProviders  []string   `json:"webProviders,omitempty"`
 	Keeping       bool       `json:"-"`
 	Streaming     bool       `json:"streaming,omitempty"`
 	Source        string     `json:"source,omitempty"`
@@ -324,6 +327,13 @@ func (e *Engine) itemView(it *Item, details bool) View {
 		CanResolve: it.canResolve && it.arrError == "" && it.Phase == Done && !it.Imported,
 		AppID:      it.AppID, ArrState: it.arrState, ArrReasons: append([]string{}, it.arrReasons...),
 		AddedAt: it.AddedAt.Unix(), ETA: -1, FileCount: len(it.Files), Choosing: it.Choosing,
+	}
+	if it.Source == Web {
+		for _, b := range e.boxesFor(Web) {
+			if hostStatus(b.hosts.domains, webDomain(it.Link)) == debrid.Online {
+				v.WebProviders = append(v.WebProviders, b.dl.ID())
+			}
+		}
 	}
 	if details {
 		v.Files = make([]FileView, 0, len(it.Files))

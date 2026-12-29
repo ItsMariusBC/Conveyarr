@@ -30,8 +30,8 @@ export function actionsFor(targets: Transfer[], act: (targets: Transfer[], actio
     .filter((a) => (a.id !== 'top' || targets.length === 1) && targets.some((t) => allows(t, a.id)))
     .map((a) => ({ ...a, danger: a.id === 'delete', run: () => act(targets, a.id) }))
   const [t] = targets
-  if (targets.length === 1 && t.phase !== 'done' && !t.fromAccount && !t.source && services.length > 1) {
-    const others = services.filter(({ id, noSharing }) => id !== t.provider && !(t.needsSharing && noSharing))
+  if (targets.length === 1 && t.phase !== 'done' && !t.fromAccount && t.source !== 'usenet' && services.length > 1) {
+    const others = services.filter(({ id, noSharing }) => id !== t.provider && (t.source !== 'web' || t.webProviders?.includes(id)) && !(t.needsSharing && noSharing))
     items.splice(-1, 0, ...others.map(({ id }) => ({
       id: `send-${id}`, label: `Envoyer sur ${debrids[id].name}`, icon: ArrowDataTransferHorizontalIcon, run: () => send(t, id),
     })))
