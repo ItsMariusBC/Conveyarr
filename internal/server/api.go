@@ -90,6 +90,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	}))
 	s.sharingRoutes(private)
 	s.tokenRoutes(mux, private)
+	s.applicationRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
 	private("POST /api/alerts/seen", func(w http.ResponseWriter, r *http.Request) {
 		if in, ok := decode[struct {
@@ -130,7 +131,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, m)
 	})
-	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.DB.History()) })
+	private("GET /api/history", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.History()) })
 	private("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
 		loc, err := time.LoadLocation(r.FormValue("tz")) // of the browser, where the days start
 		if err != nil {
@@ -401,9 +402,12 @@ type publicSettings struct {
 	SeedPrivate   int      `json:"seedPrivateHours"`
 	SeedRatio     float64  `json:"seedRatio"`
 	MakeRoom      bool     `json:"makeRoom"`
-	AlertShared   bool     `json:"alertShared"`
-	AlertExpiry   bool     `json:"alertExpiry"`
-	AlertFull     bool     `json:"alertFull"`
+
+	AlertShared       bool `json:"alertShared"`
+	AlertExpiry       bool `json:"alertExpiry"`
+	AlertFull         bool `json:"alertFull"`
+	AlertSubscription bool `json:"alertSubscription"`
+
 	AlertTo       string   `json:"alertTo"`
 	AlertURL      string   `json:"alertURL,omitempty"`
 	HasAlertURL   bool     `json:"hasAlertURL"`
@@ -424,6 +428,8 @@ type publicSettings struct {
 	HasToken      bool     `json:"hasToken"`
 	CheckUpdates  bool     `json:"checkUpdates"`
 	DownloadDir   string   `json:"downloadDir"`
+
+	BlockedMinutes int `json:"blockedMinutes"`
 
 	Arrs []publicArr `json:"arrs"`
 }
@@ -464,9 +470,10 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 	return publicSettings{
 		Provider: set.Provider, SavedKeys: saved, Together: set.Together,
 		HasKey: set.DebridKey != "", CachedOnly: set.CachedOnly, RemoveRemote: set.RemoveRemote, SeedHours: set.SeedHours, SeedPrivate: set.SeedPrivateHours, SeedRatio: set.SeedRatio, AutoBlocklist: set.AutoBlocklist,
-		StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
+		BlockedMinutes: set.BlockedMinutes, StallMinutes: set.StallMinutes, MaxConcurrent: set.MaxConcurrent, Connections: set.Connections, MinSplitMB: set.MinSplitMB,
 		LimitKB: set.LimitKB, IgnoreExt: append([]string{}, set.IgnoreExt...), SkipSamples: set.SkipSamples, PublicURL: set.PublicURL,
-		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
+		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
+		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
 		Username: set.Username, HasToken: set.TokenHash != "", CheckUpdates: set.CheckUpdates, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
@@ -508,7 +515,9 @@ func (s *Server) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		set.AlertTo, set.AlertURL, set.AlertSend = in.AlertTo, address, in.AlertSend
 		in.alertContent(set)
 		set.AlertShared, set.AlertExpiry, set.AlertFull = in.AlertShared, in.AlertExpiry, in.AlertFull
+		set.AlertSubscription = in.AlertSubscription
 		set.MakeRoom, set.CheckUpdates = in.MakeRoom, in.CheckUpdates
+		set.BlockedMinutes = in.BlockedMinutes
 		set.CachedOnly, set.RemoveRemote, set.AutoBlocklist = in.CachedOnly, in.RemoveRemote, in.AutoBlocklist
 		set.SeedHours, set.SeedPrivateHours, set.SeedRatio = in.SeedHours, in.SeedPrivate, in.SeedRatio
 		set.StallMinutes, set.MaxConcurrent, set.Connections = in.StallMinutes, in.MaxConcurrent, in.Connections
@@ -692,6 +701,13 @@ func (s *Server) apiArrStatus(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}); err != nil {
 			slog.Error("client de l’application non enregistré", "app", inst.Name, "err", err)
+		}
+	}
+	if inst.SupportsActions() {
+		if c, err := inst.Redownload(ctx); err == nil {
+			out["redownload"] = c
+		} else {
+			out["redownloadError"] = err.Error()
 		}
 	}
 	writeJSON(w, 200, out)

@@ -2,7 +2,7 @@ import { Analytics01Icon, ArrowDataTransferVerticalIcon, Logout03Icon, Moon02Ico
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api, LOGGED_OUT, message, names, release, useApi, type State } from './api'
 import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
-import { bytes, clock, count, speed } from './format'
+import { bytes, clock, cooldown, count, speed } from './format'
 import { Logo } from './Logo'
 import { isDark, systemTheme, toggleTheme } from './theme'
 import { cx, Icon, Loading, Note, Page, Toasts, useToast } from './ui'
@@ -222,14 +222,16 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
 
 function StatusBar({ state, rate, version }: { state: State; rate: number; version: string }) {
   const { status, debrids, seeds } = state
+  const resume = cooldown(debrids.find((d) => d.id === 'torbox')?.account?.cooldownUntil, true)
   const bad = debrids.filter((d) => d.account && !d.account.ok || d.error && !d.full)
   const full = debrids.filter((d) => d.full)
   const free = debrids.filter((d) => !d.full)
   const named = (list: typeof debrids) => names(list.map((d) => d.id))
   const problem = !status.ariaReady ? 'aria2 ne répond pas' : !debrids.length ? 'Débrideur à connecter'
     : bad.length ? `${named(bad)} à vérifier`
-    : full.length && !free.length ? `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite` : undefined
-  const text = full.length ? `${named(full)} à sa limite, ${named(free)} prend le relais`
+    : !resume && full.length && !free.length ? `${named(full)} à ${full.length > 1 ? 'leur' : 'sa'} limite` : undefined
+  const text = resume ? `TorBox en pause · ${resume}`
+    : full.length ? `${named(full)} à sa limite, ${named(free)} prend le relais`
     : debrids.every((d) => d.account) ? `${named(debrids)} connecté${debrids.length > 1 ? 's' : ''}` : 'Vérification…'
   const account = debrids.find((d) => d.id === 'debridlink')?.account // TorBox gives no counter
   const { dayCount, daySize } = account?.limits ?? {}
@@ -239,10 +241,10 @@ function StatusBar({ state, rate, version }: { state: State; rate: number; versi
     daySize && `${bytes(daySize.current)} sur ${bytes(daySize.value)}`,
   ].filter(Boolean)
   return (
-    <footer className="flex h-8 shrink-0 items-center gap-x-5 overflow-hidden border-t border-base-300 bg-base-200 px-4 text-xs whitespace-nowrap text-muted tabular-nums md:px-5">
+    <footer className="flex h-8 shrink-0 items-center gap-x-3 overflow-hidden border-t border-base-300 bg-base-200 px-4 text-xs whitespace-nowrap text-muted tabular-nums sm:gap-x-5 md:px-5">
       <span className="flex min-w-0 items-center gap-2">
-        <span aria-hidden className={cx('status', problem ? 'status-error' : full.length ? 'status-warning' : 'status-success')} />
-        <span className="truncate">{problem ?? text}</span>
+        <span aria-hidden className={cx('status', problem ? 'status-error' : resume || full.length ? 'status-warning' : 'status-success')} />
+        <span className="truncate" title={problem ?? text}>{problem ?? text}</span>
       </span>
       {account?.ok && (
         <span className="max-lg:hidden">
