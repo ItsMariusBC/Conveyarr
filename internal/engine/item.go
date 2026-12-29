@@ -58,6 +58,7 @@ type File struct {
 
 	received    string // stamp pending a fresh size from the seedbox
 	sizeRetried bool
+	badLength   bool // the control file has a wrong length and no progress
 	ariaState   string
 	pauseTries  int
 	url         string

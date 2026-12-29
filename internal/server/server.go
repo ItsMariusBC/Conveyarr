@@ -451,6 +451,7 @@ type accountInfo struct {
 	Error    string                  `json:"error,omitempty"`
 	Type     int                     `json:"type"`
 	Premium  int64                   `json:"premiumDays"`
+	Cooldown int64                   `json:"cooldownUntil,omitempty"`
 	Limits   map[string]debrid.Limit `json:"limits,omitempty"`
 	Username string                  `json:"username,omitempty"`
 	LimitsAt int64                   `json:"limitsAt,omitempty"`
@@ -477,7 +478,7 @@ func readAccount(ctx context.Context, dl debrid.Client) (accountInfo, error) {
 	if err != nil {
 		return accountInfo{Error: err.Error()}, err
 	}
-	info := accountInfo{identity: a.Identity(), OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username}
+	info := accountInfo{identity: a.Identity(), OK: true, Type: a.AccountType, Premium: a.PremiumLeft / 86400, Username: a.Username, Cooldown: a.CooldownUntil}
 	if info.Limits, err = dl.Limits(ctx); err != nil {
 		// The key may allow account access but not the seedbox.
 		if keyRejected(err) {

@@ -756,7 +756,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		it.Idle, it.observedAt = 0, time.Time{}
 		it.confirming = nil
 		e.applyTorrent(it, t, set)
-		it.confirming = nil // /add can return preliminary metadata
+		it.confirming = nil      // /add can return preliminary metadata
 		if it.Phase == Pending { // Keep the removal queued by tryAnother.
 			e.save(it)
 			return false, nil

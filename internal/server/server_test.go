@@ -637,6 +637,10 @@ func TestDebridKey(t *testing.T) {
 		return 0, ""
 	}}
 	r := newRigWithDebrid(t, fake)
+	// Only count key validations, not the background subscription check.
+	if err := r.eng.Config.Update(func(s *engine.Settings) error { s.AlertSubscription = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	c := client()
 	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
 	for _, key := range []string{"bad", "bad", "unavailable", "restricted"} {
@@ -786,24 +790,25 @@ func TestAlertSettings(t *testing.T) {
 			t.Errorf("%s shows the address: %s", what, body)
 		}
 	}
-	do("defaults", "GET", "/settings", nil, 200, `"makeRoom":false,"alertShared":true,"alertExpiry":true,"alertFull":true,"alertTo":"","hasAlertURL":false,"alertSend":["imported","failed","shared","expiry","full","problem"],"alertKinds":["added","finished","imported","failed","shared","expiry","full","problem"],"alertNames":true,"alertDetails":true,"alertPoster":true`)
+	do("defaults", "GET", "/settings", nil, 200, `"makeRoom":false,"alertShared":true,"alertExpiry":true,"alertFull":true,"alertSubscription":true,"alertTo":"","hasAlertURL":false,"alertSend":["imported","failed","shared","expiry","full","subscription","problem"],"alertKinds":["added","finished","imported","failed","shared","expiry","full","subscription","problem"],"alertNames":true,"alertDetails":true,"alertPoster":true`)
 	do("nowhere", "POST", "/alerts/test", map[string]any{}, 400, "choisis où")
 	do("no address", "PUT", "/settings", map[string]any{"alertTo": "discord"}, 400, "manque l’adresse")
 	do("test before saving", "POST", "/alerts/test", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret}, 200, "ok")
 	if sent := <-got; !strings.HasPrefix(sent, secret) || !strings.Contains(sent, "Essai : Importé par Radarr") || !strings.Contains(sent, "Le.Grand.Convoyeur") {
 		t.Error("wrong test:", sent)
 	}
-	do("save", "PUT", "/settings", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret, "alertFull": false, "makeRoom": true}, 200, "ok")
-	do("saved", "GET", "/settings", nil, 200, `"makeRoom":true,"alertShared":true,"alertExpiry":true,"alertFull":false,"alertTo":"discord","hasAlertURL":true`)
+	do("save", "PUT", "/settings", map[string]any{"alertTo": "discord", "alertURL": hook.URL + secret, "alertFull": false, "alertSubscription": false, "makeRoom": true}, 200, "ok")
+	do("saved", "GET", "/settings", nil, 200, `"makeRoom":true,"alertShared":true,"alertExpiry":true,"alertFull":false,"alertSubscription":false,"alertTo":"discord","hasAlertURL":true`)
 	do("other settings", "PUT", "/settings", map[string]any{"limitKB": 20}, 200, "ok")
 	do("what to send", "PUT", "/settings", map[string]any{"alertSend": []string{}, "alertNames": false}, 200, "ok")
-	do("nothing chosen", "GET", "/settings", nil, 200, `"hasAlertURL":true,"alertSend":[],"alertKinds":["added","finished","imported","failed","shared","expiry","full","problem"],"alertNames":false,"alertDetails":true`)
+	do("nothing chosen", "GET", "/settings", nil, 200, `"hasAlertURL":true,"alertSend":[],"alertKinds":["added","finished","imported","failed","shared","expiry","full","subscription","problem"],"alertNames":false,"alertDetails":true`)
 	do("test after saving", "POST", "/alerts/test", map[string]any{"kind": "shared"}, 200, "ok")
 	if sent := <-got; !strings.Contains(sent, "Partage terminé") || strings.Contains(sent, "Le.Grand.Convoyeur") {
 		t.Error("the test ignores the settings:", sent)
 	}
 	do("unknown test", "POST", "/alerts/test", map[string]any{"kind": "other"}, 400, "inconnue")
 	do("preview", "GET", "/alerts/preview?kind=failed&names=true&details=true", nil, 200, `"title":"Le Grand Convoyeur (2026)"`)
+	do("subscription", "GET", "/alerts/preview?kind=subscription", nil, 200, "Ton abonnement TorBox")
 	do("unknown preview", "GET", "/alerts/preview?kind=other", nil, 400, "inconnue")
 	do("another service needs its own", "PUT", "/settings", map[string]any{"alertTo": "ntfy"}, 400, "manque l’adresse")
 	hook.Close()

@@ -241,11 +241,12 @@ func stripURL(err error) error {
 
 // Account is the owner of the key.
 type Account struct {
-	ID          string `json:"-"` // for the services that have one
-	Username    string `json:"username"`
-	Registered  string `json:"registerDate"`
-	AccountType int    `json:"accountType"`
-	PremiumLeft int64  `json:"premiumLeft"`
+	ID            string `json:"-"` // for the services that have one
+	Username      string `json:"username"`
+	Registered    string `json:"registerDate"`
+	AccountType   int    `json:"accountType"`
+	PremiumLeft   int64  `json:"premiumLeft"`
+	CooldownUntil int64  `json:"-"` // Unix time, while new downloads are on hold
 }
 
 // Identity recognizes the account behind another key.
