@@ -42,6 +42,7 @@ type Engine struct {
 	items      map[string]*Item
 	deleting   map[string]bool
 	categories map[string]string
+	cleanup    *Cleanup
 	removals   []removal            // remote torrents left to delete
 	arrDown    map[string]time.Time // since when, only used by arrTick
 

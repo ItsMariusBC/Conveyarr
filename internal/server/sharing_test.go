@@ -129,3 +129,22 @@ func TestSharedTorrents(t *testing.T) {
 	code, body = r.api(c, "POST", "/items/"+link.Hash+"/files", map[string]any{"wanted": []string{"x"}})
 	r.want("nothing to choose", code, body, 400, "choix")
 }
+
+func TestCleanupConfirmation(t *testing.T) {
+	r := testRig(t, &fakedebrid.Server{Dir: t.TempDir()}, false)
+	c := client()
+	const path = "/seedbox/cleanup"
+	code, body := r.api(c, "GET", path, nil)
+	r.want("private preview", code, body, 401, "connexion")
+	r.api(c, "POST", "/setup", map[string]string{"username": "me", "password": "long enough"})
+	code, body = r.api(c, "POST", path, map[string]any{"confirm": true, "selection": []int{0}})
+	r.want("no preview", code, body, 400, "aperçu")
+	code, body = r.api(c, "GET", path, nil)
+	r.want("preview", code, body, 200, `"rows":[]`)
+	var p engine.Cleanup
+	if err := json.Unmarshal([]byte(body), &p); err != nil || p.ID == "" || strings.Contains(body, "secret") {
+		t.Fatal(body)
+	}
+	code, body = r.api(c, "POST", path, map[string]any{"id": p.ID, "selection": []int{0}})
+	r.want("no confirmation", code, body, 400, "confirme")
+}

@@ -595,6 +595,10 @@ func (e *Engine) removeNow(ctx context.Context, b *seedbox, dl debrid.Client, id
 		return nil, err
 	}
 	defer release()
+	return removeIDs(ctx, dl, ids, nil)
+}
+
+func removeIDs(ctx context.Context, dl debrid.Client, ids []string, reviewed map[string]CleanupRow) (gone []string, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	gone, err = dl.Remove(ctx, ids...)
@@ -605,8 +609,10 @@ func (e *Engine) removeNow(ctx context.Context, b *seedbox, dl debrid.Client, id
 		}
 		var left []string
 		for _, id := range ids {
-			if _, ok := present[id]; ok {
-				left = append(left, id)
+			if hash, ok := present[id]; ok {
+				if reviewed == nil || strings.EqualFold(hash, reviewed[id].hash) {
+					left = append(left, id)
+				}
 			} else if !slices.Contains(gone, id) {
 				gone = append(gone, id)
 			}
