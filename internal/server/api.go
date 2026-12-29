@@ -84,6 +84,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	private("POST /api/items/{hash}/pause", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, true) }))
 	private("POST /api/items/{hash}/resume", hash(func(_ *http.Request, h string) error { return s.Engine.SetPaused(h, false) }))
 	private("POST /api/items/{hash}/retry", hash(func(_ *http.Request, h string) error { return s.Engine.Retry(h) }))
+	private("POST /api/items/{hash}/send", s.apiSendTo)
 	private("POST /api/items/{hash}/top", hash(func(_ *http.Request, h string) error { return s.Engine.SetPriority(h, true) }))
 	private("DELETE /api/items/{hash}", hash(func(r *http.Request, h string) error {
 		return s.Engine.Delete(h, r.URL.Query().Get("files") == "1")
@@ -160,6 +161,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	private("POST /api/arrs/{id}/connect", s.apiArrConnect)
 
 	private("GET /api/search", s.apiSearch)
+	private("POST /api/search/cache", s.apiCache)
 	private("POST /api/grab", s.apiGrab)
 }
 
@@ -440,12 +442,14 @@ type publicSettings struct {
 }
 
 type publicArr struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	APIKey   string `json:"apiKey,omitempty"`
-	Category string `json:"category"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	APIKey     string `json:"apiKey,omitempty"`
+	Category   string `json:"category"`
+	Provider   string `json:"provider,omitempty"`
+	CachedOnly *bool  `json:"cachedOnly,omitempty"`
 }
 
 // alertAddress returns the address typed by the user, or the saved one as long
@@ -490,7 +494,7 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 	set := s.Engine.Config.Get()
 	out := s.publicSettings(set)
 	for _, i := range set.Arrs {
-		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category})
+		out.Arrs = append(out.Arrs, publicArr{ID: i.ID, Kind: i.Kind, Name: i.Name, URL: i.URL, Category: i.Category, Provider: i.Provider, CachedOnly: i.CachedOnly})
 	}
 	writeJSON(w, 200, out)
 }
@@ -640,6 +644,9 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), URL: appURL(in.URL),
 		APIKey: strings.TrimSpace(in.APIKey), Category: strings.TrimSpace(in.Category),
 	}
+	if inst.Imports() {
+		inst.Provider, inst.CachedOnly = in.Provider, in.CachedOnly
+	}
 	if old, found := s.instance(in.ID); found && appURL(old.URL) == inst.URL && old.Kind == inst.Kind && inst.APIKey == "" {
 		inst.APIKey = old.APIKey
 	}
@@ -653,6 +660,8 @@ func (s *Server) apiSaveArr(w http.ResponseWriter, r *http.Request) {
 		err = errors.New("clé API manquante. Si tu changes l’adresse, saisis la clé à nouveau")
 	case inst.Name == "":
 		err = errors.New("nom manquant")
+	case inst.Provider != "" && s.Engine.Service(inst.Provider) == nil:
+		err = errors.New("débrideur inconnu")
 	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
@@ -877,7 +886,7 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	out := make([]searchResult, 0, len(found))
 	for _, f := range found {
 		t := engine.RandomToken(8)
-		s.releases[t] = cachedRelease{f.DownloadURL, f.MagnetURL, *prowlarr, time.Now()}
+		s.releases[t] = cachedRelease{f.DownloadURL, f.MagnetURL, f.InfoHash, *prowlarr, time.Now()}
 		cat := ""
 		if len(f.Categories) > 0 {
 			cat = f.Categories[0].Name
