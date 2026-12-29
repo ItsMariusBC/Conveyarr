@@ -142,10 +142,10 @@ function marksOf(state: State, checks: (Check | undefined)[]): Record<keyof type
   const connected = debrids.filter((d) => d.account?.ok).map((d) => d.id)
   const apps = importersOf(state).map((a) => a.name)
   return {
-    debrideur: connected.length ? { tone: 'good', text: names(connected) }
+    debrideur: connected.length ? { tone: 'good', text: connected.length > 2 ? `${connected.length} services` : names(connected) }
       : debrids.some((d) => !d.account) ? { tone: 'idle', text: 'Vérification…' }
       : debrids.length ? { tone: 'bad', text: 'Clé à vérifier' } : { tone: 'idle', text: 'À connecter' },
-    applications: apps.length ? { tone: 'good', text: list('conjunction', apps) } : { tone: 'idle', text: 'À connecter' },
+    applications: apps.length ? { tone: 'good', text: apps.length > 2 ? `${apps.length} applications` : list('conjunction', apps) } : { tone: 'idle', text: 'À connecter' },
     dossier: checks.some(failed) ? { tone: 'bad', text: 'À corriger' }
       : checks.length && checks.every(found) ? { tone: 'good', text: 'Vérifié' }
       : { tone: 'idle', text: checks.some((c) => c && !found(c)) ? 'Vérification…' : 'À vérifier' },
