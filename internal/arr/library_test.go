@@ -3,6 +3,7 @@ package arr
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -81,6 +82,38 @@ func TestLibraryAlbumsAndBooks(t *testing.T) {
 			check(Unknown, true)
 			history = `{"totalRecords":0,"records":[]}`
 			check(Unknown, false)
+		})
+	}
+}
+
+func TestLibraryReplaced(t *testing.T) {
+	const grab = `{"id":1,"downloadId":"AB","eventType":"grabbed","movie":{"movieFileId":8}}`
+	const movie = `{"id":2,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"6"},"movie":{"movieFileId":8}}`
+	const episode = `{"id":3,"downloadId":"AB","eventType":"downloadFolderImported","data":{"FileId":"10"},"episode":{"episodeFileId":12,"hasFile":true}}`
+	for _, tc := range []struct {
+		name, kind string
+		events     []string
+		want       LibraryState
+	}{
+		{"upgrade after grab", Radarr, []string{grab, movie}, Replaced},
+		{"same file", Radarr, []string{grab, strings.Replace(movie, `"6"`, `"8"`, 1)}, Present},
+		{"second import", Radarr, []string{movie, `{"id":4,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"8"},"movie":{"movieFileId":8}}`}, Present},
+		{"no import", Radarr, []string{grab}, Present},
+		{"no imported id", Radarr, []string{grab, strings.Replace(movie, `"6"`, "null", 1)}, Present},
+		{"no current id", Radarr, []string{strings.Replace(movie, `"movieFileId":8`, `"hasFile":true`, 1)}, Present},
+		{"one episode remains", Sonarr, []string{episode, `{"id":4,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"13"},"episode":{"episodeFileId":13}}`}, Present},
+		{"one episode lacks import", Sonarr, []string{episode, `{"id":4,"downloadId":"AB","eventType":"grabbed","episode":{"episodeFileId":13}}`}, Present},
+		{"file linked to another episode", Sonarr, []string{episode, `{"id":4,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"12"},"episode":{"episodeFileId":0}}`}, Present},
+		{"gone and upgraded", Sonarr, []string{episode, `{"id":4,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"13"},"episode":{"episodeFileId":0}}`}, Replaced},
+		{"all upgraded", Sonarr, []string{episode, `{"id":4,"downloadId":"AB","eventType":"downloadFolderImported","data":{"fileId":"13"},"episode":{"episodeFileId":14}}`}, Replaced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := serve(t, tc.kind, map[string]http.HandlerFunc{
+				"GET /base/api/v3/history": body(fmt.Sprintf(`{"totalRecords":%d,"records":[%s]}`, len(tc.events), strings.Join(tc.events, ","))),
+			})
+			if got, err := app.LibraryFiles(t.Context(), "ab"); err != nil || got != tc.want {
+				t.Fatal(got, err)
+			}
 		})
 	}
 }

@@ -41,6 +41,14 @@ func TestCleanupPreview(t *testing.T) {
 			return
 		}
 		h := strings.ToLower(r.URL.Query().Get("downloadId"))
+		if h == hash("a") {
+			current := 9
+			if present {
+				current = 7
+			}
+			fmt.Fprintf(w, `{"totalRecords":1,"records":[{"id":1,"downloadId":%q,"eventType":"downloadFolderImported","data":{"fileId":"7"},"movie":{"movieFileId":%d}}]}`, h, current)
+			return
+		}
 		if h == hash("b") {
 			fmt.Fprint(w, `{"totalRecords":0,"records":[]}`)
 			return
@@ -63,7 +71,7 @@ func TestCleanupPreview(t *testing.T) {
 		}
 		if row.Name == "a" {
 			pick = i
-			if !strings.Contains(row.Reason, "Films") {
+			if !strings.Contains(row.Reason, "Films") || !strings.Contains(row.Reason, "remplacé par une autre version") {
 				t.Fatal(row)
 			}
 		}

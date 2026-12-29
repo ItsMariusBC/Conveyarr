@@ -2,6 +2,7 @@ package arr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strconv"
@@ -14,6 +15,7 @@ type LibraryState int
 const (
 	Unknown LibraryState = iota
 	Missing
+	Replaced
 	Present
 )
 
@@ -42,10 +44,16 @@ func (i Instance) LibraryFiles(ctx context.Context, hash string) (LibraryState, 
 		MovieFileID, EpisodeFileID *int
 	}
 	type event struct {
-		ID             int
-		DownloadID     string
-		Movie, Episode *media
+		ID                    int
+		DownloadID, EventType string
+		Movie, Episode        *media
+		Data                  struct{ FileID json.Number }
 	}
+	// The same current file can appear on both a grab and an import.
+	// Only the import records the original file ID, one event per episode.
+	current := map[int]bool{} // current file ID -> import found
+	imported := map[int]bool{}
+	incomplete := false
 	state := Unknown
 	err := readPages(ctx, i, "/history", q, func(e event) int {
 		var file *bool
@@ -59,17 +67,38 @@ func (i Instance) LibraryFiles(ctx context.Context, hash string) (LibraryState, 
 		if !strings.EqualFold(e.DownloadID, hash) || file == nil && id == nil {
 			return 0
 		}
-		if file != nil && *file || id != nil && *id != 0 {
-			state = Present
-		} else if state == Unknown {
+		if state == Unknown {
 			state = Missing
+		}
+		isImport := i.Kind != Whisparr && e.EventType == "downloadFolderImported"
+		if isImport {
+			old, err := strconv.Atoi(e.Data.FileID.String())
+			if err != nil || old <= 0 {
+				incomplete = true
+			} else {
+				imported[old] = true
+			}
+		}
+		if id != nil && *id > 0 {
+			current[*id] = current[*id] || isImport
+		} else if file != nil && *file || id != nil && *id < 0 {
+			state = Present
 		}
 		return e.ID
 	})
 	if err != nil {
 		return Unknown, err
 	}
-	return state, nil
+	if len(current) == 0 || state == Present {
+		return state, nil
+	}
+	// A file can still serve another episode of the same pack.
+	for id, linked := range current {
+		if incomplete || !linked || imported[id] {
+			return Present, nil
+		}
+	}
+	return Replaced, nil
 }
 
 // A grab can refer to an entire album or book. Check all its files together.

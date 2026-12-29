@@ -109,7 +109,9 @@ func checkLibrary(ctx context.Context, apps []arr.Instance, rows []CleanupRow) [
 				doubt[h] = "Vérification incomplète dans " + app.Name + "."
 			case state == arr.Present:
 				used[h] = true
-			case state == arr.Missing:
+			case state == arr.Replaced:
+				absent[h] = "Fichier remplacé par une autre version dans " + app.Name + "."
+			case state == arr.Missing && absent[h] == "":
 				absent[h] = app.Name + " connaît cette empreinte et ne trouve aucun fichier."
 			}
 		}
