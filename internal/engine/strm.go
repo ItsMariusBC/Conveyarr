@@ -39,7 +39,7 @@ func (it *Item) setStreaming(set Settings, override *bool) error {
 }
 
 func (it *Item) streamVideo(f *File) bool {
-	return it.StreamID != "" && videoExt[strings.ToLower(path.Ext(f.Path))]
+	return it.StreamID != "" && videoExt[strings.ToLower(path.Ext(f.Path))] != ""
 }
 
 // The original size is still needed for playback and a later local download.
@@ -116,8 +116,13 @@ func (e *Engine) publishStream(it *Item, tmp, dst string) error {
 		out := *f.output()
 		remote := f.url
 		e.mu.Unlock()
+		it.diskMu.Unlock()
 		err := writeStreamFile(e.ctx, dl, tmp, out.Path, out.Size, addresses[f], remote)
+		it.diskMu.Lock()
 		e.mu.Lock()
+		if e.items[it.Hash] != it || it.Removing != nil {
+			return errPaused
+		}
 		if err != nil {
 			return err
 		}

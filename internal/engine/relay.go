@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"path"
 	"strconv"
@@ -139,7 +138,7 @@ func (e *Engine) ServeStream(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusPartialContent
 	}
 	send := func() {
-		typ := mime.TypeByExtension(strings.ToLower(path.Ext(file.Path)))
+		typ := videoExt[strings.ToLower(path.Ext(file.Path))]
 		if typ == "" {
 			typ = "application/octet-stream"
 		}
@@ -202,6 +201,18 @@ func (e *Engine) ServeStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if ctx.Err() == nil {
+		e.mu.Lock()
+		if file.link == l {
+			file.link = nil
+		}
+		// A missing file warrants a fresh inventory, at most once a minute.
+		if b := e.seedbox(s.Account); b != nil && !b.seen.at.IsZero() && time.Since(b.seen.at) > time.Minute {
+			b.stale()
+			kick(e.kickRemote)
+		}
+		e.mu.Unlock()
 	}
 	http.Error(w, "Lecture indisponible sur le débrideur.", http.StatusBadGateway)
 }

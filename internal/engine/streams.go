@@ -80,13 +80,18 @@ func (e *Engine) StopStream(id string) error {
 }
 
 func (e *Engine) stopStream(id string) error {
-	if e.streams[id] == nil {
+	s := e.streams[id]
+	if s == nil {
 		return ErrNotFound
 	}
 	if err := e.db.DeleteStream(id); err != nil {
 		return err
 	}
 	delete(e.streams, id)
+	if it := e.items[s.Hash]; it != nil && it.StreamID == id && it.Imported {
+		e.releaseRemote(it, e.Config.Get())
+		e.save(it)
+	}
 	kick(e.kickRemote)
 	return nil
 }

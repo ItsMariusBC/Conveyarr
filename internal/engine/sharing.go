@@ -204,18 +204,24 @@ func (e *Engine) SeedCount() int {
 	set := e.Config.Get()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	n := 0
+	// One torrent can appear in the queue, the library and a pending removal.
+	counted := map[[2]string]bool{}
 	for _, it := range e.items {
 		if b := e.seedbox(it.Account); b != nil && b.canShare() && it.RemoteID != "" && it.Owned && it.Phase == Done {
-			n++
+			counted[[2]string{it.Account, it.RemoteID}] = true
 		}
 	}
 	for _, r := range e.removals {
-		if b := e.seedbox(r.Account); b != nil && b.canShare() && !r.DoneAt.IsZero() && (e.streaming(r.Account, r.ID, r.Hash) || !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "")) {
-			n++
+		if b := e.seedbox(r.Account); b != nil && b.canShare() && !r.DoneAt.IsZero() && !b.due(r, set, b.ratio(r)) && (set.RemoveRemote || r.Plan.Mode != "") {
+			counted[[2]string{r.Account, r.ID}] = true
 		}
 	}
-	return n
+	for _, s := range e.streams {
+		if b := e.seedbox(s.Account); b != nil && b.canShare() && s.State == "" {
+			counted[[2]string{s.Account, s.RemoteID}] = true
+		}
+	}
+	return len(counted)
 }
 
 // The states of a Shared torrent.

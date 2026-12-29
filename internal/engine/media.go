@@ -27,7 +27,7 @@ func mediaFile(kind, ext string) bool {
 	case arr.Readarr:
 		return bookExt[ext] || audioExt[ext]
 	default:
-		return videoExt[ext]
+		return videoExt[ext] != ""
 	}
 }
 

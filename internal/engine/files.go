@@ -21,9 +21,12 @@ import (
 	"github.com/ItsMariusBC/Conveyarr/internal/debrid"
 )
 
-var videoExt = map[string]bool{
-	".mkv": true, ".mp4": true, ".avi": true, ".m4v": true, ".ts": true, ".m2ts": true, ".wmv": true,
-	".mov": true, ".mpg": true, ".mpeg": true, ".webm": true, ".iso": true, ".vob": true, ".flv": true,
+// Minimal container images have no system MIME database.
+var videoExt = map[string]string{
+	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".m4v": "video/mp4",
+	".ts": "video/mp2t", ".m2ts": "video/mp2t", ".wmv": "video/x-ms-wmv", ".mov": "video/quicktime",
+	".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".webm": "video/webm", ".iso": "application/x-iso9660-image",
+	".vob": "video/mpeg", ".flv": "video/x-flv",
 }
 
 var sampleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9])sample([^a-z0-9]|$)`)
@@ -66,7 +69,7 @@ func withSuffix(s, suffix string) string {
 func (e *Engine) folderName(it *Item) string {
 	ext := path.Ext(it.Name)
 	lower := strings.ToLower(ext)
-	strip := videoExt[lower]
+	strip := videoExt[lower] != ""
 	if audioExt[lower] || bookExt[lower] {
 		app, _ := e.Config.Get().InstanceFor(it.Category)
 		strip = mediaFile(app.Kind, lower)
@@ -164,13 +167,13 @@ func planFiles(remote []debrid.File, set Settings) []*File {
 		}
 
 		ext := strings.ToLower(path.Ext(rel))
-		if videoExt[ext] {
+		if videoExt[ext] != "" {
 			isSample[i] = f.Size < sampleMax && sampleRe.MatchString(rel)
 			realVideo = realVideo || !isSample[i]
 		}
 		out[i] = &File{
 			ID: f.ID, Path: rel, Size: f.Size, Percent: f.Percent, url: f.URL,
-			Skip: set.excludes(ext) || set.MinVideoMB > 0 && videoExt[ext] && f.Size>>20 < int64(set.MinVideoMB),
+			Skip: set.excludes(ext) || set.MinVideoMB > 0 && videoExt[ext] != "" && f.Size>>20 < int64(set.MinVideoMB),
 		}
 	}
 	if set.SkipSamples && realVideo {
@@ -480,6 +483,9 @@ func (e *Engine) cleanStage(it *Item) error {
 			return err
 		}
 		f.FinalID = ""
+		if it.StreamID != "" {
+			f.Done = false
+		}
 	}
 	if err := removeEmpty(stage); err != nil {
 		return err

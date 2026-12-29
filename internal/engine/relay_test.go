@@ -156,3 +156,23 @@ func TestStreamBrokenAndCanceled(t *testing.T) {
 		t.Error("upstream still running")
 	}
 }
+
+func TestStreamMimeAndFailure(t *testing.T) {
+	t.Parallel()
+	e, _, url := relayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+	})
+	s := e.streams["title"]
+	b := e.boxes[0]
+	b.seen.at = time.Now().Add(-2 * time.Minute)
+	play(e, "GET", url, "", "")
+	if s.Files[0].link != nil || !b.seen.at.IsZero() {
+		t.Error("expired link kept or inventory not requested")
+	}
+	for ext, want := range map[string]string{".mkv": "video/x-matroska", ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mp4": "video/mp4"} {
+		s.Files[0].Path = "film" + ext
+		if got := play(e, "HEAD", e.streamPath(s, 0), "", "").Header().Get("Content-Type"); got != want {
+			t.Error(ext, got)
+		}
+	}
+}

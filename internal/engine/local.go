@@ -513,6 +513,10 @@ func (e *Engine) finalize(it *Item) {
 		return
 	}
 	err := e.publish(it)
+	if e.items[it.Hash] != it || it.Removing != nil {
+		e.mu.Unlock()
+		return
+	}
 	it.busy = false
 	if err != nil {
 		if cleanErr := e.cleanStage(it); cleanErr != nil {

@@ -230,3 +230,53 @@ func TestStreamNonSharing(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamKeepsSourceAndSlot(t *testing.T) {
+	t.Parallel()
+	e := fileEngine(t)
+	it := streamItem(t, e)
+	it.Account, e.boxes[0].account = "a", "a"
+	it.Owned, it.Imported = true, true
+	if err := e.db.CreateItem(it.Hash, it, []byte("source")); err != nil {
+		t.Fatal(err)
+	}
+	e.finalize(it)
+	if e.SeedCount() != 1 {
+		t.Fatal("transfer counted twice")
+	}
+	if err := e.Delete(it.Hash, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.SeedCount() != 1 || string(e.db.GetTorrent("stream:"+it.StreamID)) != "source" || len(e.db.GetTorrent(it.Hash)) != 0 {
+		t.Fatal("missing source or slot after deletion", e.SeedCount())
+	}
+	if err := e.StopStream(it.StreamID); err != nil || len(e.db.GetTorrent("stream:"+it.StreamID)) > 0 || e.SeedCount() != 0 {
+		t.Fatal("source or slot retained", err)
+	}
+}
+
+func TestStreamDeleteDuringPublication(t *testing.T) {
+	t.Parallel()
+	e := fileEngine(t)
+	it := streamItem(t, e)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !it.diskMu.TryLock() {
+			t.Error("disk lock held waiting for subtitles")
+			return
+		}
+		it.diskMu.Unlock()
+		if err := e.Delete(it.Hash, true); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, "abc")
+	}))
+	defer srv.Close()
+	it.Files = append(it.Files, &File{Path: "film.srt", Size: 3, Percent: 100, url: srv.URL})
+	e.finalize(it)
+	if len(e.items) != 0 || len(e.streams) != 0 {
+		t.Fatal("deleted transfer republished")
+	}
+	if err := e.db.EachItem(func(_ string, _ []byte) error { return errors.New("deleted transfer saved") }); err != nil {
+		t.Fatal(err)
+	}
+}
