@@ -52,7 +52,7 @@ export interface Transfer {
   wanted: number
 }
 
-export type AppKind = 'radarr' | 'sonarr' | 'prowlarr'
+export type AppKind = 'radarr' | 'sonarr' | 'lidarr' | 'readarr' | 'whisparr' | 'prowlarr'
 
 export interface AppRef {
   id: string
@@ -61,15 +61,16 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox'
+export type Provider = 'debridlink' | 'torbox' | 'premiumize'
 
 export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+  premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 
 /** « Debrid-Link et TorBox » */
-export const names = (ids: Provider[]) => ids.map((id) => debrids[id].name).join(' et ')
+export const names = (ids: Provider[]) => new Intl.ListFormat('fr').format(ids.map((id) => debrids[id].name))
 
 export interface Account {
   ok: boolean
@@ -87,6 +88,7 @@ export interface Debrid {
   error?: string
   /** It takes no other torrent for now. */
   full: boolean
+  noSharing?: boolean
 }
 
 export interface State {
