@@ -58,6 +58,8 @@ func (p *Plan) Check() error {
 // ends reports whether the torrent leaves one day, whatever the settings say.
 func (p Plan) ends() bool { return p.Mode == PlanRatio || p.Mode == PlanHours }
 
+func (p Plan) needsSharing() bool { return p.Mode == PlanRatio || p.Mode == PlanHours && p.Hours > 0 }
+
 func (p Plan) end(done time.Time) time.Time {
 	if p.From.After(done) {
 		done = p.From

@@ -61,11 +61,12 @@ export interface AppRef {
   category: string
 }
 
-export type Provider = 'debridlink' | 'torbox' | 'premiumize'
+export type Provider = 'debridlink' | 'torbox' | 'premiumize' | 'alldebrid'
 
-export const debrids: Record<Provider, { name: string; site: string; keys: string }> = {
+export const debrids: Record<Provider, { name: string; site: string; keys: string; noZip?: boolean }> = {
   debridlink: { name: 'Debrid-Link', site: 'debrid-link.com', keys: 'https://debrid-link.com/webapp/apikey' },
   torbox: { name: 'TorBox', site: 'torbox.app', keys: 'https://torbox.app/settings' },
+  alldebrid: { name: 'AllDebrid', site: 'alldebrid.com', keys: 'https://alldebrid.com/apikeys', noZip: true },
   premiumize: { name: 'Premiumize', site: 'premiumize.me', keys: 'https://www.premiumize.me/account' },
 }
 

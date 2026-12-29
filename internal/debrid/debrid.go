@@ -30,6 +30,7 @@ type Client interface {
 	// Limits returns the usage counters by name, if the service has any. It
 	// fails when the key does not give access to the seedbox.
 	Limits(ctx context.Context) (map[string]Limit, error)
+	// A refused addition with a nonempty ID still needs to be removed.
 	Add(ctx context.Context, r Request) (Torrent, error)
 	// List returns full details of the given torrents, by the ID asked for.
 	List(ctx context.Context, ids []string) (map[string]Torrent, error)
@@ -265,6 +266,8 @@ type Request struct {
 	File   []byte
 	// CachedOnly refuses the torrent if the service does not have it yet.
 	CachedOnly bool
+	// Present is the inventory taken just before adding, if known.
+	Present map[string]string
 	// Seed asks to share it, whatever the account's settings say.
 	Seed bool
 	// NoSeed asks not to.
@@ -318,7 +321,7 @@ type Torrent struct {
 	Ratio   float64 `json:"uploadRatio"`
 	Waiting bool    `json:"wait"` // for its files to be chosen
 
-	// Only TorBox tells the rest.
+	// Not all services tell the rest.
 	Failed         bool     `json:"-"`
 	Cached         bool     `json:"-"` // from other users, so there is nothing to share
 	Uploaded       int64    `json:"-"`
