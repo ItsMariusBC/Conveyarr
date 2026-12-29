@@ -5,6 +5,7 @@ import { StatusBadge } from '../Belt'
 import { bytes, clock, cooldown, count } from '../format'
 import { KeyField } from '../KeyField'
 import { Bone, Button, cx, Dialog, Icon, IconButton, Loading, Note, Page, useMedia, useToast } from '../ui'
+import { Token, Version } from './SettingsAccount'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
@@ -31,11 +32,12 @@ function alerting({ alertShared, alertExpiry, alertFull, alertSubscription, aler
 }
 
 /** On a phone, the list of sections and each section are separate pages. */
-export function SettingsView({ section, state, refreshState, session }: {
+export function SettingsView({ section, state, refreshState, session, version }: {
   section?: string
   state?: State
   refreshState: RefreshState
   session: ComponentProps<typeof IconButton>[]
+  version: string
 }) {
   const { data, error, refresh } = useApi<Settings>('/settings')
   const [changes, setChanges] = useState<Changes>({})
@@ -113,6 +115,8 @@ export function SettingsView({ section, state, refreshState, session }: {
             <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
             <Section id="compte" hidden={current?.id !== 'compte'}>
               <Credentials username={data.username} />
+              <Token exists={data.hasToken} reload={reload} />
+              <Version version={version} update={state?.update} checks={data.checkUpdates} reload={reload} />
             </Section>
           </>
         ) : current && (
@@ -178,7 +182,13 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
         </>
       )
     case 'compte':
-      return <Group title="Connexion">{text}{text}{text}</Group>
+      return (
+        <>
+          <Group title="Connexion">{text}{text}{text}</Group>
+          <Group title="Jeton d’API"><LineBones control="h-10! w-28" /></Group>
+          <Group title="Version">{toggle}{toggle}</Group>
+        </>
+      )
   }
 }
 

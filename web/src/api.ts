@@ -105,7 +105,11 @@ export interface State {
   /** Those the user has not seen. */
   alerts: number
   alertTo: AlertTo
+  /** The version to install, empty if there is none. */
+  update: string
 }
+
+export const release = (version: string) => `https://github.com/ItsMariusBC/Conveyarr/releases/tag/v${version}`
 
 /** The service of a transfer, if one already has it. */
 export const serviceOf = (t: Transfer, { debrids: used }: State) => {
@@ -314,6 +318,9 @@ export interface Settings {
   skipSamples: boolean
   publicURL: string
   username: string
+  /** A dashboard can read the summary. */
+  hasToken: boolean
+  checkUpdates: boolean
   downloadDir: string
   arrs: AppConfig[]
 }

@@ -86,6 +86,10 @@ type Settings struct {
 	// that the user's own password never leaves Conveyarr.
 	ClientUser string `json:"clientUser"`
 	ClientPass string `json:"clientPass"`
+	// TokenHash recognizes the token of the dashboards, if there is one.
+	TokenHash string `json:"tokenHash,omitempty"`
+	// CheckUpdates asks GitHub for the last version, once a day.
+	CheckUpdates bool `json:"checkUpdates"`
 }
 
 // DebridAccess is what Conveyarr remembers of a seedbox service.
@@ -127,6 +131,8 @@ func defaults() Settings {
 		AlertPoster:       true,
 
 		ClientUser: "conveyarr",
+
+		CheckUpdates: true,
 	}
 }
 
