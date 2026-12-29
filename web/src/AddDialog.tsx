@@ -12,7 +12,7 @@ export interface Prefill {
   share?: boolean
 }
 
-export function useTorrentDrop(accept: ((files: File[]) => void) | undefined, reject: (error: string) => void) {
+export function useTorrentDrop(accept: ((files: File[]) => void) | undefined, reject: (error: string) => void, usenet = false) {
   useEffect(() => {
     if (!accept) return
     const onDrag = (e: DragEvent) => {
@@ -22,9 +22,9 @@ export function useTorrentDrop(accept: ((files: File[]) => void) | undefined, re
       const files = [...(e.dataTransfer?.files ?? [])]
       if (!files.length) return
       e.preventDefault()
-      const torrents = files.filter((f) => f.name.toLowerCase().endsWith('.torrent'))
-      if (torrents.length) accept(torrents)
-      else reject('Seuls les fichiers .torrent peuvent être ajoutés.')
+      const valid = files.filter((f) => /\.torrent$/i.test(f.name) || usenet && /\.nzb$/i.test(f.name))
+      if (valid.length) accept(valid)
+      else reject(usenet ? 'Dépose des fichiers .torrent ou .nzb.' : 'Seuls les fichiers .torrent peuvent être ajoutés.')
     }
     window.addEventListener('dragover', onDrag)
     window.addEventListener('drop', onDrop)
@@ -32,7 +32,7 @@ export function useTorrentDrop(accept: ((files: File[]) => void) | undefined, re
       window.removeEventListener('dragover', onDrag)
       window.removeEventListener('drop', onDrop)
     }
-  }, [accept, reject])
+  }, [accept, reject, usenet])
 }
 
 interface Destination {
@@ -83,7 +83,9 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   const destination = useDestination(state)
   const [plan, setPlan] = useState(settingsPlan)
   const [provider, setProvider] = useState('')
-  const [share, setShare] = useState(!!prefill.share)
+  const [sharing, setShare] = useState(!!prefill.share)
+  const hasNZB = files.some((f) => /\.nzb$/i.test(f.name))
+  const share = sharing && !hasNZB
   const [choose, setChoose] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -96,7 +98,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     setReport(undefined)
     setFiles((list) => [...list, ...more])
   }
-  useTorrentDrop(append, setError)
+  useTorrentDrop(append, setError, state.usenet)
 
   const submit = async () => {
     if (!share && !destination.value) return
@@ -108,8 +110,8 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
     form.set('urls', lines.join('\n'))
     if (share) form.set('mode', 'share')
     else form.set('category', destination.value!.category)
-    if (plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
-    if (provider) form.set('provider', provider)
+    if (!hasNZB && plan.choice) form.set('plan', JSON.stringify(planOf(plan)))
+    if (!hasNZB && provider) form.set('provider', provider)
     if (choose && !share) form.set('choose', '1')
     for (const f of files) form.append('torrents', f)
     try {
@@ -119,7 +121,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
       const queued = results.filter((r) => r.status === 'queued').length
       const duplicates = results.filter((r) => r.status === 'duplicate').length
       const summary = [
-        added && count(added, 'torrent ajouté', 'torrents ajoutés'),
+        added && (hasNZB ? count(added, 'transfert ajouté', 'transferts ajoutés') : count(added, 'torrent ajouté', 'torrents ajoutés')),
         queued && count(queued, 'en file', 'en file'),
         duplicates && count(duplicates, 'déjà présent', 'déjà présents'),
       ].filter(Boolean).join(' · ')
@@ -146,7 +148,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
   }
 
   return (
-    <Dialog title="Ajouter un torrent" onClose={onClose}>
+    <Dialog title={state.usenet ? 'Ajouter un transfert' : 'Ajouter un torrent'} onClose={onClose}>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -156,7 +158,7 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
       >
         {!state.debrids.length && <Note tone="bad">Connecte d'abord ton débrideur dans les réglages.</Note>}
         <fieldset disabled={busy} className="min-w-0 space-y-4">
-          <Field label="Magnets ou liens" hint="Un par ligne. Tu peux aussi coller un magnet ou déposer un .torrent n'importe où dans Conveyarr.">
+          <Field label="Magnets ou liens" hint={state.usenet ? 'Un par ligne. Tu peux aussi déposer un .torrent ou un .nzb partout dans Conveyarr.' : "Un par ligne. Tu peux aussi coller un magnet ou déposer un .torrent n'importe où dans Conveyarr."}>
             {(id, hint) => (
               <textarea id={id} aria-describedby={hint} rows={4} autoFocus value={links} onChange={(e) => { setLinks(e.target.value); setReport(undefined) }} placeholder="magnet:?xt=urn:btih:…" className="textarea w-full wrap-anywhere" />
             )}
@@ -164,8 +166,8 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
           <div>
             <label className="btn focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
               <Icon icon={FileAddIcon} />
-              Choisir des fichiers .torrent
-              <input type="file" multiple accept=".torrent,application/x-bittorrent" className="sr-only" onChange={(e) => {
+              Choisir des fichiers{!state.usenet && ' .torrent'}
+              <input type="file" multiple accept={state.usenet ? '.torrent,application/x-bittorrent,.nzb,application/x-nzb' : '.torrent,application/x-bittorrent'} className="sr-only" onChange={(e) => {
                 append([...(e.target.files ?? [])])
                 e.target.value = ''
               }} />
@@ -185,10 +187,10 @@ export function AddDialog({ prefill, state, onClose, refresh }: { prefill: Prefi
           <details open={prefill.share} className="rounded-field border border-base-300">
             <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium">Options</summary>
             <div className="space-y-4 px-4 pt-1 pb-4">
-              <Check checked={share} onChange={(v) => { setShare(v); if (plan.choice === 'none') setPlan(settingsPlan) }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />
+              {!hasNZB && <Check checked={share} onChange={(v) => { setShare(v); if (plan.choice === 'none') setPlan(settingsPlan) }} label="Partager seulement" hint="Le torrent va sur ton débrideur, rien n’arrive sur ton serveur." />}
               {!share && <Check checked={choose} onChange={setChoose} label="Choisir les fichiers" hint="Le transfert attend ton choix dans son détail." />}
-              <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />
-              {state.debrids.length > 1 && (
+              {!hasNZB && <PlanFields kind={share ? 'shared' : 'new'} value={plan} onChange={setPlan} />}
+              {!hasNZB && state.debrids.length > 1 && (
                 <Field label="Débrideur">
                   {(id) => (
                     <select id={id} value={provider} onChange={(e) => setProvider(e.target.value)} className="select w-full">

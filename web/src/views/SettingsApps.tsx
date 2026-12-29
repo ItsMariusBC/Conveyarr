@@ -1,10 +1,10 @@
 import { Delete02Icon, Film01Icon, PencilEdit02Icon, PlusSignIcon, Search01Icon, Tv01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
-import { api, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
+import { api, inUse, message, useApi, type AppConfig, type AppKind, type Settings } from '../api'
 import { StatusBadge, type Status } from '../Belt'
 import { KeyField } from '../KeyField'
 import { Bone, Button, Dialog, Icon, IconButton, Note, TextField, useToast } from '../ui'
-import { Group, TextSetting } from './SettingsParts'
+import { Group, TextSetting, Toggle } from './SettingsParts'
 
 const kinds: Record<AppKind, { name: string; port: number; icon: typeof Film01Icon }> = {
   radarr: { name: 'Radarr', port: 7878, icon: Film01Icon },
@@ -28,6 +28,21 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
   const [editing, setEditing] = useState<Partial<AppConfig> & { kind: AppKind }>()
   const [removing, setRemoving] = useState<AppConfig>()
   const [revision, setRevision] = useState<Record<string, number>>({})
+  const [saving, setSaving] = useState(false)
+  const toast = useToast()
+  const torbox = settings.hasKey && inUse(settings).includes('torbox')
+  const changeUsenet = async (usenet: boolean) => {
+    setSaving(true)
+    try {
+      await api('PUT', '/settings', { usenet })
+      await reload()
+      if (!usenet) toast('Pense à désactiver le client SABnzbd dans tes applications.')
+    } catch (e) {
+      toast(message(e), 'bad')
+    } finally {
+      setSaving(false)
+    }
+  }
   const [typedURL, setTypedURL] = useState<string>()
   // A dialog in a hidden section would block the page without being visible.
   useEffect(() => {
@@ -59,7 +74,7 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
     <>
       <Group>
         {settings.arrs.map((a) => (
-          <AppRow key={`${a.id}-${revision[a.id] ?? 0}`} app={a} publicURL={publicURL} pending={pending} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
+          <AppRow key={`${a.id}-${revision[a.id] ?? 0}-${torbox && settings.usenet}`} app={a} publicURL={publicURL} pending={pending} onConnected={() => connected(a.id)} onEdit={() => setEditing({ ...a })} onRemove={() => setRemoving(a)} />
         ))}
         <div className="flex flex-wrap items-center gap-2">
           <p className="mr-auto text-sm text-muted @max-xl:w-full">{settings.arrs.length ? 'Ajouter une application' : 'Commence par ajouter Radarr ou Sonarr.'}</p>
@@ -72,6 +87,17 @@ export function Apps({ settings, reload, hidden }: { settings: Settings; reload:
         </div>
       </Group>
       <SearchOnly apps={settings.arrs} />
+      {torbox && (
+        <Group>
+          <Toggle
+            label="Usenet avec TorBox"
+            hint="TorBox télécharge, répare et extrait les NZB. Connecte ou reconfigure Radarr et Sonarr pour y ajouter le client SABnzbd."
+            checked={settings.usenet}
+            disabled={saving}
+            onChange={changeUsenet}
+          />
+        </Group>
+      )}
       <Group title="Adresse de Conveyarr">
         <TextSetting
           label="Vue par tes applications"

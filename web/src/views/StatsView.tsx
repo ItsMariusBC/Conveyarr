@@ -3,8 +3,9 @@ import { memo, type CSSProperties, type ReactNode } from 'react'
 import { debrids, useApi, type Provider, type Seedbox, type State, type Stats, type StatsPeriod } from '../api'
 import { bytes, day, duration, speed, when } from '../format'
 import { Segment } from '../Segment'
-import { Icon, Loading, Name, Note, Page, useMedia } from '../ui'
+import { Icon, Loading, Note, Page, useMedia } from '../ui'
 import { ratio } from './SharingDetails'
+import { TransferName } from './TransferName'
 import { CalendarChart, JourneyChart, ResultChart, results, SpeedChart, VolumeChart, type Moment, type Trip, type Volume } from './StatsCharts'
 
 const periods: { value: StatsPeriod; label: string; before: string }[] = [
@@ -272,7 +273,7 @@ function Biggest({ stats }: { stats: Stats }) {
         {stats.biggest.map((f, i) => (
           <li key={f.at + f.name + i} className="flex items-baseline gap-4 border-t border-base-300 py-2">
             <div className="min-w-0 flex-1">
-              <p className="font-medium wrap-anywhere"><Name>{f.name}</Name></p>
+              <p className="font-medium wrap-anywhere"><TransferName name={f.name} source={f.source} /></p>
               <p className="text-muted tabular-nums">
                 {[appName(f.app), providerName(f.provider), f.cached ? 'déjà en cache' : '', `en ${duration(f.seconds)}`, when(f.at)].filter(Boolean).join(' · ')}
               </p>

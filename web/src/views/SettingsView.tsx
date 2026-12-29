@@ -141,6 +141,7 @@ function SectionBones({ id, state }: { id: SectionId; state?: State }) {
         <>
           <Group>{(state?.apps.length ? state.apps : [0, 0]).map((_, i) => <AppBones key={i} />)}<div className="flex items-center"><Bone className="w-40" /></div></Group>
           <SearchOnly apps={state?.apps ?? []} />
+          {state?.debrids.some((d) => d.id === 'torbox') && <Group>{toggle}</Group>}
           <Group title="Adresse de Conveyarr">{text}</Group>
         </>
       )

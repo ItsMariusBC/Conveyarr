@@ -40,7 +40,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
   useEffect(() => {
     reset()
     return () => request.current?.abort()
-  }, [prowlarr?.id, destination?.category])
+  }, [prowlarr?.id, destination?.category, state.usenet])
 
   if (!prowlarr) {
     return (
@@ -78,7 +78,7 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
       const result = await api<Addition>('POST', '/grab', { token: r.token, category: destination.category })
       setSent((s) => ({ ...s, [r.token]: result }))
       const retry = result.retryAt ? ` · Nouvel essai le ${when(result.retryAt)}` : ''
-      toast(result.status === 'added' ? 'Torrent accepté' : actions[result.status] + retry)
+      toast(result.status === 'added' ? (r.source === 'usenet' ? 'NZB accepté' : 'Torrent accepté') : actions[result.status] + retry)
       refresh()
     } catch (e) {
       setSent(({ [r.token]: _, ...rest }) => rest)
@@ -180,11 +180,11 @@ export function SearchView({ state, refresh }: { state: State; refresh: RefreshS
                           <p className="font-medium"><Name>{r.title}</Name></p>
                         )}
                         <p className="text-xs text-muted tabular-nums md:hidden">
-                          {[bytes(r.size), r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
+                          {[bytes(r.size), r.source === 'usenet' ? 'Usenet' : r.seeders > 0 ? count(r.seeders, 'source') : 'aucune source signalée', r.indexer, r.date > 0 && day(r.date)].filter(Boolean).join(' · ')}
                         </p>
                       </td>
                       <td className="text-right tabular-nums max-md:hidden">{bytes(r.size)}</td>
-                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.seeders > 0 ? r.seeders : 'Aucune'}</td>
+                      <td className={cx('text-right tabular-nums max-md:hidden', r.seeders <= 0 && 'text-muted')}>{r.source === 'usenet' ? 'Usenet' : r.seeders > 0 ? r.seeders : 'Aucune'}</td>
                       <td className="truncate max-lg:hidden">{r.indexer}</td>
                       <td className="text-muted tabular-nums max-xl:hidden">{r.date > 0 && day(r.date)}</td>
                       <td className="pr-4 text-right md:pr-5">

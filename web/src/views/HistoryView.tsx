@@ -3,8 +3,9 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useMemo, useState } from 'react'
 import { debrids, useApi, type HistoryEntry, type State } from '../api'
 import { byDay, bytes, count, dayTitle, duration, hour, when } from '../format'
-import { Bone, boneWidths, Button, cx, Empty, Icon, Loading, Name, Note, Page } from '../ui'
+import { Bone, boneWidths, Button, cx, Empty, Icon, Loading, Note, Page } from '../ui'
 import { Filtered, matches, SearchField } from './Filtered'
+import { TransferName } from './TransferName'
 import { FilterList } from './TransfersView'
 
 type Result = HistoryEntry['result']
@@ -171,7 +172,7 @@ function Day({ rows }: { rows: Row[] }) {
               <div className="flex gap-3">
                 <span title={label} className={cx('mt-px', tone)}><Icon icon={icon} size={18} /><span className="sr-only">{label}</span></span>
                 <div className="min-w-0 wrap-anywhere">
-                  <p className="font-medium"><Name>{h.name}</Name></p>
+                  <p className="font-medium"><TransferName name={h.name} source={h.source} /></p>
                   {h.error && <p className="mt-0.5 text-xs text-error first-letter:uppercase">{h.error}</p>}
                   {note && <p className={cx('mt-0.5 text-xs', h.result === 'unverified' ? 'text-warning' : 'text-muted')}>{note}</p>}
                   <p className="mt-0.5 text-xs text-muted tabular-nums md:hidden">{[size, app, hour(h.endedAt)].filter(Boolean).join(' · ')}</p>
