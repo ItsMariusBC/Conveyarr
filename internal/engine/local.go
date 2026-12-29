@@ -361,6 +361,11 @@ func (e *Engine) start(r ref, set Settings) {
 // linkFailed tells a file without a link from a service that gives none now.
 func (e *Engine) linkFailed(b *seedbox, it *Item, f *File, err error) {
 	switch debrid.Code(err) {
+	case "infringingFile":
+		it.setFailed(FailRejected, err.Error())
+		e.save(it)
+		kick(e.kickArr)
+		return
 	case "badId", "notAddTorrent":
 		e.fileFailed(it, f, "", err.Error())
 		return

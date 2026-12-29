@@ -641,7 +641,7 @@ func (e *Engine) submit(it *Item, initial bool) error {
 func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool) (again bool, _ error) {
 	dl, account := b.dl, b.account
 	hash, magnet, name := it.Hash, it.Magnet, it.Name
-	seed := it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != ""
+	seed := b.canShare() && (it.Private && set.SeedPrivateHours > 0 || it.SeedMinutes > 0 || set.SeedHours > 0 || it.Plan.Mode != "")
 	never := it.Plan.Mode == PlanHours && it.Plan.Hours == 0
 	wait := it.Choosing
 	check := it.Submitting
@@ -653,12 +653,14 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	// The service answers the same way whether it creates the torrent or already
 	// has it: only what was absent just before was created by Conveyarr.
 	present, known, listErr := e.inventory(dl, hash)
-	if check { // the previous request may have succeeded
+	if check || dl.ID() == "realdebrid" && known != "" { // Real-Debrid would create a second copy
 		if err = listErr; err == nil && known != "" {
 			t, err = e.details(dl, known)
 		}
 		if err != nil {
 			err = fmt.Errorf("ajout à vérifier sur %s, %v", dl.Name(), err)
+		} else if dl.ID() == "realdebrid" && t.ID != "" && set.CachedOnly && !remoteComplete(t.Status, t.Percent) {
+			err = &debrid.Error{Service: dl.Name(), Code: "notAddTorrent", Message: "le torrent n'est pas dans le cache"}
 		}
 	}
 	skip := !check && more && listErr != nil // nothing was sent to a service that does not answer
@@ -698,7 +700,8 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	e.mu.Lock()
 	b.mutating = false
 	b.stale()
-	if debrid.Code(err) == "notAddTorrent" && t.ID != "" {
+	_, existed := present[t.ID]
+	if debrid.Code(err) == "notAddTorrent" && t.ID != "" && !existed {
 		// A cache miss needs cleanup even when normal removals are disabled.
 		e.queueRemoval(removal{ID: t.ID, Hash: hash, Account: account, Plan: Plan{Mode: PlanHours}})
 	}
@@ -731,7 +734,6 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 	it.busy = false
 	if err == nil {
 		it.Submitting = false
-		_, existed := present[t.ID]
 		owned := listErr == nil && known == "" && !existed && !t.Existing || it.Owned && it.RemoteID == t.ID && it.Account == account
 		if it.RemoteID != t.ID {
 			if it.Owned {
@@ -759,7 +761,7 @@ func (e *Engine) submitTo(b *seedbox, it *Item, set Settings, initial, more bool
 		} else if !owned {
 			slog.Info("torrent déjà présent sur "+dl.Name()+", il y restera", "nom", name)
 		}
-		it.Account, it.Owned = account, owned
+		it.Account, it.Owned, it.Reselected = account, owned, t.Reselected
 		if !owned && !b.canShare() && it.Plan.ends() {
 			it.Plan = Plan{} // a plan from another service cannot authorize removal here
 		}
@@ -811,7 +813,7 @@ func (e *Engine) submissionError(b *seedbox, it *Item, err error, set Settings, 
 	var wait time.Duration
 	var de *debrid.Error
 	code := debrid.Code(err)
-	if errors.As(err, &de) && de.Status >= 500 {
+	if errors.As(err, &de) && de.Status >= 500 && !(de.Status == 509 && code == "maxTransfer") {
 		code = "internalError"
 	}
 	if code != "" && code != "internalError" {
@@ -890,8 +892,17 @@ func (e *Engine) refuse(b *seedbox, it *Item, msg, kind string, keep time.Durati
 // applyTorrent merges full details from the API into an item.
 func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 	it.RemoteID = t.ID
+	if b := e.seedbox(it.Account); b != nil && b.dl.ID() == "realdebrid" {
+		if t.Waiting && !it.Owned {
+			it.Choosing = true // leave an existing selection to its owner
+		}
+		if t.IsZip {
+			t.Failed = true // the single retry was unsuccessful or unavailable
+		}
+	}
 	if t.Failed && t.ErrorString != "" {
-		it.setFailed(FailSubmission, e.service(it)+" : "+t.ErrorString)
+		it.setFailed(FailRejected, e.service(it)+" : "+t.ErrorString)
+		kick(e.kickArr)
 		return
 	}
 	switch {
@@ -1153,7 +1164,7 @@ func (e *Engine) remoteTick(b *seedbox) {
 		if id == "" || it.Account != b.account || it.Paused || it.busy || it.Removing != nil {
 			continue
 		}
-		retention := (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
+		retention := (it.Phase == Local || it.Phase == Done) && it.RemoteDoneAt.IsZero() && b.canShare() && (it.Owned && (it.Private || it.SeedMinutes > 0 || set.SeedHours > 0) || it.Plan.ends())
 		if it.Phase != Remote && it.Phase != Local && !retention {
 			continue
 		}
@@ -1280,6 +1291,10 @@ func (e *Engine) remoteTick(b *seedbox) {
 				continue
 			}
 			it.missing = 0
+			if dl.ID() == "realdebrid" && it.Owned && !it.Choosing && (t.Waiting || t.IsZip && !it.Reselected) {
+				listErr = cmp.Or(listErr, e.selectRemote(dl, it, t, left))
+				continue
+			}
 			e.applyTorrent(it, t, set)
 			if !it.stuck() {
 				it.noURLSince = time.Time{}

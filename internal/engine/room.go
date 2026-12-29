@@ -52,7 +52,7 @@ func (e *Engine) makeRoom(b *seedbox) {
 	helped := slices.ContainsFunc(b.roomFor, func(hash string) bool { return !slices.Contains(waiting, hash) })
 	patient, dl := time.Since(b.waitingSince) < roomPatience, b.dl
 	coming := b.roomFor != nil && !helped && time.Until(b.nextRoom) > roomPause-3*time.Minute
-	try := set.MakeRoom && set.RemoveRemote && !b.mutating && (helped || time.Now().After(b.nextRoom))
+	try := set.MakeRoom && set.RemoveRemote && b.canShare() && !b.mutating && (helped || time.Now().After(b.nextRoom))
 	e.mu.Unlock()
 	if patient || coming {
 		return
