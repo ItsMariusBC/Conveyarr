@@ -18,9 +18,10 @@ import (
 
 func TestSpeedTest(t *testing.T) {
 	var hold atomic.Bool
-	left := make(chan struct{}, 100)
+	arrived, left := make(chan struct{}, 100), make(chan struct{}, 100)
 	fake := &fakedebrid.Server{Dir: t.TempDir(), Fault: func(r *http.Request) (int, string) {
 		if strings.HasPrefix(r.URL.Path, "/dl/") && hold.Load() {
+			arrived <- struct{}{}
 			<-r.Context().Done()
 			left <- struct{}{}
 			return 503, "gone"
@@ -99,6 +100,7 @@ func TestSpeedTest(t *testing.T) {
 	}
 	wait("start", func() bool { return state().Running == "debridlink" })
 	try("second test", "debridlink", 409, "déjà en cours")
+	wait("download", func() bool { return len(arrived) > 0 })
 	cancel() // as a closed page does
 	if err := <-ended; err == nil {
 		t.Error("the page got an answer")
