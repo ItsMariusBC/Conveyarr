@@ -20,6 +20,13 @@ var bookExt = map[string]bool{
 	".fb2": true, ".cbz": true, ".cbr": true, ".txt": true, ".html": true, ".htm": true,
 }
 
+// What comes with a media file, and is no use without it.
+var extraExt = map[string]bool{
+	".srt": true, ".ass": true, ".ssa": true, ".sub": true, ".idx": true, ".sup": true, ".vtt": true, ".smi": true,
+	".jpg": true, ".jpeg": true, ".png": true, ".nfo": true, ".txt": true, ".sfv": true,
+	".cue": true, ".log": true, ".m3u": true, ".m3u8": true,
+}
+
 func mediaFile(kind, ext string) bool {
 	switch kind {
 	case arr.Lidarr:
@@ -41,6 +48,25 @@ func (s Settings) ignoredExtensions(category string) []string {
 	return s.IgnoreExt
 }
 
+// nothingLeft reports whether the filters exclude every file, or every media
+// file and leave only its extras. The user may still choose these alone.
+func (it *Item) nothingLeft(set Settings) bool {
+	app, _ := set.InstanceFor(it.Category)
+	extras, media := false, false
+	for _, f := range it.Files {
+		ext := strings.ToLower(path.Ext(f.Path))
+		switch useful := mediaFile(app.Kind, ext); {
+		case f.Skip:
+			media = media || useful
+		case useful || !extraExt[ext] || it.Wanted != nil:
+			return false
+		default:
+			extras = true
+		}
+	}
+	return media || !extras
+}
+
 // A filter that excludes valid media must not put the release on a blocklist.
 func (it *Item) excluded(set Settings) {
 	app, _ := set.InstanceFor(it.Category)
@@ -58,7 +84,7 @@ func (it *Item) excluded(set Settings) {
 		list = " (" + strings.Join(excluded, ", ") + ")"
 	}
 	if useful || len(set.AllowExt) != 0 {
-		it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers de ce transfert"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
+		it.setFailed(FailExcluded, "Tes réglages excluent tous les fichiers utiles de ce transfert"+list+". Vérifie les extensions et la taille minimale, puis réessaie.")
 		return
 	}
 	it.setFailed(FailNoFiles, "Ce transfert ne contient que des fichiers exclus"+list+".")

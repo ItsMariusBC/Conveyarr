@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"cmp"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -351,6 +353,9 @@ func TestChooseFiles(t *testing.T) {
 			if !v.Choosing || v.Phase != engine.Remote || v.Provider != service || v.FileCount != 3 {
 				t.Fatalf("does not wait %+v", v)
 			}
+			if early, _ := filepath.Glob(filepath.Join(r.dir, "downloads", ".incomplete", "*", "*")); len(early) != 0 {
+				t.Errorf("downloaded before the choice: %q", early)
+			}
 			if err := r.eng.ChooseFiles(t.Context(), hash, nil); err == nil {
 				t.Error("accepted no file")
 			}
@@ -359,6 +364,9 @@ func TestChooseFiles(t *testing.T) {
 			}
 			r.until("done", 40*time.Second, r.phase(hash, engine.Done))
 			r.same("radarr/Saison/two.mkv", want)
+			if _, err := os.Stat(filepath.Join(r.dir, "downloads/radarr/Saison/one.mkv")); err == nil {
+				t.Error("published a file that was left out")
+			}
 			if err := r.eng.ChooseFiles(t.Context(), hash, []string{"one.mkv"}); err == nil {
 				t.Error("chose twice")
 			}

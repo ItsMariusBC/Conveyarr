@@ -199,7 +199,7 @@ func (e *Engine) stopDownloads() {
 }
 
 func (it *Item) canStart() bool {
-	return !it.Paused && !it.busy && it.Removing == nil && len(it.Stopping) == 0
+	return !it.Paused && !it.busy && !it.Choosing && it.Removing == nil && len(it.Stopping) == 0
 }
 
 // nextFiles picks the files to queue, by item priority. aria2 only holds a few

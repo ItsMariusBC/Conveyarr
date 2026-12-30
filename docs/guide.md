@@ -257,8 +257,9 @@ Pour Jellyfin et Emby :
   si tu l’autorises. Avec la liste de départ, Readarr garde quand même les fichiers
   TXT, HTML et HTM.
 - **Tout est exclu** : si tes réglages écartent tous les fichiers utiles d'un
-  torrent, il échoue sans passer en liste noire. Corrige les filtres puis clique
-  sur « Réessayer ». Les fichiers déjà rapatriés sont conservés.
+  torrent, il échoue sans passer en liste noire. Des sous-titres ou des images
+  sans leur vidéo ne suffisent pas, sauf si tu les choisis toi-même. Corrige les
+  filtres puis clique sur « Réessayer ». Les fichiers déjà rapatriés sont conservés.
 - **Nouveaux torrents du compte** : « Télécharger les nouveaux torrents du compte »,
   éteint au départ, rapatrie ceux que tu ajoutes sur le site de ton débrideur. Tu
   choisis leur catégorie. Les torrents ajoutés avant l’activation sont ignorés, et
