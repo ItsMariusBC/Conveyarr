@@ -30,7 +30,8 @@ var (
 
 // oidcFlow is a visit to the identity provider, until its answer.
 type oidcFlow struct {
-	settings        engine.OIDC // when it started
+	settings        engine.OIDC // to log in with
+	saved           engine.OIDC // when it started
 	link            bool        // from the settings, to choose the account
 	attempt         *loginFails // of a login
 	provider        *oidc.Provider
@@ -68,11 +69,12 @@ func (s *Server) oidcRoutes(open, private func(string, http.HandlerFunc)) {
 			return
 		}
 		provider, _, err := discover(r.Context(), set.OIDC.Issuer)
-		if err != nil {
-			fail(w, http.StatusBadGateway, err.Error())
+		if err != nil { // its address may be private
+			slog.Warn("connexion OIDC impossible", "err", err)
+			fail(w, http.StatusBadGateway, "fournisseur OIDC injoignable, réessaie plus tard")
 			return
 		}
-		s.startOIDC(w, r, in.Redirect, &oidcFlow{settings: set.OIDC, attempt: attempt, provider: provider})
+		s.startOIDC(w, r, in.Redirect, &oidcFlow{settings: set.OIDC, saved: set.OIDC, attempt: attempt, provider: provider})
 	})
 	open("GET "+oidcCallback, s.finishOIDC)
 	private("PUT /api/oidc", func(w http.ResponseWriter, r *http.Request) {
@@ -109,19 +111,28 @@ func (s *Server) oidcRoutes(open, private func(string, http.HandlerFunc)) {
 			return
 		}
 		next.Issuer = issuer
-		if s.saveOIDC(w, r, func(set *engine.Settings) {
+		var saved engine.OIDC
+		if err := s.Engine.Config.Update(func(set *engine.Settings) error {
 			if next.ClientSecret == "" && next.Issuer == set.OIDC.Issuer && next.ClientID == set.OIDC.ClientID {
 				next.ClientSecret = set.OIDC.ClientSecret
 			}
-			set.OIDC = next
-		}) {
-			s.startOIDC(w, r, in.Redirect, &oidcFlow{settings: next, link: true, provider: provider})
+			if set.OIDC.Subject == "" { // a linked account stays until the next one is
+				set.OIDC = next
+			}
+			saved = set.OIDC
+			return nil
+		}); err != nil {
+			fail(w, http.StatusInternalServerError, "réglages non enregistrés")
+			return
 		}
+		s.startOIDC(w, r, in.Redirect, &oidcFlow{settings: next, saved: saved, link: true, provider: provider})
 	})
 	private("DELETE /api/oidc", func(w http.ResponseWriter, r *http.Request) {
-		if s.saveOIDC(w, r, func(set *engine.Settings) { set.OIDC = engine.OIDC{} }) {
-			writeJSON(w, 200, map[string]bool{"ok": true})
+		if s.saveOIDC(w, r, func(set *engine.Settings) error { set.OIDC = engine.OIDC{}; return nil }) != nil {
+			fail(w, http.StatusInternalServerError, "réglages non enregistrés")
+			return
 		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 }
 
@@ -135,23 +146,22 @@ func oidcHost(set engine.Settings) string {
 }
 
 // saveOIDC ends the sessions that the previous account may have opened.
-func (s *Server) saveOIDC(w http.ResponseWriter, r *http.Request, change func(*engine.Settings)) bool {
+func (s *Server) saveOIDC(w http.ResponseWriter, r *http.Request, change func(*engine.Settings) error) error {
 	linked := false
 	err := s.Engine.Config.Update(func(set *engine.Settings) error {
-		if linked = set.OIDC.Subject != ""; linked {
+		linked = set.OIDC.Subject != ""
+		if err := change(set); err != nil {
+			return err
+		}
+		if linked {
 			set.SessionSecret = engine.RandomToken(32)
 		}
-		change(set)
 		return nil
 	})
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "réglages non enregistrés")
-		return false
-	}
-	if linked {
+	if err == nil && linked {
 		setSession(w, r, s.Engine.Config.Get().SessionSecret, sessionCookie, "ui", http.SameSiteLaxMode)
 	}
-	return true
+	return err
 }
 
 // discover reads the addresses of a provider, and its exact name: the tokens
@@ -250,10 +260,11 @@ func (s *Server) answerOIDC(w http.ResponseWriter, r *http.Request, flow *oidcFl
 		return "echec"
 	}
 	if flow.link {
-		err := s.Engine.Config.Update(func(set *engine.Settings) error {
-			if set.OIDC != flow.settings || !hasSession(r, *set, sessionCookie, "ui") {
+		err := s.saveOIDC(w, r, func(set *engine.Settings) error {
+			if set.OIDC != flow.saved || !hasSession(r, *set, sessionCookie, "ui") {
 				return errOIDCOver
 			}
+			set.OIDC = flow.settings
 			set.OIDC.Subject, set.OIDC.Name = token.Subject, name
 			return nil
 		})
@@ -267,7 +278,7 @@ func (s *Server) answerOIDC(w http.ResponseWriter, r *http.Request, flow *oidcFl
 		return ""
 	}
 	set := s.Engine.Config.Get()
-	if set.OIDC != flow.settings || oidcHost(set) == "" {
+	if set.OIDC != flow.saved || oidcHost(set) == "" {
 		return "expire"
 	}
 	if !same(token.Subject, set.OIDC.Subject) {

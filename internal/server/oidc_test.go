@@ -257,7 +257,7 @@ func TestOIDCBelongsToOneBrowser(t *testing.T) {
 	if page := answer(owner, address); page != "../../?oidc=expire#/reglages/compte" {
 		t.Error("link without a session:", page)
 	}
-	if o := r.eng.Config.Get().OIDC; o.Subject != "" {
+	if o := r.eng.Config.Get().OIDC; o.Subject != "user-1" {
 		t.Error("linked to", o.Subject)
 	}
 }
@@ -287,11 +287,27 @@ func TestOIDCSettings(t *testing.T) {
 	r.link(c, p)
 	visitor := client()
 	r.signIn(visitor)
-	code, body := put(nil) // the saved secret stays with its provider
+	linked := r.eng.Config.Get().OIDC
+	p.subject = "" // cancels: the first link must survive
+	code, body := put(map[string]string{"clientSecret": "typo"})
+	r.want("cancelled change", code, body, 200, "url")
+	if page := r.follow(c, body); page != "/?oidc=annule#/reglages/compte" {
+		t.Error("cancelled change:", page)
+	}
+	if got := r.eng.Config.Get().OIDC; got != linked {
+		t.Error("cancelled change:", got)
+	}
+	r.wantSession("other devices after a cancelled change", visitor, 200)
+
+	p.subject = "user-2"
+	code, body = put(nil) // the saved secret stays with its provider
 	r.want("same provider", code, body, 200, "url")
+	if page := r.follow(c, body); page != "/#/reglages/compte" {
+		t.Error("same provider:", page)
+	}
 	r.wantSession("owner after a change", c, 200)
 	r.wantSession("other devices after a change", visitor, 401)
-	if got := r.eng.Config.Get().OIDC; got.ClientSecret != "oidc-secret" || got.Subject != "" {
+	if got := r.eng.Config.Get().OIDC; got.ClientSecret != "oidc-secret" || got.Subject != "user-2" {
 		t.Error("same provider:", got)
 	}
 	// As pasted from a provider whose issuer ends with a slash.
@@ -299,8 +315,21 @@ func TestOIDCSettings(t *testing.T) {
 	slash.issuer += "/"
 	code, body = put(map[string]string{"issuer": strings.TrimSuffix(slash.issuer, "/") + "/.well-known/openid-configuration"})
 	r.want("other provider", code, body, 200, "url")
+	r.follow(c, body)
 	if got := r.eng.Config.Get().OIDC; got.ClientSecret != "" || got.Issuer != slash.issuer {
 		t.Error("other provider:", got)
+	}
+}
+
+// A stranger does not learn the network of the provider, only the journal does.
+func TestOIDCProviderDown(t *testing.T) {
+	r, p, owner := oidcRig(t)
+	r.link(owner, p)
+	p.Close()
+	code, body := r.api(client(), "POST", "/oidc/login", map[string]string{"redirect": r.callback()})
+	r.want("provider down", code, body, 502, "injoignable")
+	if strings.Contains(body, "127.0.0.1") || strings.Contains(body, "refused") {
+		t.Error("details shown:", body)
 	}
 }
 

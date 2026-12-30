@@ -67,18 +67,14 @@ export function App() {
       (e) => { if (!controller.signal.aborted) setError(message(e)) },
     )
   }, [])
-  const logout = useCallback(() => {
-    request.current?.abort()
-    setMe((m) => ({ setup: false, auth: false, version: '', oidc: m?.oidc ?? '' }))
-  }, [])
   useEffect(() => {
     load()
-    window.addEventListener(LOGGED_OUT, logout)
+    window.addEventListener(LOGGED_OUT, load)
     return () => {
       request.current?.abort()
-      window.removeEventListener(LOGGED_OUT, logout)
+      window.removeEventListener(LOGGED_OUT, load)
     }
-  }, [load, logout])
+  }, [load])
 
   if (!me) {
     return (
@@ -94,7 +90,7 @@ export function App() {
     }
     return <LoginView setup={me.setup} oidc={me.oidc} onDone={onDone} />
   }
-  return <Toasts><Shell version={me.version} onLogout={logout} /></Toasts>
+  return <Toasts><Shell version={me.version} onLogout={load} /></Toasts>
 }
 
 function Shell({ version, onLogout }: { version: string; onLogout: () => void }) {
