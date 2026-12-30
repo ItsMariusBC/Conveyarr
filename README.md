@@ -135,7 +135,7 @@ Arrête Conveyarr, puis garde ensemble `config/conveyarr` et `data/downloads`, y
 <details>
 <summary><b>Je peux y accéder depuis Internet ?</b></summary><br>
 
-Oui, derrière un proxy en HTTPS. Le [guide](docs/guide.md#bon-à-savoir) explique quoi régler, à la ligne « Accès depuis Internet ».
+Oui, derrière un proxy en HTTPS. Le [guide](docs/guide.md#bon-à-savoir) explique quoi régler, à la ligne « Accès depuis Internet ». Tu peux aussi te connecter avec Authelia, Authentik, Keycloak ou Pocket ID (OIDC).
 </details>
 
 ## 📚 Pour aller plus loin

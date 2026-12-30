@@ -105,7 +105,7 @@ des dossiers distincts et d'autres ports hôtes pour chaque service.
 | `CONVEYARR_DOWNLOADS` | `/data/downloads` | Téléchargements |
 | `DEBRIDLINK_API_KEY` | | Clé Debrid-Link utilisée si aucune n'est enregistrée |
 | `ARIA2_RPC_URL`, `ARIA2_RPC_SECRET` | | Utiliser un aria2 existant au lieu de celui fourni. Il doit voir le même dossier, au même chemin. Conveyarr lui impose ses limites de vitesse et de téléchargements simultanés |
-| `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer |
+| `CONVEYARR_RESET_LOGIN` | | Mettre `1` pour recréer un compte après un mot de passe perdu, puis retirer. Oublie aussi le compte OIDC lié |
 | `CONVEYARR_DEBUG` | | Mettre `1` pour un journal détaillé |
 
 La sonde Docker `conveyarr healthcheck` interroge `/health` sur l’adresse
@@ -414,5 +414,14 @@ Pour Jellyfin et Emby :
   et retire le préfixe avant de transmettre chaque requête à Conveyarr.
   Si tes applications passent par ce proxy, indique aussi le préfixe dans
   l’adresse de Conveyarr dans les réglages.
+- **Connexion OIDC** : Authelia, Authentik, Keycloak, Pocket ID ou un autre
+  fournisseur OpenID Connect peut remplacer la saisie du mot de passe. Déclare
+  Conveyarr chez lui avec l’adresse de retour affichée dans Réglages, « Compte »,
+  puis « Configurer ». Elle finit par `/api/oidc/callback` et dépend de l’adresse
+  où tu ouvres Conveyarr : déclare-les toutes si tu en utilises plusieurs. Le
+  fournisseur doit répondre à la même adresse pour ton navigateur et pour le
+  conteneur. Avec Authentik, choisis une clé de signature (« Signing Key »).
+  Seul le compte que tu lies peut entrer, pas les autres comptes du fournisseur.
+  Ton mot de passe reste utilisable, même si le fournisseur est en panne.
 - **Saison incomplète** : Conveyarr attend que Sonarr ait importé tous les
   épisodes demandés, et affiche ce qui bloque.

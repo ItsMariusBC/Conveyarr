@@ -60,7 +60,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	open("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		set := s.Engine.Config.Get()
 		writeJSON(w, 200, map[string]any{
-			"setup": set.PasswordHash == "", "auth": hasSession(r, set, sessionCookie, "ui"), "version": s.Version,
+			"setup": set.PasswordHash == "", "auth": hasSession(r, set, sessionCookie, "ui"), "version": s.Version, "oidc": oidcHost(set),
 		})
 	})
 	open("POST /api/setup", s.apiSetup)
@@ -94,6 +94,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	s.streamRoutes(private)
 	s.webdavRoutes(private)
 	s.tokenRoutes(mux, private)
+	s.oidcRoutes(open, private)
 	s.speedTestRoutes(private)
 	s.applicationRoutes(private)
 	private("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Engine.Alerts()) })
@@ -447,6 +448,8 @@ type publicSettings struct {
 
 	BlockedMinutes int `json:"blockedMinutes"`
 
+	OIDC publicOIDC `json:"oidc"`
+
 	Arrs []publicArr `json:"arrs"`
 }
 
@@ -498,7 +501,7 @@ func (s *Server) publicSettings(set engine.Settings) publicSettings {
 		MakeRoom: set.MakeRoom, AlertShared: set.AlertShared, AlertExpiry: set.AlertExpiry, AlertFull: set.AlertFull, AlertSubscription: set.AlertSubscription,
 		AlertTo: set.AlertTo, HasAlertURL: set.AlertURL != "",
 		AlertSend: set.AlertSend, AlertKinds: engine.AlertKinds(), AlertNames: set.AlertNames, AlertDetails: set.AlertDetails, AlertPoster: set.AlertPoster,
-		Username: set.Username, HasToken: set.TokenHash != "", CheckUpdates: set.CheckUpdates, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
+		Username: set.Username, HasToken: set.TokenHash != "", OIDC: publicOIDC{set.OIDC.Issuer, set.OIDC.ClientID, set.OIDC.ClientSecret != "", set.OIDC.Subject != "", set.OIDC.Name}, CheckUpdates: set.CheckUpdates, DownloadDir: s.Engine.Root(), Arrs: []publicArr{},
 	}
 }
 

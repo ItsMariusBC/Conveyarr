@@ -94,8 +94,20 @@ type Settings struct {
 	ClientPass string `json:"clientPass"`
 	// TokenHash recognizes the token of the dashboards, if there is one.
 	TokenHash string `json:"tokenHash,omitempty"`
+	// OIDC is the identity provider that also opens the interface.
+	OIDC OIDC `json:"oidc,omitzero"`
 	// CheckUpdates asks GitHub for the last version, once a day.
 	CheckUpdates bool `json:"checkUpdates"`
+}
+
+// OIDC is the access to an identity provider. Only the account of Subject, once
+// linked, can log in with it.
+type OIDC struct {
+	Issuer       string `json:"issuer"`
+	ClientID     string `json:"clientID"`
+	ClientSecret string `json:"clientSecret,omitempty"`
+	Subject      string `json:"subject,omitempty"`
+	Name         string `json:"name,omitempty"`
 }
 
 // DebridAccess is what Conveyarr remembers of a seedbox service.

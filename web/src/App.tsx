@@ -5,6 +5,7 @@ import { AddDialog, useTorrentDrop, type Prefill } from './AddDialog'
 import { bytes, clock, cooldown, count, speed } from './format'
 import { Logo } from './Logo'
 import { isMagnetPage, magnetIn } from './magnet'
+import { comeBack, takeProblem } from './oidc'
 import { steps, type Step } from './setup'
 import { isDark, systemTheme, toggleTheme } from './theme'
 import { cx, Icon, Loading, Note, Page, Toasts, useToast } from './ui'
@@ -22,11 +23,14 @@ import { TransfersView } from './views/TransfersView'
 const StatsView = lazy(() => import('./views/StatsView').then((m) => ({ default: m.StatsView })))
 // The page was open during an update: its files have changed.
 addEventListener('vite:preloadError', () => location.reload())
+comeBack()
 
 interface Me {
   setup: boolean
   auth: boolean
   version: string
+  /** The host of the identity provider, once an account is linked. */
+  oidc: string
 }
 
 const tabs = [
@@ -65,7 +69,7 @@ export function App() {
   }, [])
   const logout = useCallback(() => {
     request.current?.abort()
-    setMe({ setup: false, auth: false, version: '' })
+    setMe((m) => ({ setup: false, auth: false, version: '', oidc: m?.oidc ?? '' }))
   }, [])
   useEffect(() => {
     load()
@@ -88,7 +92,7 @@ export function App() {
       if (me.setup && !isMagnetPage(location.hash)) location.replace('#/mise-en-route')
       load()
     }
-    return <LoginView setup={me.setup} onDone={onDone} />
+    return <LoginView setup={me.setup} oidc={me.oidc} onDone={onDone} />
   }
   return <Toasts><Shell version={me.version} onLogout={logout} /></Toasts>
 }
@@ -106,6 +110,10 @@ function Shell({ version, onLogout }: { version: string; onLogout: () => void })
   const { data: state, error, refresh } = useApi<State>('/state', 1500)
   const toast = useToast()
 
+  useEffect(() => {
+    const problem = takeProblem()
+    if (problem) toast(problem, 'bad')
+  }, [toast])
   useEffect(() => {
     const onHash = () => setRoute(currentRoute())
     window.addEventListener('hashchange', onHash)
