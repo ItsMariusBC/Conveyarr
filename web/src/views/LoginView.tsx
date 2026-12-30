@@ -2,16 +2,17 @@ import { useState } from 'react'
 import { api, message } from '../api'
 import { Logo } from '../Logo'
 import { magnetIn } from '../magnet'
+import { leave, takeProblem } from '../oidc'
 import { Button, Note, TextField } from '../ui'
 
-export function LoginView({ setup, onDone }: { setup: boolean; onDone: () => void }) {
+export function LoginView({ setup, oidc, onDone }: { setup: boolean; oidc: string; onDone: () => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(takeProblem)
+  const [busy, setBusy] = useState<'password' | 'oidc'>()
 
   const submit = async () => {
-    setBusy(true)
+    setBusy('password')
     setError(undefined)
     try {
       await api('POST', setup ? '/setup' : '/login', { username, password })
@@ -19,7 +20,17 @@ export function LoginView({ setup, onDone }: { setup: boolean; onDone: () => voi
     } catch (e) {
       setError(message(e))
     } finally {
-      setBusy(false)
+      setBusy(undefined)
+    }
+  }
+  const visit = async () => {
+    setBusy('oidc')
+    setError(undefined)
+    try {
+      await leave('POST', '/oidc/login', {})
+    } catch (e) {
+      setError(message(e))
+      setBusy(undefined)
     }
   }
 
@@ -49,9 +60,14 @@ export function LoginView({ setup, onDone }: { setup: boolean; onDone: () => voi
             onChange={(e) => setPassword(e.target.value)}
           />
           {error && <Note tone="bad">{error}</Note>}
-          <Button type="submit" tone="strong" busy={busy} className="w-full">
+          <Button type="submit" tone="strong" busy={busy === 'password'} disabled={!!busy} className="w-full">
             {setup ? 'Créer le compte' : 'Se connecter'}
           </Button>
+          {oidc && (
+            <Button busy={busy === 'oidc'} disabled={!!busy} onClick={visit} className="h-auto min-h-10 w-full py-2">
+              <span className="min-w-0 wrap-anywhere">Continuer avec {oidc}</span>
+            </Button>
+          )}
         </form>
       </div>
     </main>

@@ -43,7 +43,7 @@ func TestResetLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.PutMeta("settings", engine.Settings{Username: "test", PasswordHash: "hash", SessionSecret: "old"}); err != nil {
+	if err := db.PutMeta("settings", engine.Settings{Username: "test", PasswordHash: "hash", SessionSecret: "old", OIDC: engine.OIDC{Issuer: "https://example.org", Subject: "test"}}); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -59,7 +59,7 @@ func TestResetLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set := cfg.Get(); set.Username != "" || set.PasswordHash != "" || set.SessionSecret == "old" {
+	if set := cfg.Get(); set.Username != "" || set.PasswordHash != "" || set.SessionSecret == "old" || set.OIDC != (engine.OIDC{}) {
 		t.Error("login not fully reset")
 	}
 }

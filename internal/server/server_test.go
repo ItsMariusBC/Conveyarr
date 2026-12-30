@@ -51,6 +51,10 @@ func newRig(t *testing.T) *rig {
 	return newRigWithDebrid(t, &fakedebrid.Server{Dir: t.TempDir()})
 }
 
+func newRigWithoutAria(t *testing.T) *rig {
+	return testRig(t, &fakedebrid.Server{Dir: t.TempDir()}, false)
+}
+
 func newRigWithDebrid(t *testing.T, dl *fakedebrid.Server) *rig {
 	return testRig(t, dl, true)
 }

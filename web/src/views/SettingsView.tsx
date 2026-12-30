@@ -10,6 +10,7 @@ import { Token, Version } from './SettingsAccount'
 import { Alerts, places } from './SettingsAlerts'
 import { AppBones, AppChoices, Apps, SearchOnly } from './SettingsApps'
 import { Downloads, Seeding, type Changes } from './SettingsDownloads'
+import { OIDC } from './SettingsOIDC'
 import { ChoiceBones, Group, LineBones, Section, sections, Setting, TextSetting, type SectionId } from './SettingsParts'
 import { SpeedGroup, SpeedTests } from './SpeedTests'
 
@@ -117,6 +118,7 @@ export function SettingsView({ section, state, refreshState, session, version }:
             <Alerts settings={data} reload={reload} hidden={current?.id !== 'alertes'} />
             <Section id="compte" hidden={current?.id !== 'compte'}>
               <Credentials username={data.username} />
+              <OIDC oidc={data.oidc} reload={reload} />
               <Token exists={data.hasToken} reload={reload} />
               <Version version={version} update={state?.update} checks={data.checkUpdates} reload={reload} />
             </Section>
@@ -190,6 +192,7 @@ export function SectionBones({ id, state }: { id: SectionId; state?: State }) {
       return (
         <>
           <Group title="Connexion">{text}{text}{text}</Group>
+          <Group title="Connexion OIDC"><LineBones control="h-10! w-26" /></Group>
           <Group title="Jeton d’API"><LineBones control="h-10! w-28" /></Group>
           <Group title="Version">{toggle}{toggle}</Group>
         </>

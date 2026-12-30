@@ -57,6 +57,7 @@ type Server struct {
 
 	mu            sync.Mutex
 	fails         map[loginClient]*loginFails
+	flows         map[string]*oidcFlow // by state
 	checks        chan struct{}
 	releases      map[string]cachedRelease
 	accountMu     sync.Mutex
@@ -69,8 +70,8 @@ type Server struct {
 }
 
 type loginClient struct {
-	ip                       netip.Addr
-	qbit, sab, token, webdav bool
+	ip                             netip.Addr
+	qbit, sab, token, webdav, oidc bool
 }
 
 type loginFails struct {
@@ -88,6 +89,7 @@ type cachedRelease struct {
 // Handler returns the routes.
 func (s *Server) Handler() http.Handler {
 	s.fails = map[loginClient]*loginFails{}
+	s.flows = map[string]*oidcFlow{}
 	s.checks = make(chan struct{}, 2)
 	s.releases = map[string]cachedRelease{}
 	s.accounts = map[string]*accountCheck{}
@@ -132,7 +134,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/api/login", "/api/setup", "/api/v2/auth/login":
+		case "/api/login", "/api/oidc/login", "/api/setup", "/api/v2/auth/login":
 			http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
 		}
 		limit := int64(maxRequest)

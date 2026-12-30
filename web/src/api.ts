@@ -338,6 +338,8 @@ export interface Settings {
   username: string
   /** A dashboard can read the summary. */
   hasToken: boolean
+  /** Opens the interface too, for the account that is linked. */
+  oidc: { issuer: string; clientID: string; hasSecret: boolean; linked: boolean; name: string }
   checkUpdates: boolean
   downloadDir: string
   arrs: AppConfig[]
@@ -391,7 +393,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
     return data.ok === true
   }
   if (path === '/hosts') return Object.entries(data).every(([id, hosts]) => id in debrids && (hosts === null || typeof hosts === 'object'))
-  if (path === '/me') return typeof data.auth === 'boolean' && typeof data.setup === 'boolean' && typeof data.version === 'string'
+  if (path === '/me') return typeof data.auth === 'boolean' && typeof data.setup === 'boolean' && typeof data.version === 'string' && typeof data.oidc === 'string'
   if (path === '/state') {
     return Array.isArray(data.items) && data.items.every((t) => typeof t?.hash === 'string' && typeof t.phase === 'string')
       && Array.isArray(data.apps) && data.apps.every((a) => typeof a?.id === 'string')
@@ -402,7 +404,7 @@ function validResponse(method: string, path: string, data: Record<string, unknow
   if (path === '/seedbox') return Array.isArray(data.torrents) && data.torrents.every((t) => typeof t?.hash === 'string' && String(t.provider) in debrids) && Array.isArray(data.services) && data.services.every((s) => String(s?.id) in debrids && Array.isArray(s.actions))
   if (path.startsWith('/stats?')) return Array.isArray(data.bars) && data.bars.length > 0 && Array.isArray(data.flows) && Array.isArray(data.biggest) && !!data.bySent
   if (path === '/speedtest') return !!data.tests && typeof data.tests === 'object'
-  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.allowExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string'
+  if (path === '/settings') return String(data.provider) in debrids && Array.isArray(data.savedKeys) && Array.isArray(data.arrs) && data.arrs.every((a) => typeof a?.id === 'string') && Array.isArray(data.ignoreExt) && Array.isArray(data.allowExt) && Array.isArray(data.alertSend) && Array.isArray(data.alertKinds) && typeof data.username === 'string' && !!data.oidc
   if (path.startsWith('/alerts/preview?')) return typeof data.title === 'string' && Array.isArray(data.names) && Array.isArray(data.details)
   if (path.endsWith('/status')) return typeof data.connected === 'boolean' || typeof data.error === 'string'
   if (!Array.isArray(data)) return false

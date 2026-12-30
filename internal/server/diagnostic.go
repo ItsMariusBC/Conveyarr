@@ -93,6 +93,7 @@ func (s *Server) diagnostic(ctx context.Context, now time.Time) string {
 	line("Adresse de Conveyarr indiquée", set.PublicURL != "")
 	line("Proxy de confiance", s.TrustedProxy != netip.Addr{})
 	line("Jeton d’API", set.TokenHash != "")
+	line("Connexion OIDC", oidcHost(set) != "")
 	line("Recherche des nouvelles versions", set.CheckUpdates)
 
 	title("Services")
