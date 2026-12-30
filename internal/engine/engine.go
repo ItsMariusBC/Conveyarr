@@ -1060,7 +1060,7 @@ func (e *Engine) applyTorrent(it *Item, t debrid.Torrent, set Settings) {
 			}
 			it.replan(fs, set)
 		}
-		if !it.Incomplete && !it.Choosing && !slices.ContainsFunc(it.Files, func(f *File) bool { return !f.Skip }) {
+		if !it.Incomplete && !it.Choosing && it.nothingLeft(set) {
 			it.excluded(set)
 			if it.ErrorKind == FailNoFiles {
 				kick(e.kickArr)

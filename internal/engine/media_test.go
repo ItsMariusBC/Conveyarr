@@ -60,6 +60,46 @@ func TestCategoryFiles(t *testing.T) {
 	}
 }
 
+// Subtitles and pictures are no use without the media that the filters exclude.
+func TestFiltersLeaveOnlyExtras(t *testing.T) {
+	e := fileEngine(t)
+	for _, tc := range []struct {
+		kind, names string // those in capitals are large enough
+		wanted      []string
+		failure     string
+	}{
+		{"radarr", "film.mkv,film.fr.srt,film.nfo,poster.jpg", nil, FailExcluded},
+		{"", "film.mkv,film.fr.srt", nil, FailExcluded},
+		{"radarr", "FILM.mkv,bonus.mkv,film.srt", nil, ""},
+		{"radarr", "sample.mkv,film.rar", nil, ""}, // the film may be inside
+		{"", "clip.mp4,01.mp3,cover.jpg", nil, ""},
+		{"radarr", "film.srt", nil, ""},
+		{"radarr", "film.mkv,film.srt", []string{"film.srt"}, ""}, // chosen by the user
+		{"lidarr", "01.flac,album.cue,cover.jpg", nil, FailExcluded},
+		{"readarr", "roman.flac,roman.txt", nil, ""},
+	} {
+		t.Run(tc.kind+"/"+tc.names, func(t *testing.T) {
+			set := defaults()
+			set.Arrs = []arr.Instance{{ID: "a", Kind: tc.kind, Category: "perso"}}
+			set.IgnoreExt, set.MinVideoMB = []string{"flac"}, 500
+			it := &Item{Phase: Remote, Category: "perso", Wanted: tc.wanted}
+			var tor debrid.Torrent
+			for _, name := range strings.Split(tc.names, ",") {
+				size := int64(300 << 20)
+				if strings.ToUpper(name[:2]) == name[:2] {
+					size = 600 << 20
+				}
+				tor.Nodes = append(tor.Nodes, debrid.Node{ID: name, Name: name, Size: size})
+				tor.TotalSize += size
+			}
+			e.applyTorrent(it, tor, set)
+			if it.ErrorKind != tc.failure {
+				t.Errorf("failure %q (%s)", it.ErrorKind, it.Error)
+			}
+		})
+	}
+}
+
 func TestMediaFolder(t *testing.T) {
 	e := fileEngine(t)
 	e.Config.s.Arrs = []arr.Instance{{ID: "a", Kind: "lidarr", Category: "music"}, {ID: "b", Kind: "readarr", Category: "books"}}
